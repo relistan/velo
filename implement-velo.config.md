@@ -4,7 +4,6 @@
 triggers:
   between_nodes: { filter: "outcome!=success || verified=false" }
   timer: { interval: 15m }
-  on_stall: { enabled: true }
 guardrails:
   max_rewinds_per_run: 8
   max_interventions_per_node: 6
