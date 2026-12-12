@@ -1,0 +1,166 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+// Settings is one user's Velo settings (SPEC §12.3, §13.3, §15.6, §15.7).
+// Every field has a documented default; Settings merges the stored row over
+// DefaultSettings so an absent or partial row cannot drift from them.
+type Settings struct {
+	Signature        string
+	SenderName       string
+	ConversationView bool
+	Density          Density
+	PageSize         int
+	UndoSendSeconds  int
+	Images           ImagesPolicy
+	Theme            Theme
+	Shortcuts        bool
+}
+
+// Density is the message-list row density (SPEC §15.7).
+type Density string
+
+// The permitted density values.
+const (
+	DensityDefault     Density = "default"
+	DensityComfortable Density = "comfortable"
+	DensityCompact     Density = "compact"
+)
+
+// ImagesPolicy is the remote-image default (SPEC §13.3).
+type ImagesPolicy string
+
+// The permitted image-policy values.
+const (
+	ImagesAsk    ImagesPolicy = "ask"
+	ImagesAlways ImagesPolicy = "always"
+)
+
+// Theme is the colour scheme (SPEC §15.7).
+type Theme string
+
+// The permitted theme values.
+const (
+	ThemeSystem Theme = "system"
+	ThemeLight  Theme = "light"
+	ThemeDark   Theme = "dark"
+)
+
+// DefaultSettings returns the documented defaults (SPEC §12.3, §13.3, §15.6,
+// §15.7). 031 may extend the set by migration.
+func DefaultSettings() Settings {
+	return Settings{
+		Signature:        "",
+		SenderName:       "",
+		ConversationView: true,
+		Density:          DensityDefault,
+		PageSize:         50,
+		UndoSendSeconds:  5,
+		Images:           ImagesAsk,
+		Theme:            ThemeSystem,
+		Shortcuts:        true,
+	}
+}
+
+// Validate reports whether every enumerated field holds a permitted value.
+// Free-text fields are unconstrained here; normalising them is 031's job.
+func (s Settings) Validate() error {
+	switch s.Density {
+	case DensityDefault, DensityComfortable, DensityCompact:
+	default:
+		return fmt.Errorf("store: invalid density %q", s.Density)
+	}
+
+	switch s.Images {
+	case ImagesAsk, ImagesAlways:
+	default:
+		return fmt.Errorf("store: invalid images policy %q", s.Images)
+	}
+
+	switch s.Theme {
+	case ThemeSystem, ThemeLight, ThemeDark:
+	default:
+		return fmt.Errorf("store: invalid theme %q", s.Theme)
+	}
+
+	switch s.PageSize {
+	case 25, 50, 100:
+	default:
+		return fmt.Errorf("store: invalid page size %d (want 25, 50 or 100)", s.PageSize)
+	}
+
+	switch s.UndoSendSeconds {
+	case 5, 10, 20, 30:
+	default:
+		return fmt.Errorf("store: invalid undo send delay %d (want 5, 10, 20 or 30)", s.UndoSendSeconds)
+	}
+
+	return nil
+}
+
+// Settings returns a user's settings, merging the stored row over the
+// defaults. A user with no stored row gets the defaults unchanged.
+func (v *Velo) Settings(ctx context.Context, userID int64) (Settings, error) {
+	out := DefaultSettings()
+
+	var (
+		density string
+		images  string
+		theme   string
+	)
+
+	err := v.db.QueryRowContext(ctx, `
+		SELECT signature, sender_name, conversation_view, density, page_size,
+		       undo_send_seconds, images, theme, shortcuts
+		FROM settings WHERE user_id = ?`, userID).
+		Scan(&out.Signature, &out.SenderName, &out.ConversationView, &density,
+			&out.PageSize, &out.UndoSendSeconds, &images, &theme, &out.Shortcuts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
+
+	if err != nil {
+		return Settings{}, fmt.Errorf("store: read settings: %w", err)
+	}
+
+	out.Density = Density(density)
+	out.Images = ImagesPolicy(images)
+	out.Theme = Theme(theme)
+
+	return out, nil
+}
+
+// SaveSettings validates and persists a user's settings in one upsert. The row
+// is written in full, lazily, on first save.
+func (v *Velo) SaveSettings(ctx context.Context, userID int64, s Settings) error {
+	if err := s.Validate(); err != nil {
+		return err
+	}
+
+	if _, err := v.db.ExecContext(ctx, `
+		INSERT INTO settings
+			(user_id, signature, sender_name, conversation_view, density, page_size,
+			 undo_send_seconds, images, theme, shortcuts)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(user_id) DO UPDATE SET
+			signature = excluded.signature,
+			sender_name = excluded.sender_name,
+			conversation_view = excluded.conversation_view,
+			density = excluded.density,
+			page_size = excluded.page_size,
+			undo_send_seconds = excluded.undo_send_seconds,
+			images = excluded.images,
+			theme = excluded.theme,
+			shortcuts = excluded.shortcuts`,
+		userID, s.Signature, s.SenderName, boolInt(s.ConversationView), string(s.Density),
+		s.PageSize, s.UndoSendSeconds, string(s.Images), string(s.Theme), boolInt(s.Shortcuts)); err != nil {
+		return fmt.Errorf("store: save settings: %w", err)
+	}
+
+	return nil
+}
