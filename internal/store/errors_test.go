@@ -49,6 +49,10 @@ func TestOperationsOnClosedStore(t *testing.T) {
 		"Session":       func() error { _, err := v.Session(ctx, session.IDHash); return err }(),
 		"Sessions":      func() error { _, err := v.Sessions(ctx, user.ID); return err }(),
 		"DeleteSession": func() error { return v.DeleteSession(ctx, session.IDHash) }(),
+		"TouchSession": func() error {
+			return v.TouchSession(ctx, session.IDHash, testNow(), testNow().Add(time.Hour))
+		}(),
+		"DeleteAllSessions": func() error { return v.DeleteAllSessions(ctx, user.ID) }(),
 		"DeleteOtherSessions": func() error {
 			return v.DeleteOtherSessions(ctx, user.ID, session.IDHash)
 		}(),

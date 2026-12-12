@@ -185,6 +185,93 @@ func TestSessionsListAndDeleteOther(t *testing.T) {
 	}
 }
 
+// TestSessionTouch proves TouchSession rewrites last_seen_at and expires_at in
+// place, leaving the blobs and user untouched, and that an unknown id yields
+// ErrNotFound.
+func TestSessionTouch(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	v := openTestStore(t)
+
+	user := mustUser(t, v)
+	s := newSession(t, user.ID, 3)
+
+	if err := v.CreateSession(ctx, s); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	seen := testNow().Add(time.Hour)
+	expires := testNow().Add(2 * time.Hour)
+
+	if err := v.TouchSession(ctx, s.IDHash, seen, expires); err != nil {
+		t.Fatalf("TouchSession: %v", err)
+	}
+
+	got, err := v.Session(ctx, s.IDHash)
+	if err != nil {
+		t.Fatalf("Session: %v", err)
+	}
+
+	if !got.LastSeenAt.Equal(seen) || !got.ExpiresAt.Equal(expires) {
+		t.Errorf("timestamps = %v/%v, want %v/%v", got.LastSeenAt, got.ExpiresAt, seen, expires)
+	}
+
+	if !bytes.Equal(got.IMAPSecret, s.IMAPSecret) || got.UserID != user.ID {
+		t.Errorf("touch changed identity or blob: %+v", got)
+	}
+
+	if err := v.TouchSession(ctx, []byte{0xde, 0xad}, seen, expires); !errors.Is(err, ErrNotFound) {
+		t.Errorf("touch unknown session error = %v, want ErrNotFound", err)
+	}
+}
+
+// TestSessionDeleteAll proves DeleteAllSessions removes every session of the
+// user and nothing of another user's.
+func TestSessionDeleteAll(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	v := openTestStore(t)
+
+	ann := mustUser(t, v)
+
+	bob, err := v.UpsertUser(ctx, UserKey{
+		IMAPHost: "imap.example.com", IMAPPort: 993, Username: "bob",
+	}, testNow())
+	if err != nil {
+		t.Fatalf("UpsertUser bob: %v", err)
+	}
+
+	for _, s := range []Session{newSession(t, ann.ID, 1), newSession(t, ann.ID, 2), newSession(t, bob.ID, 3)} {
+		if err := v.CreateSession(ctx, s); err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+	}
+
+	if err := v.DeleteAllSessions(ctx, ann.ID); err != nil {
+		t.Fatalf("DeleteAllSessions: %v", err)
+	}
+
+	annSessions, err := v.Sessions(ctx, ann.ID)
+	if err != nil {
+		t.Fatalf("Sessions ann: %v", err)
+	}
+
+	if len(annSessions) != 0 {
+		t.Errorf("ann's sessions = %d after DeleteAllSessions, want 0", len(annSessions))
+	}
+
+	bobSessions, err := v.Sessions(ctx, bob.ID)
+	if err != nil {
+		t.Fatalf("Sessions bob: %v", err)
+	}
+
+	if len(bobSessions) != 1 {
+		t.Errorf("bob's sessions = %d after deleting ann's, want 1", len(bobSessions))
+	}
+}
+
 // TestSessionsArePerUser proves one user's sessions never appear under another.
 func TestSessionsArePerUser(t *testing.T) {
 	t.Parallel()

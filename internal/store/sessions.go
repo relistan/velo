@@ -152,6 +152,44 @@ func (v *Velo) DeleteSession(ctx context.Context, idHash []byte) error {
 	return nil
 }
 
+// TouchSession rewrites a session's activity timestamps in place: the store
+// neither reads the clock nor decides whether a session is still valid, so both
+// instants come from the caller. It is how auth slides a non-remember session's
+// expiry and records activity on a remember session without re-minting it
+// (SPEC §5.3). An unknown id yields ErrNotFound.
+func (v *Velo) TouchSession(ctx context.Context, idHash []byte, lastSeenAt, expiresAt time.Time) error {
+	res, err := v.db.ExecContext(ctx,
+		`UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE id_hash = ?`,
+		lastSeenAt.Unix(), expiresAt.Unix(), idHash)
+	if err != nil {
+		return fmt.Errorf("store: touch session: %w", err)
+	}
+
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: touch session: %w", err)
+	}
+
+	if n == 0 {
+		return fmt.Errorf("store: touch session: %w", ErrNotFound)
+	}
+
+	return nil
+}
+
+// DeleteAllSessions removes every session of the user. It is the "password now
+// rejected" path (SPEC §5.5): unlike DeleteOtherSessions it does not keep one
+// row, and unlike deleting "every other" row it is well defined when there is
+// no current session. It is not an error when there are none.
+func (v *Velo) DeleteAllSessions(ctx context.Context, userID int64) error {
+	if _, err := v.db.ExecContext(ctx,
+		`DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("store: delete all sessions: %w", err)
+	}
+
+	return nil
+}
+
 // DeleteOtherSessions removes every session of the user except the one whose
 // id hash is keep (SPEC §5.5). It is not an error when there are none.
 func (v *Velo) DeleteOtherSessions(ctx context.Context, userID int64, keep []byte) error {
