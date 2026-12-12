@@ -1,0 +1,16 @@
+{
+  "method": "POST",
+  "path": "/api/session",
+  "request": {
+    "username": "[REDACTED_EMAIL]",
+    "password": "pw"
+  },
+  "status": 429,
+  "content_type": "application/json",
+  "response": {
+    "error": {
+      "code": "rate_limited",
+      "message": "Too many sign-in attempts. Please wait a few minutes and try again."
+    }
+  }
+}

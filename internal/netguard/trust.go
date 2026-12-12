@@ -44,10 +44,12 @@ func NewTrust(base *x509.CertPool, caFile string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// tlsConfig builds the client tls.Config for host. Every field here is fixed:
+// TLSConfig builds the client tls.Config for host. Every field here is fixed:
 // TLS 1.2 minimum, the configured host as ServerName, the connector's trust
-// pool, and nothing that disables verification (SPEC.md §6.2, INTENT P2).
-func (c *Connector) tlsConfig(host string) *tls.Config {
+// pool, and nothing that disables verification (SPEC.md §6.2, INTENT P2). It is
+// exported so imapc can drive the STARTTLS handshake through go-imap with the
+// same rules netguard applies to its own implicit-TLS path.
+func (c *Connector) TLSConfig(host string) *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		ServerName: host,

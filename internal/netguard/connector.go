@@ -10,14 +10,19 @@ import (
 	"net/netip"
 )
 
-// DialTLS connects to host:port and completes an implicit TLS handshake
-// immediately, returning a certificate-verified *tls.Conn or an error. The
-// returned value is a net.Conn so callers do not hold a *tls.Config.
+// DialVetted connects to host:port, applies the network guard, resolves the
+// host once, dials the vetted address and returns the plaintext connection. It
+// performs no TLS handshake: it is the dialing half of the STARTTLS and
+// plaintext paths, where the protocol upgrade (if any) happens on the returned
+// net.Conn.
+//
+// It is for STARTTLS protocols only: never send credentials on this connection
+// before the caller has upgraded it. Callers that need implicit TLS use DialTLS.
 //
 // trusted marks the operator's default server: it skips the guard's host, port
 // and address checks (the operator may run an internal server), but the host is
-// still resolved here and verification still applies.
-func (c *Connector) DialTLS(ctx context.Context, host string, port int, trusted bool) (net.Conn, error) {
+// still resolved here.
+func (c *Connector) DialVetted(ctx context.Context, host string, port int, trusted bool) (net.Conn, error) {
 	addr, err := c.vet(ctx, host, port, trusted)
 	if err != nil {
 		return nil, err
@@ -26,7 +31,23 @@ func (c *Connector) DialTLS(ctx context.Context, host string, port int, trusted 
 	conn, err := c.dialer.DialContext(ctx, "tcp", addr.String())
 	if err != nil {
 		// Dial failures are not guard refusals: the guard has already passed.
-		return nil, fmt.Errorf("netguard: dial: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrDial, err)
+	}
+
+	return conn, nil
+}
+
+// DialTLS connects to host:port and completes an implicit TLS handshake
+// immediately, returning a certificate-verified *tls.Conn or an error. The
+// returned value is a net.Conn so callers do not hold a *tls.Config.
+//
+// trusted marks the operator's default server: it skips the guard's host, port
+// and address checks (the operator may run an internal server), but the host is
+// still resolved here and verification still applies.
+func (c *Connector) DialTLS(ctx context.Context, host string, port int, trusted bool) (net.Conn, error) {
+	conn, err := c.DialVetted(ctx, host, port, trusted)
+	if err != nil {
+		return nil, err
 	}
 
 	return c.handshake(ctx, conn, host)
@@ -55,7 +76,7 @@ func (c *Connector) DialStartTLS(
 
 	conn, err := c.dialer.DialContext(ctx, "tcp", addr.String())
 	if err != nil {
-		return nil, fmt.Errorf("netguard: dial: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrDial, err)
 	}
 
 	if start != nil {
@@ -71,21 +92,23 @@ func (c *Connector) DialStartTLS(
 
 // handshake wraps conn in TLS, verifies host, and classifies any failure.
 func (c *Connector) handshake(ctx context.Context, conn net.Conn, host string) (net.Conn, error) {
-	tlsConn := tls.Client(conn, c.tlsConfig(host))
+	tlsConn := tls.Client(conn, c.TLSConfig(host))
 
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		_ = tlsConn.Close()
 
-		return nil, classify(err)
+		return nil, ClassifyHandshake(err)
 	}
 
 	return tlsConn, nil
 }
 
-// classify maps a handshake error to ErrCertificate or ErrHandshake. A
-// certificate problem (unknown authority, wrong host name) becomes
-// ErrCertificate with the cause wrapped; everything else becomes ErrHandshake.
-func classify(err error) error {
+// ClassifyHandshake maps a TLS handshake error to ErrCertificate or
+// ErrHandshake. A certificate problem (unknown authority, wrong host name)
+// becomes ErrCertificate with the cause wrapped; everything else becomes
+// ErrHandshake. Exported so callers that run the handshake through a library
+// (imapc's STARTTLS path) classify it the same way as netguard's own paths.
+func ClassifyHandshake(err error) error {
 	var (
 		unknownAuthority x509.UnknownAuthorityError
 		hostname         x509.HostnameError

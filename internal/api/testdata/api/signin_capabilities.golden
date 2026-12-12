@@ -1,0 +1,16 @@
+{
+  "method": "POST",
+  "path": "/api/session",
+  "request": {
+    "username": "[REDACTED_EMAIL]",
+    "password": "pw"
+  },
+  "status": 502,
+  "content_type": "application/json",
+  "response": {
+    "error": {
+      "code": "capabilities",
+      "message": "This server is missing features Velo needs to keep your mail safe (MOVE or UIDPLUS)."
+    }
+  }
+}

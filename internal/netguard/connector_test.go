@@ -239,14 +239,14 @@ func TestVetResolvesOnceGuardsName(t *testing.T) {
 
 // TestTLSConfigInvariants asserts every tls.Config the connector builds is
 // fixed: TLS 1.2 floor, the configured host as ServerName, the trust pool, and
-// verification on. It covers both entry points, which share tlsConfig.
+// verification on. It covers both entry points, which share TLSConfig.
 func TestTLSConfigInvariants(t *testing.T) {
 	t.Parallel()
 
 	pool := x509PoolWithCert(t)
 	c := New(Config{RootCAs: pool})
 
-	cfg := c.tlsConfig("imap.example.test")
+	cfg := c.TLSConfig("imap.example.test")
 
 	if cfg.MinVersion != tls.VersionTLS12 {
 		t.Errorf("MinVersion = %x, want TLS 1.2", cfg.MinVersion)

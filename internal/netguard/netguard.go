@@ -108,6 +108,12 @@ var ErrCertificate = errors.New("netguard: certificate verification failed")
 // problem.
 var ErrHandshake = errors.New("netguard: tls handshake failed")
 
+// ErrDial reports that the guard passed but the TCP connect to the vetted
+// address failed (host down, connection refused, no route). It is distinct from
+// ErrRefused (a guard refusal) so a caller can tell "we would not connect" from
+// "the server would not answer".
+var ErrDial = errors.New("netguard: dial failed")
+
 // New builds a Connector. Nil dependencies fall back to guarded defaults:
 // a resolver that refuses, DefaultDialer, and an empty trust pool (trusting
 // nothing) so a missing RootCAs cannot silently fall back to the system roots.

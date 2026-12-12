@@ -28,3 +28,12 @@ implements the capability; `—` means not yet implemented.
 | Sign out one session; sign out of all others | §5.5 | `TestSignOut`, `TestSignOutOthers` |
 | Brute-force limits: account, IP failures and request window | §5.4 | `TestAccountFailureThreshold`, `TestIPFailureThreshold`, `TestRequestWindow`, `TestRefuseIsOpaque`, `TestSucceededClears`, `TestSweep`, `TestLimiterConcurrent` |
 | Client IP from the connection or, via a trusted proxy, `X-Forwarded-For` | §5.4 | `TestClientIPPeerWithoutHeader`, `TestClientIPIgnoresHeaderFromUntrustedPeer`, `TestClientIPHonoursHeaderFromTrustedPeer`, `TestClientIPRightToLeftSkipsTrusted`, `TestParseTrustedProxies` |
+| Sign-in checks IMAP end to end, upserts the user and sets the cookie | §5.1, §5.2 | `TestSignInSuccess`, `TestSignInReusesUser`, `TestSignInHandlerSuccess`, `TestSignInSeparateSMTPPassword` |
+| Any credential refusal is one opaque message | §5.1.5, §5.4 | `TestSignInWrongPassword`, `TestSignInScriptedRefusal`, `TestClassify`, `TestSignInGoldens/wrong_credentials` |
+| Connection, TLS, STARTTLS and capability failures are specific, never credential | §5.1.5, §6.1, §6.4 | `TestSignInCapabilityGate`, `TestSignInNoSTARTTLSNotCredential`, `TestSignInTimeout`, `TestClassify`, `TestNoAuthBeforeTrust`, `TestUntrustedCertNoAuth` |
+| Required capabilities: IMAP4rev1/rev2 and MOVE or UIDPLUS | §6.4 | `TestCheckRequired`, `TestFromRaw`, `TestFromRawRev2Implies`, `TestFromRawUIDPLUSOnly`, `TestImapContractIntegration` |
+| Custom servers refused unless allowed; user servers dialed untrusted | §6.3 | `TestSignInCustomServersDisabled`, `TestSignInCustomServersEnabled`, `TestSignInInvalidRequest` |
+| Connect + secure + LOGIN completes inside the 15 s budget | §5.1.3 | `TestSignInTimeout`, `TestSignInTimeoutBeforeDial` |
+| Sign-in is rate-limited by account, IP failures and request window | §5.4 | `TestSignInRateLimited`, `TestSignInWrongPassword`, `TestSignInFailureDoesNotLockOnCapabilityError` |
+| No authentication before TLS; fakes held by a contract suite | §6.1, §5.1 | `TestNoAuthBeforeTrust`, `TestFakeMailServerContract`, `TestImapContractIntegration`, `TestImapStartTLSContract` |
+| Sign-in password never in logs, responses or the store (P2) | §5.2, §16 | `TestSignInNoCanaryLeak` |
