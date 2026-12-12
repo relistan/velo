@@ -1,0 +1,43 @@
+/* Design tokens (SPEC.md §15.7). This is the foundation the sign-in page and
+ * every later screen build on; the full dark-mode, density and responsive pass
+ * is 033. Kept as CSS custom properties so a theme swap is one attribute. */
+
+:root {
+  /* Typography: system stack, no third-party fonts (SPEC.md §15.1, P4). */
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --text-body: 14px;
+  --text-title: 22px;
+  --line-height: 1.4;
+
+  /* Space: a 4 px grid (SPEC.md §15.7). */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  /* Surfaces and colour. Neutral, flat, AA-contrast placeholder values. */
+  --color-bg: #ffffff;
+  --color-surface: #ffffff;
+  --color-text: #1f2328;
+  --color-text-muted: #57606a;
+  --color-border: #d0d7de;
+  --color-accent: #0b57d0;
+  --color-accent-text: #ffffff;
+  --color-danger: #b3261e;
+  --color-danger-bg: #fce8e6;
+
+  /* Shape: 8 px radius; the Compose button and search field are fully rounded. */
+  --radius: 8px;
+  --radius-pill: 9999px;
+
+  /* Motion: only floating things move, 150 ms ease-out. */
+  --motion: 150ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion: 0ms;
+  }
+}

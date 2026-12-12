@@ -1,0 +1,89 @@
+import { describe, expect, it } from "vitest";
+import { HttpApiClient, type FetchFn } from "./http";
+import type { ApiError } from "./types";
+
+// The HTTP client is the only module allowed to touch the network (plan §2.2).
+// Its tests give it a fake fetch rather than the global, so the setup's network
+// guard stays intact and no real request is made.
+
+// jsonResponse builds a Response-like object for the fake fetch.
+function jsonResponse(status: number, body: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: () => Promise.resolve(body === null ? "" : JSON.stringify(body)),
+  } as Response;
+}
+
+// capture records the request a fake fetch saw.
+interface Captured {
+  url?: string;
+  init?: RequestInit;
+}
+
+function fakeFetch(response: Response, captured: Captured): FetchFn {
+  return (url, init) => {
+    captured.url = url;
+    captured.init = init;
+    return Promise.resolve(response);
+  };
+}
+
+describe("HttpApiClient.signIn", () => {
+  it("POSTs the body with the X-Velo header and parses the response", async () => {
+    const captured: Captured = {};
+    const client = new HttpApiClient("", fakeFetch(jsonResponse(200, { user: { id: 7, username: "ann" } }), captured));
+
+    const result = await client.signIn({ username: "ann", password: "pw", remember: false });
+
+    expect(result.user.id).toBe(7);
+    expect(captured.url).toBe("/api/session");
+    expect(captured.init?.method).toBe("POST");
+    expect(new Headers(captured.init?.headers).get("X-Velo")).toBe("1");
+  });
+
+  it("never puts a credential in the request URL", async () => {
+    const captured: Captured = {};
+    const client = new HttpApiClient("", fakeFetch(jsonResponse(200, { user: { id: 1, username: "ann" } }), captured));
+
+    await client.signIn({ username: "ann", password: "s3cr3t-canary", remember: false });
+
+    expect(captured.url).not.toContain("s3cr3t-canary");
+    expect(captured.url).toBe("/api/session");
+  });
+
+  it("rejects with an ApiError built from the §14.1 envelope", async () => {
+    const captured: Captured = {};
+    const body = { error: { code: "invalid_credentials", message: "Wrong username or password" } };
+    const client = new HttpApiClient("", fakeFetch(jsonResponse(401, body), captured));
+
+    await expect(client.signIn({ username: "ann", password: "x", remember: false })).rejects.toEqual({
+      status: 401,
+      code: "invalid_credentials",
+      message: "Wrong username or password",
+    } satisfies ApiError);
+  });
+
+  it("rejects with status 0 on a transport failure", async () => {
+    const client = new HttpApiClient("", () => Promise.reject(new Error("offline")));
+
+    await expect(client.signIn({ username: "ann", password: "x", remember: false })).rejects.toMatchObject({
+      status: 0,
+      code: "network",
+    });
+  });
+});
+
+describe("HttpApiClient.discover", () => {
+  it("GETs the email in the query string and parses the answer", async () => {
+    const captured: Captured = {};
+    const body = { imap: { host: "imaps.example.com", port: 993, security: "tls" }, smtp: null };
+    const client = new HttpApiClient("", fakeFetch(jsonResponse(200, body), captured));
+
+    const result = await client.discover("ann@example.com");
+
+    expect(result).toEqual(body);
+    expect(captured.url).toBe("/api/discover?email=ann%40example.com");
+    expect(captured.init?.method).toBe("GET");
+  });
+});

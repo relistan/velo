@@ -41,8 +41,14 @@ test-go:
 	@set -o pipefail; $(GO) test -race -shuffle=on -timeout 90s -json ./... | ./bin/testbudget -budget 60s
 
 ## test-web runs the web unit tests, or skips cleanly until they exist.
+##
+## `npm ci` only runs when web/node_modules is missing, so a fresh clone works
+## without making an ordinary run hit the network (plan §2.1).
 test-web:
 	@if [ -f web/package.json ]; then \
+		if [ ! -d web/node_modules ]; then \
+			( cd web && $(NPM) ci ); \
+		fi; \
 		cd web && $(NPM) test; \
 	else \
 		echo "make test-web: skipped, web/package.json does not exist yet" >&2; \
@@ -76,12 +82,19 @@ test-perf:
 test-all: test test-integration test-interop test-perf e2e
 
 ## lint runs go vet and golangci-lint, including the slow-tier build tags.
+##
+## The web half installs dependencies if web/node_modules is missing (fresh
+## clone), then runs ESLint, tsc and a build so the §15.10 bundle-size check
+## fires here as well as in `make web` (TESTING.md §10).
 lint:
 	$(GO) vet ./...
 	$(GO) tool golangci-lint run ./...
 	$(GO) tool golangci-lint run --build-tags integration,interop,perf ./...
 	@if [ -f web/package.json ]; then \
-		cd web && $(NPM) run lint && npx tsc --noEmit; \
+		if [ ! -d web/node_modules ]; then \
+			( cd web && $(NPM) ci ); \
+		fi; \
+		cd web && $(NPM) run lint && npx tsc --noEmit && npx vite build; \
 	else \
 		echo "make lint: skipped web lint, web/package.json does not exist yet" >&2; \
 	fi

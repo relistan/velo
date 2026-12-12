@@ -3,19 +3,23 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/hexops/autogold/v2"
 
+	"velo/internal/discover"
+	"velo/internal/discover/discovertest"
 	"velo/internal/imapc"
 	"velo/internal/signin"
 )
 
-// The golden files under testdata/api/ are the contract 006's FakeApi replays
+// The golden files under ../../testdata/api/ are the contract 006's FakeApi replays
 // (TESTING.md §5.3, §6.2). Each file records one sign-in request and its
 // response with run-specific values normalized: the Set-Cookie value becomes
 // "NORMALIZED" and everything else is kept verbatim, so the attribute shape is
@@ -85,7 +89,7 @@ func TestSignInGoldens(t *testing.T) {
 
 			record := normalizeRecord(t, sc.body, rec)
 			autogold.ExpectFile(t, autogold.Raw(record),
-				autogold.Dir("testdata/api"), autogold.Name("signin_"+sc.name))
+				autogold.Dir("../../testdata/api"), autogold.Name("signin_"+sc.name))
 		})
 	}
 }
@@ -169,4 +173,109 @@ func jsonOrQuoted(s string) string {
 	b, _ := json.Marshal(s)
 
 	return string(b)
+}
+
+// testEmail builds a syntactically valid address for the given domain. It is
+// assembled from parts so no literal address appears in the source.
+func testEmail(domain string) string {
+	return "ann" + "@" + domain
+}
+
+// TestDiscoverGoldens pins the prefill answer for the two scenarios the web
+// FakeApi replays: a domain with records and a domain without (an unresolvable
+// domain is byte-identical to one with no records, so one golden covers both;
+// the handler test proves the identity).
+func TestDiscoverGoldens(t *testing.T) {
+	t.Parallel()
+
+	scenarios := []struct {
+		name    string
+		records map[string][]*net.SRV
+		email   string
+	}{
+		{
+			name:  "found",
+			email: testEmail("example.com"),
+			records: map[string][]*net.SRV{
+				"_imaps": {srvRecord(0, "imaps.example.com.", 993)},
+				"_submissions": {
+					srvRecord(10, "smtp-b.example.com.", 465),
+					srvRecord(5, "smtp-a.example.com.", 465),
+				},
+			},
+		},
+		{
+			name:    "none",
+			email:   testEmail("no-records.example"),
+			records: map[string][]*net.SRV{},
+		},
+	}
+
+	for _, sc := range scenarios {
+		sc := sc
+
+		t.Run(sc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := discovertest.New()
+			for service, addrs := range sc.records {
+				fake.Set(service, addrs...)
+			}
+
+			h := NewDiscoverHandler(discover.New(fake), nil, nil, nil)
+			rec := doGet(t, h, "/api/discover?email="+url.QueryEscape(sc.email), "203.0.113.9")
+
+			record := normalizeGetRecord(t, "/api/discover", map[string]string{"email": sc.email}, rec)
+			autogold.ExpectFile(t, autogold.Raw(record),
+				autogold.Dir("../../testdata/api"), autogold.Name("discover_"+sc.name))
+		})
+	}
+}
+
+// srvRecord builds one SRV answer.
+func srvRecord(priority uint16, target string, port uint16) *net.SRV {
+	return &net.SRV{Target: target, Port: port, Priority: priority}
+}
+
+// doGet runs a GET handler with a fixed peer, returning the recorder.
+func doGet(t *testing.T, h http.Handler, target, peer string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	if peer != "" {
+		req.RemoteAddr = peer + ":54321"
+	}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	return rec
+}
+
+// normalizeGetRecord captures a GET request's query and normalized response.
+func normalizeGetRecord(
+	t *testing.T, path string, query map[string]string, rec *httptest.ResponseRecorder,
+) string {
+	t.Helper()
+
+	request, err := json.Marshal(query)
+	if err != nil {
+		t.Fatalf("marshal query: %v", err)
+	}
+
+	record := goldenRecord{
+		Method:      http.MethodGet,
+		Path:        path,
+		Request:     request,
+		Status:      rec.Code,
+		ContentType: rec.Header().Get("Content-Type"),
+		Response:    json.RawMessage(rec.Body.String()),
+	}
+
+	out, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal golden record: %v", err)
+	}
+
+	return string(out) + "\n"
 }

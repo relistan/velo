@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/netip"
 	"time"
@@ -91,7 +90,7 @@ type errorBody struct {
 func (h *SignInHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req, err := decodeSignIn(r)
 	if err != nil {
-		h.writeFailure(w, Failure{Status: 400, Code: "invalid_request",
+		writeFailure(w, h.log, Failure{Status: 400, Code: "invalid_request",
 			Message: "The sign-in request couldn't be read."})
 
 		return
@@ -102,14 +101,14 @@ func (h *SignInHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.svc.SignIn(r.Context(), req)
 	if err != nil {
-		h.writeFailure(w, Classify(err))
+		writeFailure(w, h.log, Classify(err))
 
 		return
 	}
 
 	setSessionCookie(w, result.Cookie)
 
-	h.writeJSON(w, http.StatusOK, sessionResponse{
+	writeJSON(w, h.log, http.StatusOK, sessionResponse{
 		User: userSummary{ID: result.User.ID, Username: result.User.Key.Username},
 	})
 }
@@ -166,22 +165,6 @@ func toEndpoint(ep *endpointRequest) (*signin.Endpoint, error) {
 	return &signin.Endpoint{Host: ep.Host, Port: ep.Port, Security: sec}, nil
 }
 
-// peerAddr extracts the connection peer's address, or an invalid address when
-// it cannot be parsed (ClientIP then treats the request as untrusted).
-func peerAddr(r *http.Request) netip.Addr {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return netip.Addr{}
-	}
-
-	return addr.Unmap()
-}
-
 // setSessionCookie maps auth.Cookie onto http.Cookie (SPEC.md §5.3).
 func setSessionCookie(w http.ResponseWriter, c auth.Cookie) {
 	http.SetCookie(w, &http.Cookie{
@@ -218,22 +201,5 @@ func toSameSite(s auth.SameSite) http.SameSite {
 		return http.SameSiteDefaultMode
 	default:
 		return http.SameSiteDefaultMode
-	}
-}
-
-// writeFailure writes the classified error envelope.
-func (h *SignInHandler) writeFailure(w http.ResponseWriter, f Failure) {
-	h.writeJSON(w, f.Status, errorEnvelope{Error: errorBody{Code: f.Code, Message: f.Message}})
-}
-
-// writeJSON writes v as JSON with the given status. A marshal failure cannot be
-// recovered after headers are sent, so it is logged and the status is left as
-// is.
-func (h *SignInHandler) writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-
-	if err := json.NewEncoder(w).Encode(v); err != nil {
-		h.log.Error("api: encode response", "error", err)
 	}
 }

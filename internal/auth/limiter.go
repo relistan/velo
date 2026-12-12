@@ -107,6 +107,25 @@ func (l *Limiter) Admit(account string, ip netip.Addr) Decision {
 	return Allow
 }
 
+// AdmitRequest counts a non-sign-in request from ip against the §5.4 per-IP
+// request window and reports only whether it is exhausted. It never returns
+// Refuse: RFC 6186 discovery authenticates nobody, so the account and IP
+// failure limits do not apply (SPEC.md §5.4, §14.2). It shares the request map
+// with Admit, so a discover call is also counted when the same browser then
+// tries to sign in.
+func (l *Limiter) AdmitRequest(ip netip.Addr) Decision {
+	ip = ip.Unmap()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.countRequest(ip, l.clock.Now()) {
+		return RateLimited
+	}
+
+	return Allow
+}
+
 // Failed records one failed sign-in for the account and the IP, blocking each
 // key for a full window once its threshold is crossed.
 func (l *Limiter) Failed(account string, ip netip.Addr) {

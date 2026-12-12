@@ -37,3 +37,15 @@ implements the capability; `—` means not yet implemented.
 | Sign-in is rate-limited by account, IP failures and request window | §5.4 | `TestSignInRateLimited`, `TestSignInWrongPassword`, `TestSignInFailureDoesNotLockOnCapabilityError` |
 | No authentication before TLS; fakes held by a contract suite | §6.1, §5.1 | `TestNoAuthBeforeTrust`, `TestFakeMailServerContract`, `TestImapContractIntegration`, `TestImapStartTLSContract` |
 | Sign-in password never in logs, responses or the store (P2) | §5.2, §16 | `TestSignInNoCanaryLeak` |
+| Sign-in page: fields, Advanced servers, remember, validation | §5.1, §5.6, §15.1 | `SignInPage structure`, `SignInPage validation`, `SignInPage submit`, `SignInPage Advanced` (vitest) |
+| Sign-in failures show the server's own message; the form stays usable | §5.1.5, §14.1 | `SignInPage failures` (vitest) |
+| Sign-in password never in a URL, network call or log line (P2, client half) | §5.2, §16 | `SignInPage failures > keeps the password out of recorded URLs…`, `HttpApiClient.signIn > never puts a credential in the request URL` |
+| Advanced offers only tls/starttls, never plaintext | §4, §6.1 | `SignInPage Advanced > offers only tls and starttls, never none` |
+| SRV prefill on opening Advanced, never clobbering a typed field | §5.1.2 | `SignInPage discover` (vitest), `TestLookupPrefersImplicitTLS`, `TestLookupFallsBackToStartTLS` |
+| `GET /api/discover` answers endpoints or nulls, never distinguishes domains | §14.2 | `TestDiscoverHandlerFound`, `TestDiscoverHandlerUnknownEqualsNoRecords`, `TestDiscoverHandlerEmptyIs200`, `TestDiscoverGoldens` |
+| Discover is rate-limited per IP under the sign-in request window | §5.4 | `TestDiscoverHandlerRateLimited`, `TestAdmitRequest` |
+| RFC 6186 preference: implicit TLS before STARTTLS, deterministic | §5.1.2, §6.1 | `TestLookupPrefersImplicitTLS`, `TestLookupDeterministicPriority`, `TestLookupPriorityBeforeWeight` |
+| FakeApi held to the server by golden files | §5.3, §6.2 | `FakeApi matches the sign-in goldens`, `FakeApi matches the discover goldens` |
+| App-shell JavaScript within the §15.10 budget | §15.10 | `measure`, `formatSize` (vitest), the build-time `velo:bundle-size` hook |
+| Web unit tier runs under a speed budget | §7, §12.3 | `summarize`, `formatReport` (vitest), `TestBudgetReporter` |
+| Tests never reach the network | §10 | `network guard` (vitest) |

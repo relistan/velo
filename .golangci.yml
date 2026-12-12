@@ -47,6 +47,7 @@ linters:
             - "!$test"
             - "!**/internal/netguard/**"
             - "!**/internal/imapc/**"
+            - "!**/internal/discover/**"
             - "!**/internal/api/**"
             - "!**/cmd/velo/**"
           deny:
@@ -63,6 +64,7 @@ linters:
             - "!**/test/perf/**"
             - "!**/internal/netguard/**"
             - "!**/internal/imapc/**"
+            - "!**/internal/discover/**"
             - "!**/internal/api/**"
             - "!**/cmd/velo/**"
           deny:
@@ -102,7 +104,7 @@ linters:
         text: use the injected Clock
       - path: ^cmd/velo/
         text: ambient configuration
-      - path: ^internal/(netguard|imapc|api)/
+      - path: ^internal/(netguard|imapc|discover|api)/
         text: network access belongs
       - path: ^cmd/velo/
         text: network access belongs

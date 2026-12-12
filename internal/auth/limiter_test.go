@@ -289,3 +289,61 @@ func TestLimiterConcurrent(t *testing.T) {
 
 	wg.Wait()
 }
+
+// TestAdmitRequest proves the discover-facing limiter counts only the per-IP
+// request window, rolls it on the injected clock, and never returns Refuse
+// (SPEC.md §5.4, §14.2).
+func TestAdmitRequest(t *testing.T) {
+	t.Parallel()
+
+	clock := testsupport.NewClock(t)
+	l := NewLimiter(clock, testLimits())
+	client := ip(t, "203.0.113.7")
+
+	for i := 0; i < 60; i++ {
+		if d := l.AdmitRequest(client); d != Allow {
+			t.Fatalf("request %d = %v, want Allow", i+1, d)
+		}
+	}
+
+	if d := l.AdmitRequest(client); d != RateLimited {
+		t.Errorf("61st request = %v, want RateLimited", d)
+	}
+
+	clock.Advance(15 * time.Minute)
+
+	if d := l.AdmitRequest(client); d != Allow {
+		t.Errorf("fresh window = %v, want Allow", d)
+	}
+
+	// A failure limit tripped on the same IP must not turn AdmitRequest into a
+	// Refuse: discover has no account to protect.
+	for i := 0; i < 20; i++ {
+		l.Failed("server|user", client)
+	}
+
+	if d := l.AdmitRequest(client); d == Refuse {
+		t.Errorf("AdmitRequest = Refuse after failures, want only Allow/RateLimited")
+	}
+
+	// Another IP is untouched by the first IP's request window.
+	if d := l.AdmitRequest(ip(t, "198.51.100.9")); d != Allow {
+		t.Errorf("other IP = %v, want Allow", d)
+	}
+}
+
+// TestAdmitRequestDisabled proves a zero IPRequests limit disables the discover
+// window, mirroring Admit.
+func TestAdmitRequestDisabled(t *testing.T) {
+	t.Parallel()
+
+	clock := testsupport.NewClock(t)
+	l := NewLimiter(clock, Limits{Window: time.Minute})
+	client := ip(t, "203.0.113.7")
+
+	for i := 0; i < 100; i++ {
+		if d := l.AdmitRequest(client); d != Allow {
+			t.Fatalf("request %d = %v, want Allow (disabled window)", i+1, d)
+		}
+	}
+}

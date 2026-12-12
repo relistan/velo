@@ -1,0 +1,13 @@
+{
+  "method": "GET",
+  "path": "/api/discover",
+  "request": {
+    "email": "ann@no-records.example"
+  },
+  "status": 200,
+  "content_type": "application/json",
+  "response": {
+    "imap": null,
+    "smtp": null
+  }
+}
