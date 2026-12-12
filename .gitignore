@@ -1,0 +1,13 @@
+# Roadmap pipeline transient state (run-maintained)
+.roadmap/state.json
+.roadmap/STATUS.md
+.roadmap/items/
+.silkroad/runs/
+.silkroad-fork-*/
+.silkroad-fork-*.*
+
+# Build output
+/bin/
+web/dist/
+web/node_modules/
+node_modules/
