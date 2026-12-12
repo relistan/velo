@@ -1,0 +1,7 @@
+# The smallest usable Velo config: name the two mail servers, take everything
+# else from defaults. SPEC §4 "a config naming only the mail servers works".
+[imap]
+host = "imap.example.com"
+
+[smtp]
+host = "smtp.example.com"

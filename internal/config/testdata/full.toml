@@ -1,0 +1,41 @@
+# The SPEC §4 example, adapted only where the example is illustrative:
+# the commented-out [[user_migration]] block is dropped (it has its own file).
+listen     = "127.0.0.1:8080"
+public_url = "https://mail.example.com"
+data_dir   = "/var/lib/velo"
+
+[tls]
+acme_domain = ""
+
+[http]
+trusted_proxies = ["127.0.0.1"]
+
+[imap]
+host     = "imap.example.com"
+port     = 993
+security = "tls"
+
+[smtp]
+host       = "smtp.example.com"
+port       = 587
+security   = "starttls"
+auth       = true
+saves_sent = "auto"
+
+[custom_servers]
+allow                  = false
+allowed_hosts          = []
+allowed_ports          = [143, 993, 465, 587]
+allow_private_networks = false
+
+[limits]
+attachment_mb      = 25
+draft_autosave_mb  = 1
+session_days       = 30
+session_idle_hours = 12
+cache_idle_days    = 30
+body_days          = 90
+body_disk_mb       = 512
+
+[tls_trust]
+ca_file = ""

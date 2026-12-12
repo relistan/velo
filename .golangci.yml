@@ -1,0 +1,114 @@
+version: "2"
+run:
+  timeout: 5m
+linters:
+  default: standard          # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - forbidigo
+    - depguard
+    - gochecknoglobals
+    - paralleltest
+    - tparallel
+  settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        # TESTING 11.5 "No real time". Allowed in: the real Clock,
+        # testsupport.Await, tools/testbudget, test/perf (text exclusions below).
+        - pattern: '^(time\.(Now|Since|Until|After|NewTimer|NewTicker|AfterFunc)|context\.With(Timeout|Deadline))$'
+          msg: use the injected Clock
+        # TESTING 11.5 "No sleeps": empty Allowed-in column, so a separate
+        # message no exclusion names. Fires in every tier, testsupport and perf included.
+        - pattern: '^(time\.(Sleep|Tick))$'
+          msg: sleeping and polling are forbidden in every tier
+        # TESTING 11.5 "No ambient configuration" and "No global mutation"
+        # (os.{Setenv,Unsetenv,Chdir} + slog.SetDefault). Allowed in cmd/velo only.
+        - pattern: '^(os\.(Getenv|LookupEnv|Environ|Setenv|Unsetenv|Chdir)|x509\.SystemCertPool|slog\.SetDefault)$'
+          msg: ambient configuration is read once, in cmd/velo
+        - pattern: '^testing\.T\.(Setenv|Chdir)$'
+          msg: process-global mutation breaks parallel tests
+        # TESTING 11.5 "No network", function patterns. The `net` *import* is
+        # policed by depguard below; net.Dial and friends are therefore allowed
+        # in netguard/imapc/api/cmd (which may import net) and nowhere else.
+        - pattern: '^(http\.(Get|Post|PostForm|DefaultClient)|httptest\.NewServer)$'
+          msg: network access belongs to netguard/imapc/api/cmd or a slower tier
+        # TESTING 4.5: no package below cmd/velo may read the system resolver,
+        # so this token is its own rule, exempt only in cmd/velo.
+        - pattern: '^net\.DefaultResolver$'
+          msg: inject a Resolver; do not read the system resolver
+        # TESTING 11.5 "No subprocesses".
+        - pattern: '^(exec\.(Command|CommandContext)|syscall\.ForkExec)$'
+          msg: no subprocesses outside integration tests
+    depguard:
+      rules:
+        prod-no-ambient-network:
+          list-mode: lax
+          files:
+            - "!$test"
+            - "!**/internal/netguard/**"
+            - "!**/internal/imapc/**"
+            - "!**/internal/api/**"
+            - "!**/cmd/velo/**"
+          deny:
+            - pkg: net$
+              desc: use internal/netguard
+            - pkg: net/http$
+              desc: use internal/netguard or internal/api
+        unit-tier-no-network:
+          list-mode: lax
+          files:
+            - "$test"
+            - "!**/test/integration/**"
+            - "!**/test/interop/**"
+            - "!**/test/perf/**"
+            - "!**/internal/netguard/**"
+            - "!**/internal/imapc/**"
+            - "!**/internal/api/**"
+            - "!**/cmd/velo/**"
+          deny:
+            - pkg: net$
+              desc: unit tests never dial; use the fakes
+            - pkg: net/http$
+              desc: unit tests never listen; use httptest.NewRecorder
+        no-subprocesses:
+          list-mode: lax
+          files:
+            - "!**/test/integration/**"
+            - "!**/test/interop/**"
+            - "!**/test/perf/**"
+          deny:
+            - pkg: os/exec$
+              desc: no subprocesses outside integration tests
+        no-direct-randomness:
+          list-mode: lax
+          files:
+            - "!**/internal/testsupport/**"
+          deny:
+            - pkg: crypto/rand$
+              desc: take the random source as a dependency
+            - pkg: math/rand$
+              desc: take the random source as a dependency
+            - pkg: math/rand/v2$
+              desc: take the random source as a dependency
+  exclusions:
+    rules:
+      # Call-site exceptions are text-scoped, not path-scoped, so a path that
+      # may use a real timer is still forbidden from reading the environment.
+      - path: ^internal/testsupport/await\.go$
+        text: use the injected Clock
+      - path: ^tools/testbudget/
+        text: use the injected Clock
+      - path: ^test/perf/
+        text: use the injected Clock
+      - path: ^cmd/velo/
+        text: ambient configuration
+      - path: ^internal/(netguard|imapc|api)/
+        text: network access belongs
+      - path: ^cmd/velo/
+        text: network access belongs
+      - path: ^cmd/velo/
+        text: inject a Resolver
+      - path: ^test/(integration|interop)/
+        text: network access belongs
+      - path: ^test/(integration|interop|perf)/
+        text: no subprocesses
