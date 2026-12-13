@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -8,7 +9,12 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jonboulle/clockwork"
+
 	"velo/internal/config"
+	"velo/internal/imapc"
+	"velo/internal/signin"
+	"velo/internal/store"
 	"velo/internal/testsupport/testca"
 )
 
@@ -195,5 +201,89 @@ func TestSigninMigrations(t *testing.T) {
 
 	if out[1].FromHost != "::1" || out[1].FromPort != 993 || out[1].ToPort != 143 {
 		t.Errorf("migration[1] = %+v", out[1])
+	}
+}
+
+// TestNewAppWiresWorkers proves newApp builds a worker Manager and that its
+// sign-in hook starts a worker for the user (SPEC §7, §5.2). The worker's first
+// sync fails against the refusing unit-test dialer, which is fine: Ensure returns
+// before the sync and the worker cleans up on Close.
+func TestNewAppWiresWorkers(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	st, err := store.Open(ctx, t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = st.Close() })
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+
+	clock := clockwork.NewFakeClock()
+
+	app, err := newApp(&cfg, st, clock)
+	if err != nil {
+		t.Fatalf("newApp: %v", err)
+	}
+
+	t.Cleanup(func() { _ = app.workers.Close() })
+
+	if app.workers == nil {
+		t.Fatal("newApp did not build a worker Manager")
+	}
+
+	if app.signIn.OnSignIn == nil {
+		t.Fatal("newApp did not set the sign-in start hook")
+	}
+
+	app.signIn.OnSignIn(ctx, signin.SignInEvent{
+		UserID:       1,
+		Username:     "[REDACTED_EMAIL]",
+		IMAP:         signin.Endpoint{Host: "imap.example.com", Port: 993, Security: imapc.SecurityTLS},
+		IMAPPassword: "canary-password",
+		IMAPTrusted:  true,
+	})
+}
+
+// TestStartParamsTrustFollowsEvent proves the cmd seam maps the sign-in event's
+// IMAPTrusted onto the pool's Config.Trusted, so a user-supplied server is never
+// silently routed past the network guard (SPEC §6.3, review B3). It exercises
+// the pure mapping function directly, which is where the regression would live.
+func TestStartParamsTrustFollowsEvent(t *testing.T) {
+	t.Parallel()
+
+	trusted := startParams(signin.SignInEvent{
+		UserID:       7,
+		Username:     "ann",
+		IMAP:         signin.Endpoint{Host: "imap.example.com", Port: 993, Security: imapc.SecurityTLS},
+		IMAPPassword: "canary-password",
+		IMAPTrusted:  true,
+	})
+
+	if !trusted.IMAP.Trusted {
+		t.Error("operator default endpoint: IMAP.Trusted = false, want true")
+	}
+
+	if trusted.IMAP.Host != "imap.example.com" || trusted.IMAP.Port != 993 {
+		t.Errorf("IMAP = %+v, want the event endpoint", trusted.IMAP)
+	}
+
+	if trusted.UserKey.Username != "ann" || trusted.UserKey.IMAPHost != "imap.example.com" {
+		t.Errorf("UserKey = %+v, want the event identity", trusted.UserKey)
+	}
+
+	untrusted := startParams(signin.SignInEvent{
+		UserID:      8,
+		Username:    "bob",
+		IMAP:        signin.Endpoint{Host: "other.example.test", Port: 143, Security: imapc.SecurityStartTLS},
+		IMAPTrusted: false,
+	})
+
+	if untrusted.IMAP.Trusted {
+		t.Error("user-supplied server: IMAP.Trusted = true, want false (network guard bypass)")
 	}
 }

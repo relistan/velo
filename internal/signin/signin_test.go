@@ -3,6 +3,7 @@ package signin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -66,11 +67,29 @@ func TestSignInSuccess(t *testing.T) {
 	}
 
 	if len(h.events) != 1 || h.events[0].UserID != res.User.ID {
-		t.Fatalf("OnSignIn events = %+v, want one event for user %d", h.events, res.User.ID)
+		t.Fatalf("OnSignIn events = %v, want one event for user %d", h.events, res.User.ID)
 	}
 
 	if h.events[0].IMAP.Security != imapc.SecurityTLS {
 		t.Fatalf("event IMAP = %+v, want the operator's TLS default", h.events[0].IMAP)
+	}
+
+	// The event carries the username and the plaintext password for the worker
+	// (SPEC §5.2, §7), but its String form never renders the password (P2).
+	if h.events[0].Username != "[REDACTED_EMAIL]" {
+		t.Errorf("event Username = %q, want the signed-in username", h.events[0].Username)
+	}
+
+	if h.events[0].IMAPPassword != "canary-password" {
+		t.Errorf("event IMAPPassword = %q, want the sign-in password", h.events[0].IMAPPassword)
+	}
+
+	if !h.events[0].IMAPTrusted {
+		t.Error("event IMAPTrusted = false, want true for the operator default endpoint")
+	}
+
+	if strings.Contains(h.events[0].String(), "canary-password") {
+		t.Errorf("P2: SignInEvent.String() leaked the password: %s", h.events[0].String())
 	}
 }
 
@@ -295,6 +314,12 @@ func TestSignInCustomServersEnabled(t *testing.T) {
 
 	if len(h.events) != 1 || h.events[0].IMAP.Host != "other.example.test" {
 		t.Fatalf("event IMAP = %+v, want the custom endpoint", h.events)
+	}
+
+	// A user-supplied server is dialed untrusted so it stays behind the network
+	// guard (§6.3); only the operator's default endpoint is trusted (review B3).
+	if h.events[0].IMAPTrusted {
+		t.Error("event IMAPTrusted = true, want false for a user-supplied server")
 	}
 }
 
@@ -716,4 +741,29 @@ func containsCmd(cmds []string, cmd string) bool {
 	}
 
 	return false
+}
+
+// TestSignInEventStringRedactsPassword proves %v of a SignInEvent (or a slice of
+// them) never renders the plaintext password (TESTING §8.2, P2).
+func TestSignInEventStringRedactsPassword(t *testing.T) {
+	t.Parallel()
+
+	ev := SignInEvent{
+		UserID:       7,
+		Username:     "[REDACTED_EMAIL]",
+		IMAP:         Endpoint{Host: "imap.example.com", Port: 993, Security: imapc.SecurityTLS},
+		IMAPPassword: "super-secret-canary",
+	}
+
+	if s := ev.String(); strings.Contains(s, "super-secret-canary") {
+		t.Fatalf("String() leaked the password: %s", s)
+	}
+
+	if s := fmt.Sprintf("%v", ev); strings.Contains(s, "super-secret-canary") {
+		t.Fatalf("%%v leaked the password: %s", s)
+	}
+
+	if s := fmt.Sprintf("%v", []SignInEvent{ev}); strings.Contains(s, "super-secret-canary") {
+		t.Fatalf("%%v of a slice leaked the password: %s", s)
+	}
 }

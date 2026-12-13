@@ -125,6 +125,14 @@ func serve(cfg *config.Config, logger *slog.Logger) error {
 		return err
 	}
 
+	// Join every account worker on the way out, after the HTTP drain (below)
+	// and before the store closes (SPEC §7, §17).
+	defer func() {
+		if err := app.workers.Close(); err != nil {
+			logger.Error("worker close", "error", err)
+		}
+	}()
+
 	handler := api.New(app.edgeDeps(clock, logger))
 
 	serverTLS, err := newServerTLS(cfg)

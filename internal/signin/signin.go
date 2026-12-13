@@ -100,14 +100,39 @@ type Result struct {
 }
 
 // SignInEvent is handed to OnSignIn after a successful sign-in. It carries the
-// resolved endpoints and capabilities so 007/011 can start the account worker;
-// it is a hook, not stored, because no store column exists yet and 025 owns the
-// SMTP-credentials migration (SPEC.md §5.6).
+// resolved endpoints, capabilities and the decrypted IMAP password so 007/011
+// can start the account worker; it is a hook, not stored, because no store
+// column exists yet and 025 owns the SMTP-credentials migration (SPEC.md §5.6).
+//
+// IMAPPassword is the one plaintext credential that crosses this boundary. It
+// is never logged, stored or rendered: String redacts it, so a %v of the event
+// (or a slice of events) cannot leak it (TESTING §8.2, P2).
 type SignInEvent struct {
 	UserID       int64
+	Username     string
 	IMAP         Endpoint
 	SMTP         Endpoint
 	Capabilities imapc.Capabilities
+	// IMAPPassword is the plaintext IMAP password, held in memory only for the
+	// account worker. Never render it.
+	IMAPPassword string
+	// IMAPTrusted mirrors the dial rule: the operator's default endpoint is
+	// trusted (it skips the network guard, SPEC §6.3); a user-supplied endpoint
+	// is not. The worker's pool reuses it for reconnects.
+	IMAPTrusted bool
+}
+
+// String renders the event with the password redacted, so a %v of the event
+// (or of a slice of events) in a test or log cannot leak the credential
+// (TESTING §8.2, P2).
+func (e SignInEvent) String() string {
+	return "signin.SignInEvent{" +
+		"UserID:" + strconv.FormatInt(e.UserID, 10) +
+		",Username:" + e.Username +
+		",IMAP:" + e.IMAP.Host +
+		",SMTP:" + e.SMTP.Host +
+		",IMAPPassword:<redacted>" +
+		"}"
 }
 
 // Store is the slice of *store.Velo a sign-in writes: the atomic user upsert
@@ -222,9 +247,12 @@ func (s *Service) SignIn(ctx context.Context, req Request) (Result, error) {
 	if s.OnSignIn != nil {
 		s.OnSignIn(ctx, SignInEvent{
 			UserID:       user.ID,
+			Username:     req.Username,
 			IMAP:         imapEp,
 			SMTP:         smtpEp,
 			Capabilities: caps,
+			IMAPPassword: req.Password,
+			IMAPTrusted:  req.IMAP == nil,
 		})
 	}
 

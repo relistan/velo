@@ -38,7 +38,7 @@ implements the capability; `—` means not yet implemented.
 | Any credential refusal is one opaque message | §5.1.5, §5.4 | `TestSignInWrongPassword`, `TestSignInScriptedRefusal`, `TestClassify`, `TestSignInGoldens/wrong_credentials` |
 | Connection, TLS, STARTTLS and capability failures are specific, never credential | §5.1.5, §6.1, §6.4 | `TestSignInCapabilityGate`, `TestSignInNoSTARTTLSNotCredential`, `TestSignInTimeout`, `TestClassify`, `TestNoAuthBeforeTrust`, `TestUntrustedCertNoAuth` |
 | Required capabilities: IMAP4rev1/rev2 and MOVE or UIDPLUS | §6.4 | `TestCheckRequired`, `TestFromRaw`, `TestFromRawRev2Implies`, `TestFromRawUIDPLUSOnly`, `TestImapContractIntegration` |
-| Custom servers refused unless allowed; user servers dialed untrusted | §6.3 | `TestSignInCustomServersDisabled`, `TestSignInCustomServersEnabled`, `TestSignInInvalidRequest` |
+| Custom servers refused unless allowed; user servers dialed untrusted | §6.3 | `TestSignInCustomServersDisabled`, `TestSignInCustomServersEnabled`, `TestStartParamsTrustFollowsEvent`, `TestSignInInvalidRequest` |
 | Connect + secure + LOGIN completes inside the 15 s budget | §5.1.3 | `TestSignInTimeout`, `TestSignInTimeoutBeforeDial` |
 | Sign-in is rate-limited by account, IP failures and request window | §5.4 | `TestSignInRateLimited`, `TestSignInWrongPassword`, `TestSignInFailureDoesNotLockOnCapabilityError` |
 | No authentication before TLS; fakes held by a contract suite | §6.1, §5.1 | `TestNoAuthBeforeTrust`, `TestFakeMailServerContract`, `TestImapContractIntegration`, `TestImapStartTLSContract` |
@@ -85,3 +85,14 @@ implements the capability; `—` means not yet implemented.
 | All reference ids are recorded first seen wins, so an early reply finds its parent and a split never steals the parent's id | §10 | `TestRefsFirstSeenWins`, `TestSplitDoesNotStealParent`, `TestIndexApplyFirstSeenWins`, `TestCorpus` (`out_of_order_reply_first`, `duplicate_message_id_two_folders`, `duplicate_root_copy_at_cap`) |
 | Conversation keys are fixed at creation, stable across merges and late parents; a merged-away root resolves to the winner | §10, §14.1 | `TestKeysStableAcrossMergeAndLateParent`, `TestKeyEncoding`, `TestIndexMergeRepointsRefs`, `TestPropertyReplyDAG` |
 | Threading is pure: no clock, no store, reproducible output | §2, §10 | `TestAssignIsDeterministic`, `TestPropertyReplyDAG`, `TestCorpusIsCapped` |
+| One account worker per user owns the cache writer and IMAP pool; duplicate starts coalesce | §7 | `TestManagerStartsOneWorker`, `TestNewAppWiresWorkers` |
+| A worker stops ten minutes after its last activity, extended by a touch | §7 | `TestWorkerStopsAfterTenIdleMinutes` |
+| Transport and server-NO failures retry with backoff 1 s doubling to 60 s, reset on success | §7 | `TestWorkerBackoffRetries`, `TestWorkerBackoffResetsOnSuccess`, `TestWorkerBackoffDoubles`, `TestNextBackoffCaps` |
+| An auth refusal is the only fatal class: sessions end once and the worker stops | §5.5, §7 | `TestAuthFailureEndsSessionsOnce` |
+| The worker holds the decrypted password in memory only; the event redacts it (P2) | §5.2, §16 | `TestSignInEventStringRedactsPassword`, `TestNoPasswordCanary`, `TestPasswordFuncErrorStopsWorker` |
+| Folder sync upserts LIST + STATUS into cache.folders with UIDVALIDITY and counters | §9.3 | `TestSyncFoldersPopulatesCache`, `TestSyncTouchesCache` |
+| Roles come from SPECIAL-USE, then name, with overrides winning and one folder per role | §8.1 | `TestAssignRoles`, `TestSyncAppliesRoleOverrides`, `TestSyncNoSpecialUseCapabilityStillAssignsByNames`, `TestRoleConstantsMatchStore` |
+| Folder hierarchy is derived from the server delimiter; parent ids never dangle | §8.1 | `TestSplitParent`, `TestSyncDerivesHierarchy`, `TestSyncKeepsChildWhenParentVanishes` |
+| Vanished folders are removed only after a successful LIST, leaf-first, cascading their messages | §9.3 | `TestSyncRemovesVanishedFolders`, `TestFailedListLeavesCacheUntouched`, `TestSyncRemovesVanishedLeafFirst` |
+| A surviving child is promoted to top-level (not cascade-deleted) when its parent vanishes | §9.3 | `TestSyncKeepsChildWhenParentVanishes` |
+| A STATUS refusal on one folder is tolerated without aborting the pass | §9.3 | `TestSyncToleratesStatusRefusal` |

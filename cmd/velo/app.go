@@ -21,6 +21,7 @@ import (
 	"velo/internal/random"
 	"velo/internal/signin"
 	"velo/internal/store"
+	"velo/internal/worker"
 	"velo/web"
 )
 
@@ -35,6 +36,7 @@ type app struct {
 	limiter *auth.Limiter
 	signIn  *signin.Service
 	disc    *discover.Service
+	workers *worker.Manager
 	trusted []netip.Prefix
 }
 
@@ -74,6 +76,21 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 
 	factory := imapc.NewFactory(conn)
 
+	workers := worker.New(worker.Config{
+		Paths:  st.Paths(),
+		Roles:  st,
+		Opener: factory,
+		Clock:  clock,
+		Logger: slog.Default(),
+		OnAuthFailure: func(ctx context.Context, userID int64) {
+			// SPEC §5.5: a refused password ends every session for the user. The
+			// worker stops; cookie auth then fails naturally on the next request.
+			if err := st.DeleteAllSessions(ctx, userID); err != nil {
+				slog.Default().Warn("worker: end sessions", "error", err)
+			}
+		},
+	})
+
 	limiter := auth.NewLimiter(clock, auth.DefaultLimits())
 
 	manager := auth.NewManager(st, clock, random.Reader(), auth.Config{
@@ -98,6 +115,15 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 		Timeout:            signInTimeout,
 	})
 
+	// Sign-in is the only authenticated moment today, so it is the worker's
+	// start hook (SPEC §7; 013 adds first-request start). The plaintext password
+	// reaches the worker only through the event (SPEC §5.2).
+	signIn.OnSignIn = func(ctx context.Context, ev signin.SignInEvent) {
+		if err := workers.Ensure(ctx, startParams(ev)); err != nil {
+			slog.Default().Warn("worker: start", "error", err)
+		}
+	}
+
 	return &app{
 		cfg:     cfg,
 		store:   st,
@@ -105,8 +131,29 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 		limiter: limiter,
 		signIn:  signIn,
 		disc:    discover.New(net.DefaultResolver),
+		workers: workers,
 		trusted: trusted,
 	}, nil
+}
+
+// startParams maps a successful sign-in event onto the worker's StartParams
+// (SPEC §5.2, §7). It is a pure function so the trust flag — which keeps a
+// user-supplied server behind the network guard (§6.3) — is unit-tested at the
+// seam rather than only through the closed-over hook. The plaintext password
+// reaches the worker only through the lazily-called Password func and is never
+// logged or stored.
+func startParams(ev signin.SignInEvent) worker.StartParams {
+	return worker.StartParams{
+		UserID: ev.UserID,
+		UserKey: store.UserKey{
+			IMAPHost: ev.IMAP.Host,
+			IMAPPort: ev.IMAP.Port,
+			Username: ev.Username,
+		},
+		IMAP:         imapc.Config{Host: ev.IMAP.Host, Port: ev.IMAP.Port, Security: ev.IMAP.Security, Trusted: ev.IMAPTrusted},
+		Capabilities: ev.Capabilities,
+		Password:     func() (string, error) { return ev.IMAPPassword, nil },
+	}
 }
 
 // signinMigrations maps the operator's [[user_migration]] host:port pairs onto
