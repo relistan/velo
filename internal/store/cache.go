@@ -404,3 +404,72 @@ func cacheReadOnlyDSN(path string) string {
 
 	return u.String()
 }
+
+// ErrCacheMissing reports that a read-only cache open found no cache.db: the
+// worker has not created it yet, so the API answers 503 syncing (013). It is a
+// distinct sentinel so a handler can tell "not synced yet" from a real error.
+var ErrCacheMissing = errors.New("store: cache missing")
+
+// OpenCacheRead opens a user's cache read-only for an API read request (013,
+// plan §2.2). It never creates, rebuilds or touches the file: a missing cache is
+// ErrCacheMissing (a 503, never a write), and meta.last_used is left alone so a
+// reader cannot keep an idle cache warm. The returned handle shares the Cache
+// read methods; writes fail at SQLite. It is the reader half of the worker's
+// single-writer split.
+func OpenCacheRead(ctx context.Context, paths Paths, h UserHash, logger *slog.Logger) (*Cache, error) {
+	if _, err := ParseUserHash(string(h)); err != nil {
+		return nil, fmt.Errorf("store: open cache read: %w", err)
+	}
+
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+
+	path := paths.CacheDB(h)
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("store: open cache read: %w", ErrCacheMissing)
+		}
+
+		return nil, fmt.Errorf("store: stat cache: %w", err)
+	}
+
+	// A zero-length or non-SQLite file is a cache the worker has not finished
+	// creating: report it missing rather than letting a query fail confusingly.
+	if isEmptyFile(path) {
+		return nil, fmt.Errorf("store: open cache read: %w", ErrCacheMissing)
+	}
+
+	db, err := sql.Open("sqlite", cacheReadOnlyDSN(path))
+	if err != nil {
+		return nil, fmt.Errorf("store: open cache read: %w", err)
+	}
+
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+
+		// A file that is not yet a usable cache (still being written, or
+		// corrupt) is treated as missing so the API can retry, never rebuild.
+		return nil, fmt.Errorf("store: open cache read: %w", ErrCacheMissing)
+	}
+
+	c := &Cache{db: db, paths: paths, hash: h, log: logger}
+
+	// A read handle must observe the schema-version row; a cache mid-creation
+	// (no meta table) is "not yet synced".
+	var version string
+	if err := db.QueryRowContext(ctx,
+		`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version); err != nil {
+		_ = db.Close()
+
+		return nil, fmt.Errorf("store: open cache read: %w", ErrCacheMissing)
+	}
+
+	if version != strconv.Itoa(cacheSchemaVersion) {
+		_ = db.Close()
+
+		return nil, fmt.Errorf("store: open cache read: schema %s is not current: %w", version, ErrCacheMissing)
+	}
+
+	return c, nil
+}

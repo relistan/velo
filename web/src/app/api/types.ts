@@ -60,4 +60,97 @@ export interface ApiError {
 export interface ApiClient {
   signIn(req: SignInRequest): Promise<SignInResponse>;
   discover(email: string): Promise<DiscoverResponse>;
+  folders(): Promise<FoldersResponse>;
+  threads(view: ThreadsQuery): Promise<ThreadsResponse>;
+  createFolder(req: FolderCreateRequest): Promise<FolderMutationResponse>;
+  renameFolder(id: number, req: FolderRenameRequest): Promise<FolderMutationResponse>;
+  deleteFolder(id: number, force: boolean): Promise<void>;
+}
+
+/** One cached folder (SPEC.md §14.2, 013). */
+export interface FolderSummary {
+  readonly id: number;
+  readonly name: string;
+  readonly parentId: number | null;
+  readonly role: string | null;
+  readonly total: number;
+  readonly unread: number;
+}
+
+/** The GET /api/folders answer: every folder plus the tree delimiter. */
+export interface FoldersResponse {
+  readonly folders: FolderSummary[];
+  readonly delim: string;
+}
+
+/** One conversation participant. */
+export interface Participant {
+  readonly name: string;
+  readonly addr: string;
+}
+
+/** One folder chip on a conversation row. */
+export interface ThreadFolderChip {
+  readonly id: number;
+  readonly name: string;
+  readonly role: string | null;
+}
+
+/** One conversation row (conversation view on). */
+export interface ThreadSummary {
+  readonly key: string;
+  readonly subject: string;
+  readonly participants: Participant[];
+  readonly messageCount: number;
+  readonly snippet: string;
+  readonly date: string;
+  readonly folders: ThreadFolderChip[];
+  readonly unread: boolean;
+  readonly starred: boolean;
+  readonly hasAttachment: boolean;
+}
+
+/** One message row (conversation view off). */
+export interface MessageSummary {
+  readonly id: number;
+  readonly threadKey: string;
+  readonly from: Participant;
+  readonly subject: string;
+  readonly snippet: string;
+  readonly date: string;
+  readonly folder: ThreadFolderChip;
+  readonly unread: boolean;
+  readonly starred: boolean;
+  readonly hasAttachment: boolean;
+}
+
+/** A thread-list query (SPEC.md §8.3, §14.2). */
+export interface ThreadsQuery {
+  readonly view: "inbox" | "starred" | "sent" | "drafts" | "spam" | "trash" | "all" | "folder";
+  readonly folder?: number;
+  readonly page?: number;
+  readonly size?: number;
+}
+
+/** The GET /api/threads answer: total plus one page of items. */
+export interface ThreadsResponse {
+  readonly total: number;
+  readonly items: (ThreadSummary | MessageSummary)[];
+}
+
+/** The POST /api/folders body. */
+export interface FolderCreateRequest {
+  readonly name: string;
+  readonly parent?: string;
+}
+
+/** The PATCH /api/folders/{id} body. */
+export interface FolderRenameRequest {
+  readonly name: string;
+  readonly parent?: string;
+}
+
+/** The create/rename reply: the affected folder. */
+export interface FolderMutationResponse {
+  readonly folder: FolderSummary;
 }

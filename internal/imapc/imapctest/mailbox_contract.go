@@ -634,6 +634,109 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 		}
 	})
 
+	t.Run("create then list shows the new mailbox", func(t *testing.T) {
+		t.Parallel()
+
+		srv := newServer()
+		sess := open(t, srv)
+
+		if err := sess.Create(context.Background(), "Projects", nil); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+
+		folders, err := sess.List(context.Background(), &imapc.ListOptions{})
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+
+		if !hasFolder(folders, "Projects") {
+			t.Fatalf("Projects missing after CREATE: %+v", folders)
+		}
+	})
+
+	t.Run("duplicate create is ErrFolderExists", func(t *testing.T) {
+		t.Parallel()
+
+		srv := newServer()
+		srv.SeedFolder("Projects")
+		sess := open(t, srv)
+
+		err := sess.Create(context.Background(), "Projects", nil)
+		if !errors.Is(err, imapc.ErrFolderExists) {
+			t.Fatalf("Create(duplicate) = %v, want ErrFolderExists", err)
+		}
+	})
+
+	t.Run("rename succeeds and moves the name", func(t *testing.T) {
+		t.Parallel()
+
+		srv := newServer()
+		srv.SeedFolder("Old")
+		sess := open(t, srv)
+
+		if err := sess.Rename(context.Background(), "Old", "New"); err != nil {
+			t.Fatalf("Rename: %v", err)
+		}
+
+		folders, err := sess.List(context.Background(), &imapc.ListOptions{})
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+
+		if hasFolder(folders, "Old") {
+			t.Fatalf("Old still listed after RENAME: %+v", folders)
+		}
+
+		if !hasFolder(folders, "New") {
+			t.Fatalf("New missing after RENAME: %+v", folders)
+		}
+	})
+
+	t.Run("rename of a missing source is ErrFolderNotFound", func(t *testing.T) {
+		t.Parallel()
+
+		srv := newServer()
+		sess := open(t, srv)
+
+		err := sess.Rename(context.Background(), "Ghost", "Other")
+		if !errors.Is(err, imapc.ErrFolderNotFound) {
+			t.Fatalf("Rename(missing) = %v, want ErrFolderNotFound", err)
+		}
+	})
+
+	t.Run("delete removes the mailbox", func(t *testing.T) {
+		t.Parallel()
+
+		srv := newServer()
+		srv.SeedFolder("Gone")
+		sess := open(t, srv)
+
+		if err := sess.Delete(context.Background(), "Gone"); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+
+		folders, err := sess.List(context.Background(), &imapc.ListOptions{})
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+
+		if hasFolder(folders, "Gone") {
+			t.Fatalf("Gone still listed after DELETE: %+v", folders)
+		}
+	})
+
+	t.Run("delete of a missing mailbox is ErrFolderNotFound", func(t *testing.T) {
+		t.Parallel()
+
+		srv := newServer()
+		sess := open(t, srv)
+
+		err := sess.Delete(context.Background(), "Ghost")
+		if !errors.Is(err, imapc.ErrFolderNotFound) {
+			t.Fatalf("Delete(missing) = %v, want ErrFolderNotFound", err)
+		}
+	})
+
 	t.Run("noop succeeds", func(t *testing.T) {
 		t.Parallel()
 

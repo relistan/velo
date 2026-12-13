@@ -234,3 +234,80 @@ func (m *Manager) lookup(userID int64) *worker {
 
 	return m.workers[userID]
 }
+
+// Submit routes a folder mutation to the user's worker and waits for its reply,
+// or ctx's cancellation (013, plan §2.4). When no live worker exists it calls
+// ensure to start one (the first-request start §7 promised) and retries once if
+// the worker stopped between Ensure and submission (the idle-stop race, plan
+// §3). It returns ctx.Err() when the caller gives up; the job still runs to
+// completion and its buffered reply is discarded.
+func (m *Manager) Submit(
+	ctx context.Context, userID int64, j *Job, ensure func(context.Context) error,
+) (JobResult, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		w := m.liveWorker(userID)
+
+		if w == nil {
+			if ensure == nil {
+				return JobResult{}, ErrNoWorker
+			}
+
+			if err := ensure(ctx); err != nil {
+				return JobResult{}, err
+			}
+
+			w = m.liveWorker(userID)
+			if w == nil {
+				return JobResult{}, ErrNoWorker
+			}
+		}
+
+		if !w.enqueue(j) {
+			// The worker stopped between lookup and enqueue; retry once with a
+			// fresh start.
+			j = cloneJob(j)
+
+			continue
+		}
+
+		select {
+		case res := <-j.result:
+			return res, nil
+		case <-ctx.Done():
+			// Let the worker finish the command; its buffered reply is dropped.
+			return JobResult{}, ctx.Err()
+		}
+	}
+
+	return JobResult{}, ErrNoWorker
+}
+
+// liveWorker returns the user's worker if one exists and has not stopped.
+func (m *Manager) liveWorker(userID int64) *worker {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	w := m.workers[userID]
+	if w == nil {
+		return nil
+	}
+
+	select {
+	case <-w.done:
+		return nil
+	default:
+		return w
+	}
+}
+
+// cloneJob makes a fresh job with the same fields and a new reply channel, for
+// the single retry after a stopped worker.
+func cloneJob(j *Job) *Job {
+	clone := newJob(j.Kind)
+	clone.ID = j.ID
+	clone.Name = j.Name
+	clone.Parent = j.Parent
+	clone.Force = j.Force
+
+	return clone
+}

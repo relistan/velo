@@ -1,0 +1,398 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+
+	"velo/internal/store"
+)
+
+// This file is the read endpoints of the cache-reading API (013, SPEC §8.3,
+// §14.2): GET /api/folders and GET /api/threads. It reads the user's cache
+// read-only; the worker stays its sole writer.
+
+// folderJSON is one folder in the GET /api/folders answer (plan §2.8).
+type folderJSON struct {
+	ID       int64   `json:"id"`
+	Name     string  `json:"name"`
+	ParentID *int64  `json:"parentId"`
+	Role     *string `json:"role"`
+	Total    int     `json:"total"`
+	Unread   int     `json:"unread"`
+}
+
+// foldersResponse is the GET /api/folders answer: every cached folder plus the
+// tree delimiter.
+type foldersResponse struct {
+	Folders []folderJSON `json:"folders"`
+	Delim   string       `json:"delim"`
+}
+
+// serveFolders answers GET /api/folders (013, SPEC §14.2).
+func (s *server) serveFolders(w http.ResponseWriter, r *http.Request) {
+	if !methodAllowed(r, http.MethodGet, http.MethodHead) {
+		s.writeMethodNotAllowed(w, r, http.MethodGet, http.MethodHead)
+
+		return
+	}
+
+	_, user, ok := s.withSession(w, r)
+	if !ok {
+		return
+	}
+
+	c, ok, err := s.openReadCache(r.Context(), user)
+	if err != nil {
+		s.writeInternal(w, r, err)
+
+		return
+	}
+
+	if !ok {
+		s.writeSyncing(w, r)
+
+		return
+	}
+
+	defer func() { _ = c.Close() }()
+
+	folders, err := c.Folders(r.Context())
+	if err != nil {
+		s.writeInternal(w, r, err)
+
+		return
+	}
+
+	writeJSON(w, s.apiLogger(), http.StatusOK, foldersResponse{
+		Folders: folderList(folders),
+		Delim:   delimOf(folders),
+	})
+}
+
+// folderList maps cached folders onto the wire shape, ordered by id (the store's
+// own order) so the tree is deterministic.
+func folderList(folders []store.CachedFolder) []folderJSON {
+	out := make([]folderJSON, 0, len(folders))
+
+	for _, f := range folders {
+		out = append(out, folderJSON{
+			ID:       f.ID,
+			Name:     f.Name,
+			ParentID: f.ParentID,
+			Role:     f.Role,
+			Total:    f.Total,
+			Unread:   f.Unread,
+		})
+	}
+
+	if out == nil {
+		out = []folderJSON{}
+	}
+
+	return out
+}
+
+// delimOf returns the server's hierarchy delimiter, taken from the first folder
+// that carries one (all folders share it on a given server).
+func delimOf(folders []store.CachedFolder) string {
+	for _, f := range folders {
+		if f.Delim != "" {
+			return f.Delim
+		}
+	}
+
+	return ""
+}
+
+// threadParticipant is one conversation participant on the wire.
+type threadParticipant struct {
+	Name string `json:"name"`
+	Addr string `json:"addr"`
+}
+
+// threadFolderJSON is one folder chip on a conversation row.
+type threadFolderJSON struct {
+	ID   int64   `json:"id"`
+	Name string  `json:"name"`
+	Role *string `json:"role"`
+}
+
+// threadJSON is one conversation row (plan §2.8).
+type threadJSON struct {
+	Key           string              `json:"key"`
+	Subject       string              `json:"subject"`
+	Participants  []threadParticipant `json:"participants"`
+	MessageCount  int                 `json:"messageCount"`
+	Snippet       string              `json:"snippet"`
+	Date          string              `json:"date"`
+	Folders       []threadFolderJSON  `json:"folders"`
+	Unread        bool                `json:"unread"`
+	Starred       bool                `json:"starred"`
+	HasAttachment bool                `json:"hasAttachment"`
+}
+
+// messageJSON is one conversation-off message row (plan §2.8).
+type messageJSON struct {
+	ID            int64             `json:"id"`
+	ThreadKey     string            `json:"threadKey"`
+	From          threadParticipant `json:"from"`
+	Subject       string            `json:"subject"`
+	Snippet       string            `json:"snippet"`
+	Date          string            `json:"date"`
+	Folder        threadFolderJSON  `json:"folder"`
+	Unread        bool              `json:"unread"`
+	Starred       bool              `json:"starred"`
+	HasAttachment bool              `json:"hasAttachment"`
+}
+
+// threadsResponse is the GET /api/threads answer: total plus one page of items.
+type threadsResponse struct {
+	Total int   `json:"total"`
+	Items []any `json:"items"`
+}
+
+// serveThreads answers GET /api/threads?view=&page=&size= (013, SPEC §8.3).
+func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
+	if !methodAllowed(r, http.MethodGet, http.MethodHead) {
+		s.writeMethodNotAllowed(w, r, http.MethodGet, http.MethodHead)
+
+		return
+	}
+
+	_, user, ok := s.withSession(w, r)
+	if !ok {
+		return
+	}
+
+	view, ok := s.parseView(w, r)
+	if !ok {
+		return
+	}
+
+	page := parsePage(r.URL.Query().Get("page"))
+	size := parseSize(r.URL.Query().Get("size"))
+
+	c, ok, err := s.openReadCache(r.Context(), user)
+	if err != nil {
+		s.writeInternal(w, r, err)
+
+		return
+	}
+
+	if !ok {
+		s.writeSyncing(w, r)
+
+		return
+	}
+
+	defer func() { _ = c.Close() }()
+
+	settings, err := s.deps.Accounts.Settings(r.Context(), user.ID)
+	if err != nil {
+		s.writeInternal(w, r, err)
+
+		return
+	}
+
+	// A valid size (25/50/100) wins; an absent or unrecognized size falls back to
+	// the user's Settings.PageSize (plan §2.8).
+	if size == 0 {
+		size = settings.PageSize
+	}
+
+	if settings.ConversationView {
+		page, err := c.ListThreads(r.Context(), view, page, size)
+		if err != nil {
+			s.writeStoreError(w, r, err)
+
+			return
+		}
+
+		items := make([]any, 0, len(page.Items))
+		for _, t := range page.Items {
+			items = append(items, threadToJSON(t))
+		}
+
+		writeJSON(w, s.apiLogger(), http.StatusOK, threadsResponse{Total: page.Total, Items: items})
+
+		return
+	}
+
+	pageMsgs, err := c.ListMessages(r.Context(), view, page, size)
+	if err != nil {
+		s.writeStoreError(w, r, err)
+
+		return
+	}
+
+	items := make([]any, 0, len(pageMsgs.Items))
+	for _, m := range pageMsgs.Items {
+		items = append(items, messageToJSON(m))
+	}
+
+	writeJSON(w, s.apiLogger(), http.StatusOK, threadsResponse{Total: pageMsgs.Total, Items: items})
+}
+
+// parseView decodes the view query, writing a 400 invalid_request on a bad
+// value. folder=<id> is required with view=folder (plan §2.7).
+func (s *server) parseView(w http.ResponseWriter, r *http.Request) (store.View, bool) {
+	q := r.URL.Query()
+	raw := q.Get("view")
+
+	v := store.View{Kind: store.ViewKind(raw)}
+
+	switch store.ViewKind(raw) {
+	case store.ViewInbox, store.ViewStarred, store.ViewSent, store.ViewDrafts,
+		store.ViewSpam, store.ViewTrash, store.ViewAll:
+		return v, true
+	case store.ViewFolder:
+		id, err := strconv.ParseInt(q.Get("folder"), 10, 64)
+		if err != nil || id == 0 {
+			writeFailure(w, s.apiLogger(), Failure{
+				Status: http.StatusBadRequest, Code: "invalid_request",
+				Message: "That folder is not valid.",
+			})
+
+			return store.View{}, false
+		}
+
+		v.FolderID = id
+
+		return v, true
+	default:
+		writeFailure(w, s.apiLogger(), Failure{
+			Status: http.StatusBadRequest, Code: "invalid_request",
+			Message: "That view is not valid.",
+		})
+
+		return store.View{}, false
+	}
+}
+
+// parsePage reads a page number, defaulting to 1 (plan §2.8).
+func parsePage(raw string) int {
+	if raw == "" {
+		return 1
+	}
+
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return 1
+	}
+
+	return n
+}
+
+// parseSize reads a page size, defaulting to 0 (the caller fills the setting).
+func parseSize(raw string) int {
+	switch raw {
+	case "25":
+		return 25
+	case "50":
+		return 50
+	case "100":
+		return 100
+	default:
+		return 0
+	}
+}
+
+// threadToJSON maps a store row onto the wire shape.
+func threadToJSON(t store.ThreadRow) threadJSON {
+	participants := make([]threadParticipant, 0, len(t.Participants))
+	for _, p := range t.Participants {
+		participants = append(participants, threadParticipant{Name: p.Name, Addr: p.Addr})
+	}
+
+	folders := make([]threadFolderJSON, 0, len(t.Folders))
+	for _, f := range t.Folders {
+		folders = append(folders, threadFolderJSON{ID: f.ID, Name: f.Name, Role: f.Role})
+	}
+
+	return threadJSON{
+		Key:           t.Key,
+		Subject:       t.Subject,
+		Participants:  participants,
+		MessageCount:  t.MessageCount,
+		Snippet:       t.Snippet,
+		Date:          formatTime(t.Date),
+		Folders:       folders,
+		Unread:        t.Unread,
+		Starred:       t.Starred,
+		HasAttachment: t.HasAttachment,
+	}
+}
+
+// messageToJSON maps a store row onto the wire shape.
+func messageToJSON(m store.MessageRow) messageJSON {
+	return messageJSON{
+		ID:            m.ID,
+		ThreadKey:     m.ThreadKey,
+		From:          threadParticipant{Name: m.From.Name, Addr: m.From.Addr},
+		Subject:       m.Subject,
+		Snippet:       m.Snippet,
+		Date:          formatTime(m.Date),
+		Folder:        threadFolderJSON{ID: m.Folder.ID, Name: m.Folder.Name, Role: m.Folder.Role},
+		Unread:        m.Unread,
+		Starred:       m.Starred,
+		HasAttachment: m.HasAttachment,
+	}
+}
+
+// withSession authenticates the request, returning the resolved session (or
+// writing the 401) and the user row. It is the shared prologue for authenticated
+// handlers.
+func (s *server) withSession(w http.ResponseWriter, r *http.Request) (authResult, store.User, bool) {
+	r2, ok := s.authenticate(w, r)
+	if !ok {
+		return authResult{}, store.User{}, false
+	}
+
+	sess, ok := sessionFrom(r2.Context())
+	if !ok {
+		s.writeSignedOut(w, r2)
+
+		return authResult{}, store.User{}, false
+	}
+
+	return sess, sess.user, true
+}
+
+// writeSyncing writes the 503 syncing refusal (013, plan §2.2).
+func (s *server) writeSyncing(w http.ResponseWriter, r *http.Request) {
+	writeFailure(w, s.apiLogger(), Failure{
+		Status: http.StatusServiceUnavailable, Code: "syncing",
+		Message: "Velo is still getting your mail ready. Please try again in a moment.",
+	})
+}
+
+// writeInternal logs and writes the 500 internal envelope.
+func (s *server) writeInternal(w http.ResponseWriter, r *http.Request, err error) {
+	s.apiLogger().Error("api: request failed", "path", r.URL.Path, "error", err)
+	writeFailure(w, s.apiLogger(), Failure{
+		Status: http.StatusInternalServerError, Code: "internal",
+		Message: "Something went wrong on Velo's side.",
+	})
+}
+
+// writeStoreError maps a store read error: a missing folder in a folder view is
+// a 404 not_found, anything else a 500.
+func (s *server) writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		writeFailure(w, s.apiLogger(), Failure{
+			Status: http.StatusNotFound, Code: "not_found", Message: "That folder does not exist.",
+		})
+
+		return
+	}
+
+	s.writeInternal(w, r, err)
+}
+
+// formatTime renders a timestamp as RFC3339 UTC, the wire convention (plan
+// §2.8). A zero time renders as the zero instant, never a marshal error.
+func formatTime(t time.Time) string {
+	return t.UTC().Format(time.RFC3339)
+}

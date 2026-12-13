@@ -136,9 +136,12 @@ func (e SignInEvent) String() string {
 }
 
 // Store is the slice of *store.Velo a sign-in writes: the atomic user upsert
-// and the §9.1 identity migration.
+// (recording the resolved connection mode, 013) and the §9.1 identity
+// migration.
 type Store interface {
-	UpsertUser(ctx context.Context, key store.UserKey, now time.Time) (store.User, error)
+	UpsertUserConnection(
+		ctx context.Context, key store.UserKey, now time.Time, security string, trusted bool,
+	) (store.User, error)
 	MigrateUser(ctx context.Context, from, to store.UserKey) error
 }
 
@@ -222,7 +225,7 @@ func (s *Service) SignIn(ctx context.Context, req Request) (Result, error) {
 		Username: req.Username,
 	}
 
-	user, err := s.store.UpsertUser(ctx, toKey, now)
+	user, err := s.store.UpsertUserConnection(ctx, toKey, now, string(imapEp.Security), req.IMAP == nil)
 	if err != nil {
 		return Result{}, fmt.Errorf("signin: upsert user: %w", err)
 	}

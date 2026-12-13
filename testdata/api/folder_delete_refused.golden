@@ -1,0 +1,13 @@
+{
+  "method": "DELETE",
+  "path": "/api/folders/5",
+  "request": null,
+  "status": 409,
+  "content_type": "application/json",
+  "response": {
+    "error": {
+      "code": "folder_not_empty",
+      "message": "That folder still has messages. Delete them first, or confirm deleting the folder with its mail."
+    }
+  }
+}

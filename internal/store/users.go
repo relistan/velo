@@ -8,70 +8,147 @@ import (
 	"time"
 )
 
-// User is a stored user: its row id, the key it was created with and when.
+// User is a stored user: its row id, the key it was created with, when, and
+// the IMAP connection mode its mailbox identity owns (SPEC §9.1, 013).
 type User struct {
 	ID        int64
 	Key       UserKey
 	CreatedAt time.Time
+	// IMAPSecurity is the transport mode the user dials with: "tls" or
+	// "starttls". It never affects UserKey (the cache identity); a returning
+	// sign-in refreshes it so a dial-mode change reaches the worker (013).
+	IMAPSecurity string
+	// IMAPTrusted reports whether the endpoint skips the network guard: true
+	// for the operator's default endpoint, false for a user-supplied one
+	// (SPEC §6.3).
+	IMAPTrusted bool
 }
 
+// defaultIMAPSecurity is the secure implicit-TLS mode a user with no recorded
+// connection mode dials with, and the column default for pre-013 rows.
+const defaultIMAPSecurity = "tls"
+
 // UpsertUser creates the user for key if it does not exist and returns it,
-// preserving the original row (id, created_at and stored key text) for an
-// existing user. The DO UPDATE is a deliberate no-op: RETURNING yields a row
-// only for an insert or update, so a no-op update is how the existing id comes
-// back atomically. It is safe for concurrent callers: the same key always
-// yields the same id.
+// preserving the original row (id, created_at) for an existing user. It keeps a
+// returning user's stored connection mode untouched; the sign-in path uses
+// UpsertUserConnection to refresh it. It is safe for concurrent callers: the
+// same key always yields the same id.
 func (v *Velo) UpsertUser(ctx context.Context, key UserKey, now time.Time) (User, error) {
+	return v.upsertUser(ctx, key, now, "", false, false)
+}
+
+// UpsertUserConnection is UpsertUser that also records the user's IMAP dial
+// mode (013, plan §2.1). On conflict it refreshes imap_security/imap_trusted so
+// a returning user's re-sign-in reaches the worker with the current dial mode,
+// while key_hash and created_at stay untouched. An empty security defaults to
+// implicit TLS.
+func (v *Velo) UpsertUserConnection(
+	ctx context.Context, key UserKey, now time.Time, security string, trusted bool,
+) (User, error) {
+	return v.upsertUser(ctx, key, now, security, trusted, true)
+}
+
+// upsertUser is the shared insert-or-return. When updateMode is set the
+// conflict branch refreshes the connection columns; otherwise it is a no-op
+// update (RETURNING still yields the existing row).
+func (v *Velo) upsertUser(
+	ctx context.Context, key UserKey, now time.Time, security string, trusted, updateMode bool,
+) (User, error) {
 	hash := key.Hash()
+	security = connectSecurity(security)
+
+	// The DO UPDATE is what makes RETURNING yield the existing id atomically. An
+	// empty UPDATE is legal and keeps the mode; a real one refreshes it.
+	conflict := "DO UPDATE SET key_hash = excluded.key_hash"
+	if updateMode {
+		conflict = "DO UPDATE SET imap_security = excluded.imap_security, imap_trusted = excluded.imap_trusted"
+	}
 
 	row := v.db.QueryRowContext(ctx, `
-		INSERT INTO users (key_hash, imap_host, imap_port, username, created_at)
-		VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(key_hash) DO UPDATE SET key_hash = excluded.key_hash
-		RETURNING id, created_at`,
-		string(hash), key.IMAPHost, key.IMAPPort, key.Username, now.Unix())
+		INSERT INTO users (key_hash, imap_host, imap_port, username, created_at, imap_security, imap_trusted)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(key_hash) `+conflict+`
+		RETURNING id, created_at, imap_security, imap_trusted`,
+		string(hash), key.IMAPHost, key.IMAPPort, key.Username, now.Unix(), security, boolInt(trusted))
 
 	var (
 		id      int64
 		created int64
+		sec     string
+		tr      int
 	)
 
-	if err := row.Scan(&id, &created); err != nil {
+	if err := row.Scan(&id, &created, &sec, &tr); err != nil {
 		return User{}, fmt.Errorf("store: upsert user: %w", err)
 	}
 
 	v.log.Info("store: user upserted", "user_hash", hash.prefix())
 
-	return User{ID: id, Key: key, CreatedAt: time.Unix(created, 0).UTC()}, nil
+	return User{
+		ID:           id,
+		Key:          key,
+		CreatedAt:    time.Unix(created, 0).UTC(),
+		IMAPSecurity: sec,
+		IMAPTrusted:  tr != 0,
+	}, nil
+}
+
+// connectSecurity normalizes a user's IMAP security mode, defaulting to tls for
+// an empty value so a caller that never set one gets the secure mode.
+func connectSecurity(mode string) string {
+	if mode == "" {
+		return defaultIMAPSecurity
+	}
+
+	return mode
 }
 
 // User looks a user up by key. It returns ErrNotFound when no user has it.
 func (v *Velo) User(ctx context.Context, key UserKey) (User, error) {
+	return v.userRow(ctx, "key_hash = ?", string(key.Hash()))
+}
+
+// UserByID looks a user up by row id for the authenticated-request worker start
+// (013). An unknown id yields ErrNotFound.
+func (v *Velo) UserByID(ctx context.Context, id int64) (User, error) {
+	return v.userRow(ctx, "id = ?", id)
+}
+
+// userRow reads one user row by one WHERE predicate, decoding the connection
+// mode.
+func (v *Velo) userRow(ctx context.Context, where string, arg any) (User, error) {
 	var (
+		u        User
 		id       int64
 		host     string
 		port     int
 		username string
 		created  int64
+		security string
+		trusted  int
 	)
 
 	err := v.db.QueryRowContext(ctx, `
-		SELECT id, imap_host, imap_port, username, created_at
-		FROM users WHERE key_hash = ?`, string(key.Hash())).
-		Scan(&id, &host, &port, &username, &created)
+		SELECT id, imap_host, imap_port, username, created_at, imap_security, imap_trusted
+		FROM users WHERE `+where, arg).
+		Scan(&id, &host, &port, &username, &created, &security, &trusted)
 	if errors.Is(err, sql.ErrNoRows) {
-		return User{}, fmt.Errorf("store: user %s: %w", key.Hash().prefix(), ErrNotFound)
+		return User{}, fmt.Errorf("store: user: %w", ErrNotFound)
 	}
 
 	if err != nil {
 		return User{}, fmt.Errorf("store: look up user: %w", err)
 	}
 
-	return User{
-		ID:        id,
-		Key:       UserKey{IMAPHost: host, IMAPPort: port, Username: username},
-		CreatedAt: time.Unix(created, 0).UTC(),
-	}, nil
+	u = User{
+		ID:           id,
+		Key:          UserKey{IMAPHost: host, IMAPPort: port, Username: username},
+		CreatedAt:    time.Unix(created, 0).UTC(),
+		IMAPSecurity: security,
+		IMAPTrusted:  trusted != 0,
+	}
+
+	return u, nil
 }
 
 // DeleteUser removes a user and everything that cascades from it: sessions,

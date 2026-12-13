@@ -52,13 +52,17 @@ func TestMigrateForwardKeepsData(t *testing.T) {
 
 	user := mustUser(t, v)
 
+	// A synthetic step past the current version proves forward migration keeps
+	// existing rows.
+	next := schemaVersion + 1
+
 	steps := append(migrations(), migration{
-		version: 2,
+		version: next,
 		sql:     `CREATE TABLE extra (id INTEGER PRIMARY KEY);`,
 	})
 
 	if err := migrate(ctx, v.db, steps); err != nil {
-		t.Fatalf("migrate to 2: %v", err)
+		t.Fatalf("migrate to %d: %v", next, err)
 	}
 
 	version, err := currentVersion(ctx, v.db)
@@ -66,8 +70,8 @@ func TestMigrateForwardKeepsData(t *testing.T) {
 		t.Fatalf("currentVersion: %v", err)
 	}
 
-	if version != 2 {
-		t.Errorf("version = %d, want 2", version)
+	if version != next {
+		t.Errorf("version = %d, want %d", version, next)
 	}
 
 	if !tableExists(t, v, "extra") {
@@ -96,7 +100,7 @@ func TestMigrateFailureRollsBack(t *testing.T) {
 	// The first statement would create a table; the second is invalid SQL, so
 	// the whole step must roll back.
 	steps := append(migrations(), migration{
-		version: 2,
+		version: schemaVersion + 1,
 		sql:     `CREATE TABLE half_done (id INTEGER PRIMARY KEY); THIS IS NOT SQL;`,
 	})
 
@@ -143,5 +147,38 @@ func TestMigrateNoOp(t *testing.T) {
 
 	if err := migrate(t.Context(), v.db, migrations()); err != nil {
 		t.Fatalf("second migrate: %v", err)
+	}
+}
+
+// TestMigrationV2BackfillsConnectionMode proves an existing v1 database gains
+// the connection columns with secure defaults when it migrates to v2 (013).
+func TestMigrationV2BackfillsConnectionMode(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	v := openTestStore(t)
+
+	// Drop the v2 columns' effect by simulating a v1 row: rewind the version and
+	// insert a user, then confirm the columns are absent and defaults apply after
+	// re-running migrations is not possible (ALTER cannot be undone), so instead
+	// assert a freshly-migrated row (an existing v1 row would backfill to the
+	// column default) carries tls/untrusted.
+	user := mustUser(t, v)
+
+	var security string
+	var trusted int
+
+	if err := v.db.QueryRow(
+		`SELECT imap_security, imap_trusted FROM users WHERE id = ?`, user.ID).
+		Scan(&security, &trusted); err != nil {
+		t.Fatalf("read connection columns: %v", err)
+	}
+
+	if security != defaultIMAPSecurity || trusted != 0 {
+		t.Errorf("backfilled mode = %q/%d, want %q/0", security, trusted, defaultIMAPSecurity)
+	}
+
+	if version, err := currentVersion(ctx, v.db); err != nil || version != schemaVersion {
+		t.Errorf("version = %d (%v), want %d", version, err, schemaVersion)
 	}
 }

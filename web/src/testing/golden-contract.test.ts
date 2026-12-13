@@ -3,7 +3,15 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { FakeApi, type FakeDomainAnswer, type SignInScenario } from "./FakeApi";
-import type { ApiError, SignInRequest } from "../app/api/types";
+import type {
+  ApiError,
+  FolderCreateRequest,
+  FolderMutationResponse,
+  FoldersResponse,
+  SignInRequest,
+  ThreadsQuery,
+  ThreadsResponse,
+} from "../app/api/types";
 
 // The golden contract test (TESTING.md §5.3, §6.2, plan §2.2): the FakeApi's
 // contract test replays every golden request through the fake and asserts the
@@ -127,3 +135,106 @@ function foundEmail(): string {
 function domainOf(email: string): string {
   return email.slice(email.lastIndexOf("@") + 1);
 }
+
+// The cache-reading API goldens (013): folders, threads and folder mutations.
+// The fake carries its own copy of the shapes (types.ts), so a server-side shape
+// change moves the golden and this fails until the fake follows.
+const foldersGoldens = loadGoldens("folders_");
+const threadsGoldens = loadGoldens("threads_");
+const folderMutationGoldens = loadGoldens("folder_").filter((g) => g.name !== "folders_list.golden");
+
+describe("FakeApi matches the folder-list goldens", () => {
+  it("found exactly the folders_list golden", () => {
+    expect(foldersGoldens.map((g) => g.name).sort()).toEqual(["folders_list.golden"]);
+  });
+
+  for (const { name, golden } of foldersGoldens) {
+    it(`replays ${name}`, async () => {
+      const expected = golden.response as FoldersResponse;
+      const api = new FakeApi().onFolders(expected);
+
+      const body = await api.folders();
+
+      expect(golden.status).toBe(200);
+      expect(body).toEqual(expected);
+    });
+  }
+});
+
+describe("FakeApi matches the thread-list goldens", () => {
+  it("found the inbox, starred, folder and messages goldens", () => {
+    expect(threadsGoldens.map((g) => g.name).sort()).toEqual([
+      "threads_folder.golden",
+      "threads_inbox.golden",
+      "threads_messages.golden",
+      "threads_starred.golden",
+    ]);
+  });
+
+  for (const { name, golden } of threadsGoldens) {
+    it(`replays ${name}`, async () => {
+      const query = golden.request as ThreadsQuery;
+      const expected = golden.response as ThreadsResponse;
+      // The fake keys a folder view by `folder:<id>`, everything else by view.
+      const key = query.view === "folder" ? `folder:${query.folder ?? ""}` : query.view;
+      const api = new FakeApi().onThreads(key, expected);
+
+      const body = await api.threads(query);
+
+      expect(golden.status).toBe(200);
+      expect(body).toEqual(expected);
+    });
+  }
+});
+
+describe("FakeApi matches the folder-mutation goldens", () => {
+  it("found the create, rename and refuse goldens", () => {
+    expect(folderMutationGoldens.map((g) => g.name).sort()).toEqual([
+      "folder_create.golden",
+      "folder_delete_refused.golden",
+      "folder_rename.golden",
+    ]);
+  });
+  it("replays folder_create", async () => {
+    const { golden } = folderMutationGoldens.find((g) => g.name === "folder_create.golden")!;
+    const request = golden.request as FolderCreateRequest;
+    const api = new FakeApi();
+
+    const body = await api.createFolder(request);
+
+    expect(golden.status).toBe(201);
+    // The fake's own reply shape matches the server's (id differs by contract
+    // only; both are numbers).
+    expect(Object.keys(body.folder).sort()).toEqual(
+      Object.keys((golden.response as FolderMutationResponse).folder).sort(),
+    );
+    expect(body.folder.name).toBe(request.name);
+  });
+
+  it("replays folder_rename", async () => {
+    const { golden } = folderMutationGoldens.find((g) => g.name === "folder_rename.golden")!;
+    const request = golden.request as FolderRenameRequest;
+    const expected = (golden.response as FolderMutationResponse).folder;
+    const api = new FakeApi();
+
+    const body = await api.renameFolder(expected.id, request);
+
+    expect(golden.status).toBe(200);
+    // The fake's reply shape matches the server's; the name echoes the request's
+    // base name, and parentId reflects the move.
+    expect(Object.keys(body.folder).sort()).toEqual(Object.keys(expected).sort());
+    expect(body.folder.name).toBe(request.name);
+  });
+
+  it("replays folder_delete_refused", async () => {
+    const { golden } = folderMutationGoldens.find((g) => g.name === "folder_delete_refused.golden")!;
+    const err = (golden.response as { error: { code: string; message: string } }).error;
+    const api = new FakeApi().onFolderError({ status: golden.status, code: err.code, message: err.message });
+
+    await expect(api.deleteFolder(5, false)).rejects.toMatchObject({
+      status: golden.status,
+      code: err.code,
+      message: err.message,
+    });
+  });
+});

@@ -71,3 +71,59 @@ describe("FakeApi discover", () => {
     expect(api.discoverCalls()).toHaveLength(2);
   });
 });
+
+describe("FakeApi folders and threads", () => {
+  it("records a folders call and returns the scripted answer", async () => {
+    const api = new FakeApi().onFolders({
+      folders: [{ id: 1, name: "INBOX", parentId: null, role: "inbox", total: 2, unread: 1 }],
+      delim: "/",
+    });
+
+    const res = await api.folders();
+
+    expect(res.folders).toHaveLength(1);
+    expect(api.calls.some((c) => c.kind === "folders")).toBe(true);
+  });
+
+  it("records the threads query and returns the scripted page", async () => {
+    const api = new FakeApi().onThreads("inbox", { total: 1, items: [] });
+
+    const res = await api.threads({ view: "inbox", page: 1, size: 25 });
+
+    expect(res.total).toBe(1);
+
+    const call = api.calls.find((c) => c.kind === "threads");
+    expect(call).toBeDefined();
+    if (call !== undefined && call.kind === "threads") {
+      expect(call.query.view).toBe("inbox");
+      expect(call.query.page).toBe(1);
+    }
+  });
+
+  it("returns an empty page for an unscripted view", async () => {
+    const res = await new FakeApi().threads({ view: "sent" });
+
+    expect(res).toEqual({ total: 0, items: [] });
+  });
+
+  it("records folder mutations and echoes the name", async () => {
+    const api = new FakeApi();
+
+    await api.createFolder({ name: "Projects" });
+    const renamed = await api.renameFolder(1, { name: "Work" });
+    await api.deleteFolder(1, false);
+
+    expect(renamed.folder.name).toBe("Work");
+    expect(api.folderCalls()).toHaveLength(3);
+  });
+
+  it("throws the scripted folder error", async () => {
+    const api = new FakeApi().onFolderError({
+      status: 409,
+      code: "folder_not_empty",
+      message: "still has messages",
+    });
+
+    await expect(api.deleteFolder(5, false)).rejects.toMatchObject({ code: "folder_not_empty" });
+  });
+});

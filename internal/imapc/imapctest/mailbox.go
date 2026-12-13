@@ -133,6 +133,12 @@ func (s *fakeStore) seedFolder(name string, attrs []string) uint32 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	return s.createLocked(name, attrs)
+}
+
+// createLocked creates a folder under the store lock (or refreshes an existing
+// folder's attributes), returning its UIDVALIDITY.
+func (s *fakeStore) createLocked(name string, attrs []string) uint32 {
 	if existing, ok := s.boxes[name]; ok {
 		existing.attrs = append([]string(nil), attrs...)
 
@@ -160,6 +166,11 @@ func (s *fakeStore) deleteFolder(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.deleteLocked(name)
+}
+
+// deleteLocked removes a folder under the store lock.
+func (s *fakeStore) deleteLocked(name string) {
 	if _, ok := s.boxes[name]; !ok {
 		return
 	}
@@ -174,6 +185,72 @@ func (s *fakeStore) deleteFolder(name string) {
 	}
 
 	s.order = filtered
+}
+
+// createFolder creates a new folder, or fails with ErrFolderExists when one with
+// that name already exists (013, the memory server's ALREADYEXISTS).
+func (s *fakeStore) createFolder(name string, attrs []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, ok := s.boxes[name]; ok {
+		return imapc.ErrFolderExists
+	}
+
+	s.createLocked(name, attrs)
+
+	return nil
+}
+
+// renameFolder renames a folder and, like most servers, carries its subtree
+// (013). A missing source is ErrFolderNotFound; an existing destination is
+// ErrFolderExists.
+func (s *fakeStore) renameFolder(oldName, newName string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, ok := s.boxes[oldName]; !ok {
+		return imapc.ErrFolderNotFound
+	}
+
+	if _, ok := s.boxes[newName]; ok {
+		return imapc.ErrFolderExists
+	}
+
+	prefix := oldName + "/"
+
+	// Rename the folder and every descendant, preserving order.
+	for i, name := range s.order {
+		switch {
+		case name == oldName:
+			s.order[i] = newName
+			s.boxes[newName] = s.boxes[name]
+			s.boxes[newName].name = newName
+			delete(s.boxes, name)
+		case strings.HasPrefix(name, prefix):
+			child := newName + "/" + strings.TrimPrefix(name, prefix)
+			s.order[i] = child
+			s.boxes[child] = s.boxes[name]
+			s.boxes[child].name = child
+			delete(s.boxes, name)
+		}
+	}
+
+	return nil
+}
+
+// deleteMailbox removes an existing folder, or reports ErrFolderNotFound (013).
+func (s *fakeStore) deleteMailbox(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, ok := s.boxes[name]; !ok {
+		return imapc.ErrFolderNotFound
+	}
+
+	s.deleteLocked(name)
+
+	return nil
 }
 
 // appendMessage stores raw in name and returns its assigned UID and the new

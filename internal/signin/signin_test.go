@@ -682,7 +682,9 @@ func TestSignInLoginTransportError(t *testing.T) {
 // failingStore is a Store whose upsert always fails.
 type failingStore struct{ err error }
 
-func (f failingStore) UpsertUser(context.Context, store.UserKey, time.Time) (store.User, error) {
+func (f failingStore) UpsertUserConnection(
+	context.Context, store.UserKey, time.Time, string, bool,
+) (store.User, error) {
 	return store.User{}, f.err
 }
 

@@ -287,3 +287,45 @@ func TestStartParamsTrustFollowsEvent(t *testing.T) {
 		t.Error("user-supplied server: IMAP.Trusted = true, want false (network guard bypass)")
 	}
 }
+
+// TestEdgeDepsFillsCacheAPI proves cmd/velo supplies the cache-reading API's
+// dependencies (authenticator, account store and worker registry) so the routes
+// are not dead (013, plan §4).
+func TestEdgeDepsFillsCacheAPI(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	st, err := store.Open(ctx, t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = st.Close() })
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+
+	clock := clockwork.NewFakeClock()
+
+	app, err := newApp(&cfg, st, clock)
+	if err != nil {
+		t.Fatalf("newApp: %v", err)
+	}
+
+	t.Cleanup(func() { _ = app.workers.Close() })
+
+	deps := app.edgeDeps(clock, nil)
+
+	if deps.Auth == nil {
+		t.Error("edgeDeps left Auth nil")
+	}
+
+	if deps.Accounts == nil {
+		t.Error("edgeDeps left Accounts nil")
+	}
+
+	if deps.Workers == nil {
+		t.Error("edgeDeps left Workers nil")
+	}
+}

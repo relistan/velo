@@ -90,6 +90,39 @@ func (c *conn) Status(ctx context.Context, name string) (StatusData, error) {
 	return toStatusData(data), nil
 }
 
+// Create makes a new mailbox, advertising SPECIAL-USE attributes when supported
+// (013, SPEC §8.2).
+func (c *conn) Create(ctx context.Context, name string, specialUse []Flag) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	opts := &imap.CreateOptions{}
+	for _, f := range specialUse {
+		opts.SpecialUse = append(opts.SpecialUse, imap.MailboxAttr(f))
+	}
+
+	return mapError(c.client.Create(name, opts).Wait())
+}
+
+// Rename renames or moves a mailbox (013).
+func (c *conn) Rename(ctx context.Context, oldName, newName string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	return mapError(c.client.Rename(oldName, newName, nil).Wait())
+}
+
+// Delete removes a mailbox (013).
+func (c *conn) Delete(ctx context.Context, name string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	return mapError(c.client.Delete(name).Wait())
+}
+
 // Fetch returns messages by UID set.
 func (c *conn) Fetch(ctx context.Context, uids UIDSet, opts *FetchOptions) ([]Message, error) {
 	if err := ctx.Err(); err != nil {

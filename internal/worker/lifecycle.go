@@ -43,6 +43,15 @@ type worker struct {
 	touchCh chan struct{}
 	syncCh  chan struct{}
 
+	// jobs carries folder mutations for the loop to run on the foreground lane
+	// between passes (013, plan §2.4). jobNotify is its size-1 wake signal, so a
+	// submission never blocks the loop and a burst coalesces. pool is the
+	// worker's connection budget, set once the loop builds it; only the loop
+	// goroutine reads pool after that.
+	jobs      chan *Job
+	jobNotify chan struct{}
+	pool      *imapc.Pool
+
 	// window and inboxWindow bound header/backfill fetch windows. They are the
 	// §9.3 defaults and exist as fields so a test can shrink them to exercise
 	// multi-window backfill cheaply (TESTING §4.5).
@@ -71,6 +80,8 @@ func newWorker(cfg Config, p StartParams, cache *store.Cache) *worker {
 		lastActivity: cfg.Clock.Now(),
 		touchCh:      make(chan struct{}, 1),
 		syncCh:       make(chan struct{}, 1),
+		jobs:         make(chan *Job, 16),
+		jobNotify:    make(chan struct{}, 1),
 		window:       defaultWindow,
 		inboxWindow:  inboxFirstWindow,
 	}
@@ -148,6 +159,7 @@ func (w *worker) run() {
 	}
 
 	pool := imapc.NewPool(w.cfg.Opener, w.params.IMAP, w.params.UserKey.Username, pass)
+	w.pool = pool
 
 	defer func() {
 		if cerr := pool.Close(); cerr != nil {
@@ -165,6 +177,15 @@ func (w *worker) run() {
 		// ending any pending retry (SPEC §7).
 		if !now.Before(idleDeadline) {
 			return
+		}
+
+		// Folder mutations run on the foreground lane between passes and are
+		// treated as activity, so a burst of edits does not race an idle stop
+		// (013, plan §2.4).
+		if w.drainJobs() {
+			w.markActivity()
+
+			continue
 		}
 
 		if st.pendingSync && (st.nextRetry.IsZero() || !now.Before(st.nextRetry)) {
@@ -217,6 +238,25 @@ func (w *worker) run() {
 			// the 1 s→60 s escalation and a flapping link could never settle.
 		case wakeTimer, wakeTouch:
 			// Loop recomputes; a touch already moved lastActivity.
+		case wakeJob:
+			// A folder mutation arrived; the loop drains it next iteration.
+		}
+	}
+}
+
+// drainJobs runs every queued folder mutation, then reports whether any ran.
+// It is only called from the loop goroutine, and each job's result channel is
+// buffered, so a caller that gave up never blocks the worker (013, plan §3).
+func (w *worker) drainJobs() bool {
+	drained := false
+
+	for {
+		select {
+		case j := <-w.jobs:
+			j.result <- w.executeJob(w.ctx, j)
+			drained = true
+		default:
+			return drained
 		}
 	}
 }
@@ -229,6 +269,7 @@ const (
 	wakeTouch
 	wakeSync
 	wakeStop
+	wakeJob
 )
 
 // wait blocks until the absolute instant wakeAt is reached on the injected
@@ -260,6 +301,8 @@ func (w *worker) wait(wakeAt time.Time) wake {
 		return wakeTouch
 	case <-w.syncCh:
 		return wakeSync
+	case <-w.jobNotify:
+		return wakeJob
 	case <-timer.Chan():
 		return wakeTimer
 	}

@@ -1,0 +1,314 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"velo/internal/imapc"
+	"velo/internal/mailbox"
+	"velo/internal/store"
+)
+
+// Folder-mutation sentinels (013). The API classifies these to the endpoint's
+// closed error codes; the underlying imapc/imap error is never forwarded (P2).
+var (
+	// ErrFolderNotEmpty reports a delete refused because the folder holds
+	// messages and force was not requested.
+	ErrFolderNotEmpty = errors.New("worker: folder not empty")
+	// ErrFolderHasChildren reports a delete refused because the folder has
+	// subfolders (§8.2: Velo never attempts a server-side subtree delete).
+	ErrFolderHasChildren = errors.New("worker: folder has children")
+	// ErrFolderExists reports a create/rename refused because the name is taken.
+	ErrFolderExists = errors.New("worker: folder exists")
+	// ErrFolderNotFound reports a rename/delete of a missing folder.
+	ErrFolderNotFound = errors.New("worker: folder not found")
+	// ErrMailServer reports any other mail-server refusal or transport failure.
+	ErrMailServer = errors.New("worker: mail server error")
+	// ErrNoWorker reports a folder mutation submitted with no worker to run it.
+	ErrNoWorker = errors.New("worker: no worker for user")
+)
+
+// JobKind is the kind of folder mutation a job carries (013, plan §2.4).
+type JobKind int
+
+// The folder-mutation kinds.
+const (
+	// JobCreate makes a folder with Name.
+	JobCreate JobKind = iota
+	// JobRename renames folder ID to Name.
+	JobRename
+	// JobDelete removes folder ID; Force lets it hold messages.
+	JobDelete
+)
+
+// Job is one state-changing folder command routed to a user's worker (013, plan
+// §2.4). The worker runs it on the foreground lease, outside a sync pass, applies
+// the cache change in place and replies on result. The result channel is
+// buffered so the worker never blocks if the caller has gone away.
+type Job struct {
+	Kind JobKind
+	// ID is the folder row id (rename/delete).
+	ID int64
+	// Name is the new folder name (create) or its new full name (rename/move).
+	Name string
+	// Parent is the resolved parent row id for a rename-move (nil means top
+	// level). Setting it on the moved cache row is what makes a move's
+	// parentId correct in the immediate PATCH reply, not only after a sync.
+	Parent *int64
+	// Force lets a delete proceed with messages present.
+	Force bool
+
+	result chan JobResult
+}
+
+// JobResult is a completed job's reply: the affected folder (create/rename) and
+// the classified error, if any.
+type JobResult struct {
+	Folder store.CachedFolder
+	Err    error
+}
+
+// newJob builds a job with its reply channel.
+func newJob(kind JobKind) *Job {
+	return &Job{Kind: kind, result: make(chan JobResult, 1)}
+}
+
+// NewJob builds a folder-mutation job for the manager's Submit (013). The reply
+// channel is created here and is internal, so the api package builds jobs only
+// through this constructor.
+func NewJob(kind JobKind) *Job { return newJob(kind) }
+
+// enqueue hands j to the loop and pokes its wake channel. It reports false only
+// when the worker has stopped, so the caller can fail the request rather than
+// block forever (013, plan §3).
+func (w *worker) enqueue(j *Job) bool {
+	select {
+	case w.jobs <- j:
+		select {
+		case w.jobNotify <- struct{}{}:
+		default:
+		}
+
+		return true
+	case <-w.done:
+		return false
+	}
+}
+
+// executeJob runs a job's IMAP command and optional cache effect, returning the
+// classified reply. It never panics: every outcome fills the result channel
+// exactly once (runJob does the reply).
+func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
+	switch j.Kind {
+	case JobCreate:
+		return w.createFolder(ctx, j)
+	case JobRename:
+		return w.renameFolder(ctx, j)
+	case JobDelete:
+		return w.deleteFolder(ctx, j)
+	default:
+		return JobResult{Err: fmt.Errorf("worker: unknown job kind %d", j.Kind)}
+	}
+}
+
+// withForeground acquires the foreground lane, runs fn on its session and
+// releases (poisoning on a transport failure so the next acquire redials). §7's
+// foreground lane never waits behind background work (SPEC §6.5).
+func (w *worker) withForeground(ctx context.Context, fn func(imapc.Session) error) error {
+	lease, err := w.pool.Acquire(ctx, imapc.RoleForeground)
+	if err != nil {
+		return err
+	}
+
+	defer lease.Release()
+
+	if err := fn(lease.Session()); err != nil {
+		lease.Poison()
+
+		return err
+	}
+
+	return nil
+}
+
+// createFolder issues CREATE, then STATUS + SaveFolder for the empty row (013,
+// plan §2.5). The requested post-mutation sync reconciles roles/counts.
+func (w *worker) createFolder(ctx context.Context, j *Job) JobResult {
+	var counters counterData
+
+	err := w.withForeground(ctx, func(sess imapc.Session) error {
+		if cerr := sess.Create(ctx, j.Name, nil); cerr != nil {
+			return cerr
+		}
+
+		counters = w.folderStatus(ctx, sess, j.Name)
+
+		return nil
+	})
+	if err != nil {
+		return JobResult{Err: classifyFolderError(err)}
+	}
+
+	cf := store.CachedFolder{
+		Name:          j.Name,
+		Delim:         w.delimFor(j.Name),
+		UIDValidity:   counters.uidValidity,
+		UIDNext:       counters.uidNext,
+		HighestModSeq: counters.highestModSeq,
+		Total:         counters.total,
+		Unread:        counters.unread,
+	}
+
+	if parent, _ := mailbox.SplitParent(cf.Name, firstRune(cf.Delim)); parent != "" {
+		if pid, ok := w.folderIDByName(ctx, parent); ok {
+			cf.ParentID = &pid
+		}
+	}
+
+	id, err := w.cache.SaveFolder(ctx, cf)
+	if err != nil {
+		return JobResult{Err: fmt.Errorf("worker: save created folder: %w", err)}
+	}
+
+	stored, err := w.cache.Folder(ctx, id)
+	if err != nil {
+		stored = cf
+		stored.ID = id
+	}
+
+	w.requestSync()
+
+	return JobResult{Folder: stored}
+}
+
+// renameFolder issues RENAME and rewrites the cache in place (013, plan §2.5),
+// leaving messages, threads and counters untouched.
+func (w *worker) renameFolder(ctx context.Context, j *Job) JobResult {
+	f, err := w.cache.Folder(ctx, j.ID)
+	if err != nil {
+		return JobResult{Err: ErrFolderNotFound}
+	}
+
+	err = w.withForeground(ctx, func(sess imapc.Session) error {
+		return sess.Rename(ctx, f.Name, j.Name)
+	})
+	if err != nil {
+		return JobResult{Err: classifyFolderError(err)}
+	}
+
+	if err := w.cache.RenameFolder(ctx, j.ID, f.Name, j.Name, f.Delim, j.Parent); err != nil {
+		return JobResult{Err: fmt.Errorf("worker: rename folder in cache: %w", err)}
+	}
+
+	stored, err := w.cache.Folder(ctx, j.ID)
+	if err != nil {
+		return JobResult{Err: fmt.Errorf("worker: read renamed folder: %w", err)}
+	}
+
+	w.requestSync()
+
+	return JobResult{Folder: stored}
+}
+
+// deleteFolder refuses a non-empty folder (unless force) or a folder with
+// children, then issues DELETE and removes the cache rows (013, §8.2). The store
+// cascade reconciles address counters (012).
+func (w *worker) deleteFolder(ctx context.Context, j *Job) JobResult {
+	f, err := w.cache.Folder(ctx, j.ID)
+	if err != nil {
+		return JobResult{Err: ErrFolderNotFound}
+	}
+
+	children, err := w.cache.CountChildFolders(ctx, j.ID)
+	if err != nil {
+		return JobResult{Err: fmt.Errorf("worker: count child folders: %w", err)}
+	}
+
+	if children > 0 {
+		return JobResult{Err: ErrFolderHasChildren}
+	}
+
+	if !j.Force {
+		messages, merr := w.cache.CountFolderMessages(ctx, j.ID)
+		if merr != nil {
+			return JobResult{Err: fmt.Errorf("worker: count folder messages: %w", merr)}
+		}
+
+		if messages > 0 {
+			return JobResult{Err: ErrFolderNotEmpty}
+		}
+	}
+
+	err = w.withForeground(ctx, func(sess imapc.Session) error {
+		return sess.Delete(ctx, f.Name)
+	})
+	if err != nil {
+		return JobResult{Err: classifyFolderError(err)}
+	}
+
+	if err := w.cache.DeleteFolder(ctx, j.ID); err != nil {
+		return JobResult{Err: fmt.Errorf("worker: delete folder in cache: %w", err)}
+	}
+
+	w.requestSync()
+
+	return JobResult{}
+}
+
+// folderIDByName returns a cached folder's row id by name.
+func (w *worker) folderIDByName(ctx context.Context, name string) (int64, bool) {
+	folders, err := w.cache.Folders(ctx)
+	if err != nil {
+		return 0, false
+	}
+
+	for _, f := range folders {
+		if f.Name == name {
+			return f.ID, true
+		}
+	}
+
+	return 0, false
+}
+
+// delimFor returns the delimiter an existing cached folder uses for its name's
+// hierarchy, or '/' (the common default) when none can be inferred. A created
+// folder's delimiter matches the server's for its siblings.
+func (w *worker) delimFor(_ string) string {
+	folders, err := w.cache.Folders(context.Background())
+	if err != nil {
+		return "/"
+	}
+
+	for _, f := range folders {
+		if f.Delim != "" {
+			return f.Delim
+		}
+	}
+
+	return "/"
+}
+
+// firstRune returns s's first rune, or 0 for an empty string.
+func firstRune(s string) rune {
+	for _, r := range s {
+		return r
+	}
+
+	return 0
+}
+
+// classifyFolderError maps an imapc/cache error to a folder-mutation sentinel.
+func classifyFolderError(err error) error {
+	switch {
+	case errors.Is(err, imapc.ErrFolderExists):
+		return ErrFolderExists
+	case errors.Is(err, imapc.ErrFolderNotFound):
+		return ErrFolderNotFound
+	case errors.Is(err, imapc.ErrAuthFailed):
+		return imapc.ErrAuthFailed
+	default:
+		return ErrMailServer
+	}
+}

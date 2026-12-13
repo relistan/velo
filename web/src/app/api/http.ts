@@ -2,8 +2,14 @@ import type {
   ApiClient,
   ApiError,
   DiscoverResponse,
+  FolderCreateRequest,
+  FolderMutationResponse,
+  FolderRenameRequest,
+  FoldersResponse,
   SignInRequest,
   SignInResponse,
+  ThreadsQuery,
+  ThreadsResponse,
 } from "./types";
 
 // The fetch shape the client needs, so a test can supply a fake without touching
@@ -40,6 +46,60 @@ export class HttpApiClient implements ApiClient {
     const response = await this.request(path, { method: "GET" });
 
     return (await this.readBody(response)) as DiscoverResponse;
+  }
+
+  async folders(): Promise<FoldersResponse> {
+    const response = await this.request("/api/folders", { method: "GET" });
+
+    return (await this.readBody(response)) as FoldersResponse;
+  }
+
+  async threads(query: ThreadsQuery): Promise<ThreadsResponse> {
+    const params = new URLSearchParams({ view: query.view });
+    if (query.folder !== undefined) {
+      params.set("folder", String(query.folder));
+    }
+    if (query.page !== undefined) {
+      params.set("page", String(query.page));
+    }
+    if (query.size !== undefined) {
+      params.set("size", String(query.size));
+    }
+
+    const response = await this.request(`/api/threads?${params.toString()}`, { method: "GET" });
+
+    return (await this.readBody(response)) as ThreadsResponse;
+  }
+
+  async createFolder(req: FolderCreateRequest): Promise<FolderMutationResponse> {
+    const response = await this.request("/api/folders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Velo": "1" },
+      body: JSON.stringify(req),
+    });
+
+    return (await this.readBody(response)) as FolderMutationResponse;
+  }
+
+  async renameFolder(id: number, req: FolderRenameRequest): Promise<FolderMutationResponse> {
+    const response = await this.request(`/api/folders/${encodeURIComponent(String(id))}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "X-Velo": "1" },
+      body: JSON.stringify(req),
+    });
+
+    return (await this.readBody(response)) as FolderMutationResponse;
+  }
+
+  async deleteFolder(id: number, force: boolean): Promise<void> {
+    const query = force ? "?force=1" : "";
+    const response = await this.request(`/api/folders/${encodeURIComponent(String(id))}${query}`, {
+      method: "DELETE",
+      headers: { "X-Velo": "1" },
+    });
+
+    // A successful delete is 204 No Content; readBody tolerates an empty body.
+    await this.readBody(response);
   }
 
   private async request(path: string, init: RequestInit): Promise<Response> {

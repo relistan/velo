@@ -73,6 +73,44 @@ func (s *fakeSession) Status(ctx context.Context, name string) (imapc.StatusData
 	return s.server.store.statusData(name)
 }
 
+// Create makes a new mailbox, advertising SPECIAL-USE attributes (013).
+func (s *fakeSession) Create(ctx context.Context, name string, specialUse []imapc.Flag) error {
+	s.server.record("CREATE " + name)
+
+	if err := s.takeScripted(); err != nil {
+		return err
+	}
+
+	attrs := make([]string, len(specialUse))
+	for i, f := range specialUse {
+		attrs[i] = string(f)
+	}
+
+	return s.server.store.createFolder(name, attrs)
+}
+
+// Rename renames (or moves) a mailbox, carrying its subtree (013).
+func (s *fakeSession) Rename(ctx context.Context, oldName, newName string) error {
+	s.server.record("RENAME " + oldName + " " + newName)
+
+	if err := s.takeScripted(); err != nil {
+		return err
+	}
+
+	return s.server.store.renameFolder(oldName, newName)
+}
+
+// Delete removes a mailbox (013).
+func (s *fakeSession) Delete(ctx context.Context, name string) error {
+	s.server.record("DELETE " + name)
+
+	if err := s.takeScripted(); err != nil {
+		return err
+	}
+
+	return s.server.store.deleteMailbox(name)
+}
+
 // Fetch returns messages by UID set.
 func (s *fakeSession) Fetch(ctx context.Context, uids imapc.UIDSet, opts *imapc.FetchOptions) ([]imapc.Message, error) {
 	s.server.record("FETCH " + uids.String())

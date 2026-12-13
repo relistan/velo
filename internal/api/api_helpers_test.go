@@ -1,0 +1,232 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"velo/internal/auth"
+	"velo/internal/store"
+	"velo/internal/worker"
+)
+
+// This file holds the fakes and harness the cache-reading API tests drive (013):
+// a scripted Authenticator, a minimal AccountStore over a real velo.db, and a
+// recording Workers registry that runs jobs through a fake executor.
+
+// uuid is a fixed session cookie value the fakes accept.
+const testSessionValue = "sid.key"
+
+// fakeAuth authenticates one cookie value and returns a scripted session.
+type fakeAuth struct {
+	// userID is the resolved user; zero means every cookie is signed out.
+	userID int64
+	// newCookie, when set, is re-minted on the next Authenticate.
+	newCookie *auth.Cookie
+	calls     int
+}
+
+func (f *fakeAuth) Authenticate(_ context.Context, raw string) (auth.Authenticated, error) {
+	f.calls++
+
+	if f.userID == 0 || raw != testSessionValue {
+		return auth.Authenticated{}, auth.ErrSignedOut
+	}
+
+	sess := auth.Authenticated{
+		UserID:       f.userID,
+		Remember:     f.newCookie != nil,
+		IMAPPassword: func() (string, error) { return "canary-password", nil },
+		SMTPPassword: func() (string, error) { return "", nil },
+		NewCookie:    f.newCookie,
+	}
+
+	return sess, nil
+}
+
+// fakeAccounts implements AccountStore over in-memory values (the cache it backs
+// with real SQLite is opened separately per test through store.OpenCacheRead).
+type fakeAccounts struct {
+	user     store.User
+	settings store.Settings
+	err      error
+	paths    store.Paths
+}
+
+func (f *fakeAccounts) UserByID(_ context.Context, id int64) (store.User, error) {
+	if f.err != nil {
+		return store.User{}, f.err
+	}
+
+	if id != f.user.ID {
+		return store.User{}, store.ErrNotFound
+	}
+
+	return f.user, nil
+}
+
+func (f *fakeAccounts) Settings(_ context.Context, _ int64) (store.Settings, error) {
+	return f.settings, nil
+}
+
+func (f *fakeAccounts) Paths() store.Paths { return f.paths }
+
+// fakeWorkers records Touch/Ensure and runs submitted jobs through a scripted
+// execute function.
+type fakeWorkers struct {
+	mu      sync.Mutex
+	touched []int64
+	ensured []worker.StartParams
+	exec    func(*worker.Job) worker.JobResult
+}
+
+func (f *fakeWorkers) Touch(userID int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.touched = append(f.touched, userID)
+}
+
+func (f *fakeWorkers) Ensure(_ context.Context, p worker.StartParams) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.ensured = append(f.ensured, p)
+
+	return nil
+}
+
+func (f *fakeWorkers) Submit(
+	_ context.Context, _ int64, j *worker.Job, _ func(context.Context) error,
+) (worker.JobResult, error) {
+	if f.exec == nil {
+		return worker.JobResult{}, worker.ErrNoWorker
+	}
+
+	return f.exec(j), nil
+}
+
+// touchedCount returns how many Touch calls were made.
+func (f *fakeWorkers) touchedCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return len(f.touched)
+}
+
+// ensuredCount returns how many Ensure calls were made.
+func (f *fakeWorkers) ensuredCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return len(f.ensured)
+}
+
+// newAPITestServer builds a Deps with the auth/accounts/workers fakes and a real
+// cache opened against paths. The caller seeds the cache via the returned
+// *store.Cache before issuing requests.
+func newAPITestServer(t *testing.T, accounts *fakeAccounts, workers *fakeWorkers) (http.Handler, *store.Cache) {
+	t.Helper()
+
+	user := store.User{
+		ID:           42,
+		Key:          store.UserKey{IMAPHost: "imap.example.test", IMAPPort: 993, Username: "[REDACTED_EMAIL]"},
+		CreatedAt:    time.Unix(1_700_000_000, 0).UTC(),
+		IMAPSecurity: "tls",
+	}
+
+	if accounts == nil {
+		accounts = &fakeAccounts{user: user, settings: store.DefaultSettings()}
+	}
+
+	accounts.user = user
+
+	if accounts.paths.DataDir() == "" {
+		accounts.paths = store.NewPaths(t.TempDir())
+	}
+
+	c, err := store.OpenCache(context.Background(), accounts.paths, user.Key.Hash(), nil, time.Unix(1_700_000_000, 0).UTC())
+	if err != nil {
+		t.Fatalf("OpenCache: %v", err)
+	}
+
+	t.Cleanup(func() { _ = c.Close() })
+
+	authFake := &fakeAuth{userID: user.ID}
+	if workers == nil {
+		workers = &fakeWorkers{}
+	}
+
+	h := newTestServer(Deps{
+		Auth:     authFake,
+		Accounts: accounts,
+		Workers:  workers,
+	})
+
+	return h, c
+}
+
+// newAPITestServerWithAuth is newAPITestServer with a caller-supplied authenticator
+// (the re-mint test needs one that returns a NewCookie).
+func newAPITestServerWithAuth(
+	t *testing.T, accounts *fakeAccounts, workers *fakeWorkers, authFake *fakeAuth,
+) http.Handler {
+	t.Helper()
+
+	user := store.User{
+		ID:           42,
+		Key:          store.UserKey{IMAPHost: "imap.example.test", IMAPPort: 993, Username: "[REDACTED_EMAIL]"},
+		CreatedAt:    time.Unix(1_700_000_000, 0).UTC(),
+		IMAPSecurity: "tls",
+	}
+
+	accounts.user = user
+
+	if accounts.paths.DataDir() == "" {
+		accounts.paths = store.NewPaths(t.TempDir())
+	}
+
+	c, err := store.OpenCache(context.Background(), accounts.paths, user.Key.Hash(), nil, time.Unix(1_700_000_000, 0).UTC())
+	if err != nil {
+		t.Fatalf("OpenCache: %v", err)
+	}
+
+	t.Cleanup(func() { _ = c.Close() })
+
+	if workers == nil {
+		workers = &fakeWorkers{}
+	}
+
+	return newTestServer(Deps{Auth: authFake, Accounts: accounts, Workers: workers})
+}
+
+// authedRequest runs a request with the valid session cookie and returns the
+// recorder.
+func authedRequest(
+	t *testing.T, h http.Handler, method, target, body string, headers map[string]string,
+) *httptest.ResponseRecorder {
+	t.Helper()
+
+	hdr := map[string]string{"Cookie": auth.CookieName + "=" + testSessionValue}
+	for k, v := range headers {
+		hdr[k] = v
+	}
+
+	var rdr *strings.Reader
+	if body == "" {
+		rdr = strings.NewReader("")
+	} else {
+		rdr = strings.NewReader(body)
+	}
+
+	return do(t, h, method, target, rdr, hdr)
+}
+
+// mutationHeaders is the CSRF header pair a state-changing request must carry.
+func mutationHeaders() map[string]string {
+	return map[string]string{"X-Velo": "1", "Origin": "https://velo.example.com"}
+}

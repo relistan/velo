@@ -34,6 +34,7 @@ type app struct {
 	store   *store.Velo
 	clock   clockwork.Clock
 	limiter *auth.Limiter
+	auth    *auth.Manager
 	signIn  *signin.Service
 	disc    *discover.Service
 	workers *worker.Manager
@@ -129,6 +130,7 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 		store:   st,
 		clock:   clock,
 		limiter: limiter,
+		auth:    manager,
 		signIn:  signIn,
 		disc:    discover.New(net.DefaultResolver),
 		workers: workers,
@@ -211,6 +213,9 @@ func (a *app) edgeDeps(clock api.Clock, logger *slog.Logger) api.Deps {
 	return api.Deps{
 		SignIn:             api.NewSignInHandler(a.signIn, a.trusted, logger),
 		Discover:           api.NewDiscoverHandler(a.disc, a.limiter, a.trusted, logger),
+		Auth:               a.auth,
+		Accounts:           a.store,
+		Workers:            a.workers,
 		Origin:             origin,
 		Secure:             secure,
 		Assets:             web.FS(),

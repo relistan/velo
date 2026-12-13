@@ -25,6 +25,15 @@ type Session interface {
 	Select(ctx context.Context, name string, opts *SelectOptions) (SelectData, error)
 	// Status queries a mailbox without selecting it.
 	Status(ctx context.Context, name string) (StatusData, error)
+	// Create makes a new mailbox, advertising the given SPECIAL-USE attributes
+	// when the server supports CREATE-SPECIAL-USE (013, SPEC §8.2).
+	Create(ctx context.Context, name string, specialUse []Flag) error
+	// Rename renames (or moves) a mailbox. On most servers a rename carries the
+	// subtree; that is a server property, not an imapc guarantee (013).
+	Rename(ctx context.Context, oldName, newName string) error
+	// Delete removes a mailbox. The server deletes its mail; a non-empty folder
+	// is refused before this is called (013).
+	Delete(ctx context.Context, name string) error
 	// Fetch returns messages by UID set.
 	Fetch(ctx context.Context, uids UIDSet, opts *FetchOptions) ([]Message, error)
 	// Store sets, adds or removes flags.

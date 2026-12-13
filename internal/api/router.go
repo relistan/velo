@@ -30,6 +30,13 @@ type Deps struct {
 	SignIn http.Handler
 	// Discover serves GET /api/discover (006).
 	Discover http.Handler
+	// Auth resolves a session cookie (013). Required for the authenticated
+	// routes; nil leaves them all signed out (the unit tier fills it).
+	Auth Authenticator
+	// Accounts reads the user and settings an authenticated request needs (013).
+	Accounts AccountStore
+	// Workers starts, touches and drives the account workers (013).
+	Workers Workers
 	// Origin is the normalized public_url, compared exactly against a
 	// request's Origin header (SPEC §5.3).
 	Origin string
@@ -155,8 +162,8 @@ func (s *server) serveHealthz(w http.ResponseWriter, r *http.Request) {
 // the JSON envelope, including the wrong method (405) and an unknown path
 // (404) — never ServeMux's plain-text variants (plan §2.3).
 func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
-	switch r.URL.Path {
-	case "/api/session":
+	switch {
+	case r.URL.Path == "/api/session":
 		if !methodAllowed(r, http.MethodPost) {
 			s.writeMethodNotAllowed(w, r, http.MethodPost)
 
@@ -164,7 +171,7 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		}
 
 		s.serveProtected(w, r, s.deps.SignIn)
-	case "/api/discover":
+	case r.URL.Path == "/api/discover":
 		if !methodAllowed(r, http.MethodGet, http.MethodHead) {
 			s.writeMethodNotAllowed(w, r, http.MethodGet, http.MethodHead)
 
@@ -172,11 +179,79 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		}
 
 		s.deps.Discover.ServeHTTP(w, r)
+	case r.URL.Path == "/api/folders":
+		s.serveFoldersRoute(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/folders/"):
+		s.serveFolderByID(w, r)
+	case r.URL.Path == "/api/threads":
+		s.serveThreadsRoute(w, r)
 	default:
 		writeFailure(w, s.deps.Logger, Failure{
 			Status: http.StatusNotFound, Code: "not_found", Message: "That endpoint does not exist.",
 		})
 	}
+}
+
+// serveFoldersRoute dispatches GET (list) and POST (create) on /api/folders. The
+// GET is authenticated; the POST is authenticated and wrapped by the §5.3 CSRF
+// and §16 body cap (013, plan §2.3).
+func (s *server) serveFoldersRoute(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		s.serveFolders(w, r)
+	case http.MethodPost:
+		s.serveProtectedAPI(w, r, http.HandlerFunc(s.createFolder))
+	default:
+		s.writeMethodNotAllowed(w, r, http.MethodGet, http.MethodPost)
+	}
+}
+
+// serveFolderByID dispatches PATCH (rename/move) and DELETE on
+// /api/folders/{id}.
+func (s *server) serveFolderByID(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodPatch:
+		s.serveProtectedAPI(w, r, http.HandlerFunc(s.renameFolder))
+	case http.MethodDelete:
+		s.serveProtectedAPI(w, r, http.HandlerFunc(s.deleteFolder))
+	default:
+		s.writeMethodNotAllowed(w, r, http.MethodPatch, http.MethodDelete)
+	}
+}
+
+// serveThreadsRoute serves the authenticated GET /api/threads list.
+func (s *server) serveThreadsRoute(w http.ResponseWriter, r *http.Request) {
+	if !methodAllowed(r, http.MethodGet, http.MethodHead) {
+		s.writeMethodNotAllowed(w, r, http.MethodGet, http.MethodHead)
+
+		return
+	}
+
+	s.serveThreads(w, r)
+}
+
+// serveProtectedAPI wraps an authenticated, state-changing handler with the
+// §5.3 CSRF check and the §16 body cap, then authenticates and dispatches
+// (013, plan §2.3). Auth runs after CSRF so a forged cross-origin write never
+// reaches the session check.
+func (s *server) serveProtectedAPI(w http.ResponseWriter, r *http.Request, h http.Handler) {
+	if !s.csrfOK(w, r) {
+		return
+	}
+
+	body, ok := s.readCapped(w, r)
+	if !ok {
+		return
+	}
+
+	r.Body = io.NopCloser(bytes.NewReader(body))
+
+	r2, ok := s.authenticate(w, r)
+	if !ok {
+		return
+	}
+
+	h.ServeHTTP(w, r2)
 }
 
 // serveProtected wraps a state-changing API handler with the §5.3 CSRF check

@@ -1,0 +1,20 @@
+{
+  "method": "GET",
+  "path": "/api/folders",
+  "request": null,
+  "status": 200,
+  "content_type": "application/json",
+  "response": {
+    "folders": [
+      {
+        "id": 1,
+        "name": "INBOX",
+        "parentId": null,
+        "role": "inbox",
+        "total": 3,
+        "unread": 1
+      }
+    ],
+    "delim": "/"
+  }
+}

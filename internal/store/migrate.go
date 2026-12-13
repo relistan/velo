@@ -8,7 +8,7 @@ import (
 
 // schemaVersion is the version the current migrations bring the database to.
 // It is the value stored in PRAGMA user_version.
-const schemaVersion = 1
+const schemaVersion = 2
 
 // migration is one forward step: the SQL to run and the version it installs.
 type migration struct {
@@ -20,8 +20,20 @@ type migration struct {
 // function, not a package-level variable, so the lint rule against globals
 // holds and tests can drive the migrator with synthetic steps.
 func migrations() []migration {
-	return []migration{{version: 1, sql: schemaV1}}
+	return []migration{
+		{version: 1, sql: schemaV1},
+		{version: 2, sql: schemaV2},
+	}
 }
+
+// schemaV2 adds the IMAP connection mode to the user identity (013). The
+// mailbox identity owns its dial mode (host/port/username is the UserKey, which
+// never changes), so a returning user's re-sign-in refreshes it; the defaults
+// match the secure implicit-TLS mode. Existing rows backfill to tls/untrusted.
+const schemaV2 = `
+ALTER TABLE users ADD COLUMN imap_security TEXT NOT NULL DEFAULT 'tls';
+ALTER TABLE users ADD COLUMN imap_trusted INTEGER NOT NULL DEFAULT 0;
+`
 
 // schemaV1 is velo.db's initial schema (SPEC §9.1). Timestamps are Unix
 // seconds; ids are integers; foreign keys cascade so deleting a user removes

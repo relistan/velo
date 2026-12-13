@@ -2,8 +2,15 @@ import type {
   ApiClient,
   ApiError,
   DiscoverResponse,
+  FolderCreateRequest,
+  FolderMutationResponse,
+  FolderRenameRequest,
+  FolderSummary,
+  FoldersResponse,
   SignInRequest,
   SignInResponse,
+  ThreadsQuery,
+  ThreadsResponse,
 } from "../app/api/types";
 
 // FakeApi stands in for the real API client in the unit tier (TESTING.md §5.1,
@@ -19,7 +26,12 @@ import type {
 /** One recorded call, with the request it saw. */
 export type RecordedCall =
   | { readonly kind: "signIn"; readonly request: SignInRequest }
-  | { readonly kind: "discover"; readonly email: string };
+  | { readonly kind: "discover"; readonly email: string }
+  | { readonly kind: "folders" }
+  | { readonly kind: "threads"; readonly query: ThreadsQuery }
+  | { readonly kind: "createFolder"; readonly request: FolderCreateRequest }
+  | { readonly kind: "renameFolder"; readonly id: number; readonly request: FolderRenameRequest }
+  | { readonly kind: "deleteFolder"; readonly id: number; readonly force: boolean };
 
 // Literal strings the server sends, copied from SPEC.md §5.1 / §14.1 so a test
 // asserting them is asserting the contract, not the fake's convenience.
@@ -54,6 +66,13 @@ export class FakeApi implements ApiClient {
 
   private scenario: SignInScenario = "success";
   private domains = new Map<string, FakeDomainAnswer>();
+
+  /** The scripted folders answer (default: empty list). */
+  private folderData: FoldersResponse = { folders: [], delim: "/" };
+  /** The scripted threads answer keyed by view and folder. */
+  private threadData = new Map<string, ThreadsResponse>();
+  /** The next folder-mutation failure (null: succeed). */
+  private folderError: ApiError | null = null;
 
   /** A promise a test can await to know a request has been made and is held. */
   private holdGate: Promise<void> | null = null;
@@ -133,6 +152,79 @@ export class FakeApi implements ApiClient {
     const answer = this.domains.get(domain);
 
     return answer ?? { imap: null, smtp: null };
+  }
+
+  /** onFolders scripts the GET /api/folders answer. */
+  onFolders(answer: FoldersResponse): this {
+    this.folderData = answer;
+    return this;
+  }
+
+  /** onThreads scripts the GET /api/threads answer for a view. */
+  onThreads(view: string, answer: ThreadsResponse): this {
+    this.threadData.set(view, answer);
+    return this;
+  }
+
+  /** onFolderError scripts the next folder-mutation failure. */
+  onFolderError(error: ApiError | null): this {
+    this.folderError = error;
+    return this;
+  }
+
+  async folders(): Promise<FoldersResponse> {
+    this.calls.push({ kind: "folders" });
+    return this.folderData;
+  }
+
+  async threads(query: ThreadsQuery): Promise<ThreadsResponse> {
+    this.calls.push({ kind: "threads", query });
+
+    const key = query.view === "folder" ? `folder:${query.folder ?? ""}` : query.view;
+    return this.threadData.get(key) ?? { total: 0, items: [] };
+  }
+
+  async createFolder(request: FolderCreateRequest): Promise<FolderMutationResponse> {
+    this.calls.push({ kind: "createFolder", request });
+
+    if (this.folderError !== null) {
+      throw this.folderError;
+    }
+
+    return { folder: this.mutatedFolder(request.name) };
+  }
+
+  async renameFolder(id: number, request: FolderRenameRequest): Promise<FolderMutationResponse> {
+    this.calls.push({ kind: "renameFolder", id, request });
+
+    if (this.folderError !== null) {
+      throw this.folderError;
+    }
+
+    return { folder: this.mutatedFolder(request.name) };
+  }
+
+  async deleteFolder(id: number, force: boolean): Promise<void> {
+    this.calls.push({ kind: "deleteFolder", id, force });
+
+    if (this.folderError !== null) {
+      throw this.folderError;
+    }
+  }
+
+  /** mutatedFolder builds a folder-summary reply for a create/rename. */
+  private mutatedFolder(name: string): FolderSummary {
+    return { id: 1, name, parentId: null, role: null, total: 0, unread: 0 };
+  }
+
+  // folderCalls returns the recorded folder-mutation calls.
+  folderCalls(): RecordedCall[] {
+    return this.calls.filter(
+      (c) =>
+        c.kind === "createFolder" ||
+        c.kind === "renameFolder" ||
+        c.kind === "deleteFolder",
+    );
   }
 
   // signInError models the failure the scenario produces, using the fake's own
