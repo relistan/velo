@@ -42,6 +42,12 @@ type worker struct {
 	// blocking, so a burst coalesces to one wake (plan §2.5).
 	touchCh chan struct{}
 	syncCh  chan struct{}
+
+	// window and inboxWindow bound header/backfill fetch windows. They are the
+	// §9.3 defaults and exist as fields so a test can shrink them to exercise
+	// multi-window backfill cheaply (TESTING §4.5).
+	window      int
+	inboxWindow int
 }
 
 // newWorker builds an unstarted worker over an already-open cache.
@@ -65,6 +71,8 @@ func newWorker(cfg Config, p StartParams, cache *store.Cache) *worker {
 		lastActivity: cfg.Clock.Now(),
 		touchCh:      make(chan struct{}, 1),
 		syncCh:       make(chan struct{}, 1),
+		window:       defaultWindow,
+		inboxWindow:  inboxFirstWindow,
 	}
 }
 
@@ -264,7 +272,7 @@ func (w *worker) notify(err error) {
 	}
 }
 
-// syncOnce runs one folder-sync pass on the background lease. It returns nil on
+// syncOnce runs one full sync pass on the background lease. It returns nil on
 // success, imapc.ErrAuthFailed for a credential refusal (§5.5), and any other
 // error as retryable (transport or a server NO, plan-review note 1).
 func (w *worker) syncOnce(ctx context.Context, pool *imapc.Pool) error {
@@ -275,7 +283,7 @@ func (w *worker) syncOnce(ctx context.Context, pool *imapc.Pool) error {
 
 	defer lease.Release()
 
-	if err := w.syncFolders(ctx, lease.Session()); err != nil {
+	if err := w.syncPass(ctx, lease.Session()); err != nil {
 		// Poison so the next acquire redials a questionable connection.
 		lease.Poison()
 

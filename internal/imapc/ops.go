@@ -97,6 +97,12 @@ func (c *conn) Fetch(ctx context.Context, uids UIDSet, opts *FetchOptions) ([]Me
 	}
 
 	fetchOpts := &imap.FetchOptions{UID: true}
+
+	var (
+		bodySection *imap.FetchItemBodySection
+		refsSection *imap.FetchItemBodySection
+	)
+
 	if opts != nil {
 		fetchOpts.Flags = opts.Flags
 		fetchOpts.Envelope = opts.Envelope
@@ -107,7 +113,13 @@ func (c *conn) Fetch(ctx context.Context, uids UIDSet, opts *FetchOptions) ([]Me
 		fetchOpts.ChangedSince = opts.ChangedSince
 
 		if opts.Body {
-			fetchOpts.BodySection = []*imap.FetchItemBodySection{{Peek: true}}
+			bodySection = &imap.FetchItemBodySection{Peek: true}
+			fetchOpts.BodySection = append(fetchOpts.BodySection, bodySection)
+		}
+
+		if opts.References {
+			refsSection = referencesSection()
+			fetchOpts.BodySection = append(fetchOpts.BodySection, refsSection)
 		}
 	}
 
@@ -118,10 +130,20 @@ func (c *conn) Fetch(ctx context.Context, uids UIDSet, opts *FetchOptions) ([]Me
 
 	msgs := make([]Message, 0, len(bufs))
 	for _, buf := range bufs {
-		msgs = append(msgs, toMessage(buf))
+		msgs = append(msgs, toMessage(buf, bodySection, refsSection))
 	}
 
 	return msgs, nil
+}
+
+// referencesSection is the BODY.PEEK[HEADER.FIELDS (References)] section that
+// carries the threading References header the envelope omits.
+func referencesSection() *imap.FetchItemBodySection {
+	return &imap.FetchItemBodySection{
+		Specifier:    imap.PartSpecifierHeader,
+		HeaderFields: []string{"References"},
+		Peek:         true,
+	}
 }
 
 // Store sets, adds or removes flags.

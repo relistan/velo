@@ -88,10 +88,37 @@ func CorpusPath() string {
 	return filepath.Join(filepath.Dir(file), "..", "..", "..", "testdata", "thread", "corpus.json")
 }
 
+// Backend is one fresh conversation store per corpus case: the in-memory Index
+// here, or a store-backed implementation when ingest re-runs the corpus (plan
+// 2.7). Assign threads one message and applies it, returning the thread the
+// message joined; Ref resolves a Message-ID after the batch; LiveThreads is the
+// number of live conversations.
+type Backend interface {
+	Assign(h thread.Header, now time.Time) (thread.Assignment, int64)
+	Ref(id string) (int64, bool)
+	LiveThreads() int
+}
+
+// NewBackend builds a fresh backend for one case.
+type NewBackend func(t *testing.T) Backend
+
 // RunCorpus loads the shared corpus and runs every case against a fresh
-// in-memory index. It is called by the unit test here and is the same check 012
-// can re-run against a store-backed Index.
+// in-memory index. When ingest wires threading in, it re-runs the same corpus
+// against the store-backed index with RunCorpusWith.
 func RunCorpus(t *testing.T) {
+	t.Helper()
+
+	RunCorpusWith(t, func(*testing.T) Backend { return New() })
+}
+
+// RunCorpusWith is RunCorpus against a caller-supplied backend. It is the
+// load-bearing check that first-wins, merge and cap survive persistence.
+//
+// Cases run sequentially, not in parallel: a store-backed backend opens its own
+// real SQLite database per case, and dozens of concurrent writers to distinct
+// temp databases contend on the filesystem and blow the per-test <1s unit budget
+// (TESTING §2.1). Sequential keeps every case well under that.
+func RunCorpusWith(t *testing.T, newBackend NewBackend) {
 	t.Helper()
 
 	cases, err := LoadCorpus(CorpusPath())
@@ -105,19 +132,39 @@ func RunCorpus(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
-			t.Parallel()
-
-			runCase(t, c)
+			runCase(t, c, newBackend)
 		})
 	}
 }
 
-// runCase applies a case's messages in order, then asserts the final partition,
-// the live-thread count and each recorded ref's resolution.
-func runCase(t *testing.T, c CorpusCase) {
+// RunCorpusCase runs one named corpus case against newBackend, failing when the
+// case is missing. It lets a caller put heavy cases in their own top-level test
+// so no single test aggregates past the unit budget (TESTING §7).
+func RunCorpusCase(t *testing.T, newBackend NewBackend, name string) {
 	t.Helper()
 
-	idx := New()
+	cases, err := LoadCorpus(CorpusPath())
+	if err != nil {
+		t.Fatalf("load corpus: %v", err)
+	}
+
+	for _, c := range cases {
+		if c.Name == name {
+			runCase(t, c, newBackend)
+
+			return
+		}
+	}
+
+	t.Fatalf("corpus case %q not found", name)
+}
+
+// runCase applies a case's messages in order, then asserts the final partition,
+// the live-thread count and each recorded ref's resolution.
+func runCase(t *testing.T, c CorpusCase, newBackend NewBackend) {
+	t.Helper()
+
+	idx := newBackend(t)
 	base := parseTime(t, c.Now)
 
 	messages := c.Messages

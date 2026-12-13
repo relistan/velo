@@ -76,6 +76,17 @@ func (w *worker) syncFolders(ctx context.Context, sess imapc.Session) error {
 			cf.ID = prior.ID
 			cf.ParentID = prior.ParentID
 			cf.OldestSyncedUID = prior.OldestSyncedUID
+
+			// §9.3 step 2: a changed UIDVALIDITY invalidates the folder's
+			// messages. Drop them (keeping threads and refs so keys stay stable)
+			// and reset the backfill cursor rather than carrying it forward.
+			if uidValidityChanged(prior, counters) {
+				if err := w.cache.DropFolderMessages(ctx, prior.ID); err != nil {
+					return err
+				}
+
+				cf.OldestSyncedUID = 0
+			}
 		}
 
 		id, err := w.cache.SaveFolder(ctx, cf)
@@ -244,4 +255,11 @@ func depth(f store.CachedFolder) int {
 	}
 
 	return strings.Count(f.Name, f.Delim)
+}
+
+// uidValidityChanged reports whether a folder's UIDVALIDITY moved between passes.
+// A zero on either side is unknown (a refused STATUS or a fresh row) and never
+// counts as a change, so a transient STATUS failure does not wipe the cache.
+func uidValidityChanged(prior store.CachedFolder, counters counterData) bool {
+	return prior.UIDValidity != 0 && counters.uidValidity != 0 && prior.UIDValidity != counters.uidValidity
 }

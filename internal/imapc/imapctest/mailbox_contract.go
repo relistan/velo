@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -281,6 +282,68 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 
 		if len(msgs) != 1 || !bytes.Contains(msgs[0].BodyBytes, []byte("the raw body")) {
 			t.Fatalf("body bytes = %q, want to contain %q", bodyOf(msgs), "the raw body")
+		}
+	})
+
+	t.Run("fetch returns the references header", func(t *testing.T) {
+		t.Parallel()
+
+		srv := newServer()
+		srv.SeedFolder(folder)
+		raw := []byte("From: Sender <[REDACTED_EMAIL]>\r\n" +
+			"To: Reader <[REDACTED_EMAIL]>\r\n" +
+			"Subject: Re: thread\r\n" +
+			"Date: Mon, 01 Jan 2024 10:00:00 +0000\r\n" +
+			"Message-ID: <reply@test>\r\n" +
+			"In-Reply-To: <root@test>\r\n" +
+			"References: <root@test>\r\n" +
+			"Content-Type: text/plain; charset=utf-8\r\n" +
+			"\r\n" +
+			"reply body\r\n")
+		uid := srv.Append(folder, raw)
+		sess := open(t, srv)
+
+		if _, err := sess.Select(context.Background(), folder, nil); err != nil {
+			t.Fatalf("Select: %v", err)
+		}
+
+		msgs, err := sess.Fetch(context.Background(), imapc.UIDs(uid), &imapc.FetchOptions{References: true})
+		if err != nil {
+			t.Fatalf("Fetch(references): %v", err)
+		}
+
+		if len(msgs) != 1 {
+			t.Fatalf("Fetch(references) = %d messages, want 1", len(msgs))
+		}
+
+		if !containsReference(msgs[0].References, "root@test") {
+			t.Fatalf("references = %v, want to contain root@test", msgs[0].References)
+		}
+	})
+
+	t.Run("fetch tolerates an absent references header", func(t *testing.T) {
+		t.Parallel()
+
+		srv := newServer()
+		srv.SeedFolder(folder)
+		uid := srv.Append(folder, testMessage("<noref@test>", "no references"))
+		sess := open(t, srv)
+
+		if _, err := sess.Select(context.Background(), folder, nil); err != nil {
+			t.Fatalf("Select: %v", err)
+		}
+
+		msgs, err := sess.Fetch(context.Background(), imapc.UIDs(uid), &imapc.FetchOptions{References: true})
+		if err != nil {
+			t.Fatalf("Fetch(references absent): %v", err)
+		}
+
+		if len(msgs) != 1 {
+			t.Fatalf("Fetch = %d messages, want 1", len(msgs))
+		}
+
+		if len(msgs[0].References) != 0 {
+			t.Fatalf("references = %v, want none", msgs[0].References)
 		}
 	})
 
@@ -623,6 +686,17 @@ func equalFold(a, b string) bool {
 
 // containsUID reports whether set contains uid.
 func containsUID(set imapc.UIDSet, uid imapc.UID) bool { return set.Contains(uid) }
+
+// containsReference reports whether any raw References value contains id.
+func containsReference(values []string, id string) bool {
+	for _, v := range values {
+		if strings.Contains(v, id) {
+			return true
+		}
+	}
+
+	return false
+}
 
 // fetchFlags fetches one message's flags.
 func fetchFlags(t *testing.T, sess imapc.Session, uid imapc.UID) []imapc.Flag {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -63,8 +64,8 @@ func TestOpenCacheCreatesSchema(t *testing.T) {
 		t.Fatalf("read schema_version: %v", err)
 	}
 
-	if version != "1" {
-		t.Errorf("schema_version = %q, want \"1\"", version)
+	if version != strconv.Itoa(cacheSchemaVersion) {
+		t.Errorf("schema_version = %q, want %q", version, strconv.Itoa(cacheSchemaVersion))
 	}
 
 	// Referential integrity is on for the connection.
@@ -211,8 +212,8 @@ func TestOpenCacheRebuildsOnVersionMismatch(t *testing.T) {
 		t.Fatalf("read version: %v", err)
 	}
 
-	if version != "1" {
-		t.Errorf("rebuilt version = %q, want \"1\"", version)
+	if version != strconv.Itoa(cacheSchemaVersion) {
+		t.Errorf("rebuilt version = %q, want %q", version, strconv.Itoa(cacheSchemaVersion))
 	}
 }
 
@@ -597,8 +598,8 @@ func TestOpenCacheRebuildsOnMissingVersionRow(t *testing.T) {
 		t.Fatalf("read version: %v", err)
 	}
 
-	if version != "1" {
-		t.Errorf("version = %q, want \"1\"", version)
+	if version != strconv.Itoa(cacheSchemaVersion) {
+		t.Errorf("version = %q, want %q", version, strconv.Itoa(cacheSchemaVersion))
 	}
 }
 
@@ -634,7 +635,7 @@ func TestOpenCacheRebuildsOnDowngrade(t *testing.T) {
 		t.Fatalf("read version: %v", err)
 	}
 
-	if version != "1" {
-		t.Errorf("version = %q, want \"1\" after downgrade rebuild", version)
+	if version != strconv.Itoa(cacheSchemaVersion) {
+		t.Errorf("version = %q, want %q after downgrade rebuild", version, strconv.Itoa(cacheSchemaVersion))
 	}
 }

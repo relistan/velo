@@ -17,10 +17,11 @@
 //   .silkroad/config.md defines the caravan and codex agent profiles
 //   implement-velo.config.md holds the supervisor's standing rules
 //
-// Agents: stage nodes run on Caravan with GLM-5.3 (agent="caravan",
-// model="architect/glm-5.3") or Deepseek V4.1 Flash 1017. The supervisor runs
-// on Codex with DeepSeek (supervisor.agent/supervisor.model below), matching
-// the Cathedral setup.
+// Agents: stage nodes run on Caravan with Deepseek V4.1 Flash 1017
+// (agent="caravan", model="architect/deepseek-v4.1-flash-1017"), except the
+// roadmap stage, which still uses GLM-5.3 (model="architect/glm-5.3"). The
+// supervisor runs on Codex with DeepSeek (supervisor.agent/supervisor.model
+// below), matching the Cathedral setup.
 //
 // Run (on a throwaway branch with snapshots so rewind and run_check work):
 //   ../attractor/bin/silkroad run implement-velo.dot --workspace . \
@@ -120,7 +121,7 @@ digraph ImplementVelo {
     plan_verify [
         label="Plan verify",
         agent="caravan",
-        model="architect/glm-5.3",
+        model="architect/deepseek-v4.1-flash-1017",
         prompt="You are a stage of the implement-velo pipeline. You are responsible only for this stage's role. Do not take on work that belongs to other stages, and do not look for or start work beyond the current roadmap work item. Make only the changes necessary to fulfill this stage.\n\nAlways bound tool calls that can hang: the bash tool has no default timeout, so a wedged command blocks this stage forever. Run Go tests as `go test -timeout 60s ...` (and `-timeout 300s` for the -race tier), and wrap anything that touches the network, a server, or a build in a wall-clock clamp, e.g. `timeout 90 <cmd>`. Never pipe a test run into `tail` without a timeout: the pipeline then waits on the reader, not the test. A test that hangs is a defect in the code under test, so prefer fixing the deadlock; a timeout only stops it masking the real failure.\n\nVerify the plan for the current work item. Read .roadmap/items/<id>/plan.md, INTENT.md, SPEC.md, and TESTING.md. Check that the plan covers the item end to end, is internally consistent, stays within scope, respects the intent over the spec, and has a test strategy that follows TESTING.md (correct tier, deterministic, no slow tiers in the main suite). Confirm the plan treats the item as one coherent slice rather than silently narrowing it to a fragment. Write findings to .roadmap/items/<id>/plan-review.md.\n\nIf you find the workspace in a partial state, where some of the work has already been done or files have already been written, do not start over blindly. Inspect what exists, keep what is correct, and continue from there, redoing only what is missing or wrong. If a prior plan-review.md exists, re-check the current plan and update the findings rather than repeating stale ones. If the plan is sound, call report_outcome(status='success'); otherwise call report_outcome(status='fail', failure_reason='<what to fix>') so the plan is redone. Do not implement or fix the plan yourself.",
         retry_workspace="keep",
         max_visits=6
@@ -144,7 +145,7 @@ digraph ImplementVelo {
     review [
         label="Review",
         agent="caravan",
-        model="architect/glm-5.3",
+        model="architect/deepseek-v4.1-flash-1017",
         prompt="You are a stage of the implement-velo pipeline. You are responsible only for this stage's role. Do not take on work that belongs to other stages, and do not look for or start work beyond the current roadmap work item. Make only the changes necessary to fulfill this stage.\n\nAlways bound tool calls that can hang: the bash tool has no default timeout, so a wedged command blocks this stage forever. Run Go tests as `go test -timeout 60s ...` (and `-timeout 300s` for the -race tier), and wrap anything that touches the network, a server, or a build in a wall-clock clamp, e.g. `timeout 90 <cmd>`. Never pipe a test run into `tail` without a timeout: the pipeline then waits on the reader, not the test. A test that hangs is a defect in the code under test, so prefer fixing the deadlock; a timeout only stops it masking the real failure.\n\nReview the current work item for correctness, clarity, security, and regressions. Read .roadmap/items/<id>/changes.md, the plan, INTENT.md, SPEC.md, and TESTING.md, and the diff. Run the full unit-tier suite with `sh .roadmap/verify.sh`. Check that the item is actually complete end to end, that the tests follow TESTING.md (tier, determinism, speed, no disabled tests), and that the work matches the intention without unrelated changes. Write findings to .roadmap/items/<id>/review.md.\n\nIf you find the workspace in a partial state, where some of the work has already been done or files have already been written, do not start over blindly. Inspect what exists, keep what is correct, and continue from there, redoing only what is missing or wrong. If a prior review.md exists, re-review the current diff and update the findings instead of trusting the old review. If it passes, write review.md and call report_outcome(status='success'). Otherwise call report_outcome(status='fail', failure_reason='<what must change>') so implementation is redone. Do not make the fixes yourself and do not commit; a separate commit stage handles that only after the review and its tests pass.",
         verify="sh .roadmap/verify.sh",
         retry_workspace="keep",

@@ -2,8 +2,10 @@ package store
 
 // cacheSchemaVersion is the version recorded in the cache's meta table. The
 // cache does not migrate: a cache stamped with any other version is disposable
-// and rebuilt from scratch (SPEC §9.2).
-const cacheSchemaVersion = 1
+// and rebuilt from scratch (SPEC §9.2). Version 2 adds the messages(message_id)
+// index (012) so the per-message "is this Message-ID already cached" check is
+// an index lookup, not a full table scan over a backfilled mailbox.
+const cacheSchemaVersion = 2
 
 // cacheSchema is the whole cache.db schema in one transaction: every table,
 // index, the FTS5 virtual table and the triggers that keep it in step with the
@@ -83,6 +85,7 @@ CREATE TABLE messages (
 
 CREATE INDEX messages_folder_date ON messages(folder_id, internal_date DESC);
 CREATE INDEX messages_thread ON messages(thread_id);
+CREATE INDEX messages_message_id ON messages(message_id);
 
 CREATE TABLE bodies (
 	message_rowid INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
@@ -208,6 +211,7 @@ func cacheRequiredObjects() []string {
 		"meta", "folders", "threads", "thread_refs", "messages", "bodies", "parts", "addresses",
 		"message_fts",
 		"folders_name_parent", "threads_last_date", "messages_folder_date", "messages_thread",
+		"messages_message_id",
 		"messages_ai", "messages_au", "messages_ad",
 		"bodies_ai", "bodies_au", "bodies_ad",
 	}

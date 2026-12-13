@@ -2,6 +2,7 @@ package imapc
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/emersion/go-imap/v2"
@@ -162,5 +163,59 @@ func TestSearchCriteriaConversion(t *testing.T) {
 
 	if len(got.Text) != 1 || got.Text[0] != "hello" {
 		t.Fatalf("Text = %v, want [hello]", got.Text)
+	}
+}
+
+// TestParseHeaderValues proves the References header is read back from a raw
+// header block and that an absent field yields nil (never an error).
+func TestParseHeaderValues(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte("References: <a@test>\r\n <b@test>\r\nSubject: x\r\n\r\n")
+
+	got := parseHeaderValues(raw, "References")
+	if len(got) != 1 {
+		t.Fatalf("parseHeaderValues = %v, want one unfolded value", got)
+	}
+
+	if !strings.Contains(got[0], "a@test") || !strings.Contains(got[0], "b@test") {
+		t.Errorf("references = %q, want both ids (unfolded)", got[0])
+	}
+
+	if absent := parseHeaderValues(raw, "In-Reply-To"); absent != nil {
+		t.Errorf("absent header = %v, want nil", absent)
+	}
+
+	if none := parseHeaderValues(nil, "References"); none != nil {
+		t.Errorf("empty block = %v, want nil", none)
+	}
+}
+
+// TestToBodyStructureContentID proves a single part's Content-ID is carried
+// through with angle brackets stripped, and its filename/disposition are read.
+func TestToBodyStructureContentID(t *testing.T) {
+	t.Parallel()
+
+	bs := toBodyStructure(&imap.BodyStructureSinglePart{
+		Type: "image", Subtype: "png", ID: "<cid@test>", Size: 42,
+		Extended: &imap.BodyStructureSinglePartExt{
+			Disposition: &imap.BodyStructureDisposition{Value: "inline", Params: map[string]string{"filename": "pic.png"}},
+		},
+	})
+	if bs == nil || len(bs.Parts) != 1 {
+		t.Fatalf("body structure = %+v, want one part", bs)
+	}
+
+	p := bs.Parts[0]
+	if p.ContentID != "cid@test" {
+		t.Errorf("content id = %q, want cid@test", p.ContentID)
+	}
+
+	if p.Filename != "pic.png" {
+		t.Errorf("filename = %q, want pic.png", p.Filename)
+	}
+
+	if p.Disposition != "inline" {
+		t.Errorf("disposition = %q, want inline", p.Disposition)
 	}
 }

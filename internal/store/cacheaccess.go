@@ -185,10 +185,28 @@ func (c *Cache) Folders(ctx context.Context) ([]CachedFolder, error) {
 }
 
 // DeleteFolder removes a folder and, by cascade, its messages, their bodies,
-// parts and FTS rows (SPEC §9.2). Deleting an unknown folder is not an error.
+// parts and FTS rows (SPEC §9.2). Before the rows vanish, the address counters
+// its messages earned, and the counts of the threads they belonged to, are
+// reconciled from the surviving rows — so a folder that vanishes and reappears
+// does not double-count (review B1). Deleting an unknown folder is not an error.
 func (c *Cache) DeleteFolder(ctx context.Context, id int64) error {
-	if _, err := c.db.ExecContext(ctx, `DELETE FROM folders WHERE id = ?`, id); err != nil {
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin folder delete: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	if err := c.dropFolderRows(ctx, tx, id); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM folders WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("store: delete folder: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit folder delete: %w", err)
 	}
 
 	return nil
@@ -217,9 +235,31 @@ func (c *Cache) SaveMessage(ctx context.Context, m CachedMessage) (int64, error)
 		return 0, err
 	}
 
+	st, err := c.prepared(ctx, sqlSaveMessage)
+	if err != nil {
+		return 0, fmt.Errorf("store: save message: %w", err)
+	}
+
 	var id int64
 
-	err = c.db.QueryRowContext(ctx, `
+	err = st.QueryRowContext(ctx,
+		m.ID, m.FolderID, m.UID, m.ModSeq, string(flags), string(keywords), m.MessageID,
+		m.InReplyTo, m.Refs, nullableInt(m.ThreadID), m.InternalDate.Unix(), m.Date.Unix(),
+		m.FromName, m.FromAddr, toJSON, ccJSON, m.ReplyTo, m.Subject, m.Snippet, m.Size,
+		boolInt(m.HasAttachment), m.BodyState, m.Pending).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("store: save message: %w", err)
+	}
+
+	c.log.Info("store: cache message saved", "user_hash", c.hash.prefix())
+
+	return id, nil
+}
+
+// sqlSaveMessage inserts or updates a message by (folder, uid); it is
+// SaveMessage's prepared statement, hoisted so the cache reuses the parsed
+// program (plan 3.1).
+const sqlSaveMessage = `
 		INSERT INTO messages
 			(id, folder_id, uid, modseq, flags, keywords, message_id, in_reply_to, refs,
 			 thread_id, internal_date, date, from_name, from_addr, to_json, cc_json,
@@ -236,19 +276,7 @@ func (c *Cache) SaveMessage(ctx context.Context, m CachedMessage) (int64, error)
 			snippet = excluded.snippet, size = excluded.size,
 			has_attachment = excluded.has_attachment, body_state = excluded.body_state,
 			pending = excluded.pending
-		RETURNING id`,
-		m.ID, m.FolderID, m.UID, m.ModSeq, string(flags), string(keywords), m.MessageID,
-		m.InReplyTo, m.Refs, nullableInt(m.ThreadID), m.InternalDate.Unix(), m.Date.Unix(),
-		m.FromName, m.FromAddr, toJSON, ccJSON, m.ReplyTo, m.Subject, m.Snippet, m.Size,
-		boolInt(m.HasAttachment), m.BodyState, m.Pending).Scan(&id)
-	if err != nil {
-		return 0, fmt.Errorf("store: save message: %w", err)
-	}
-
-	c.log.Info("store: cache message saved", "user_hash", c.hash.prefix())
-
-	return id, nil
-}
+		RETURNING id`
 
 // Message reads one message by row id. An unknown id yields ErrNotFound.
 func (c *Cache) Message(ctx context.Context, id int64) (CachedMessage, error) {

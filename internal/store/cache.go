@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	sqlite "modernc.org/sqlite"
@@ -29,6 +30,14 @@ type Cache struct {
 	paths Paths
 	hash  UserHash
 	log   *slog.Logger
+
+	// stmtsMu guards stmts, the per-handle cache of prepared statements keyed by
+	// their exact SQL text (plan 3.1). Parsing/re-preparing hot statements on
+	// every ingest dominated the corpus cost; preparing once and reusing through
+	// tx.StmtContext halves the per-message work. The mutex is held only while
+	// reading or inserting the map, never while a statement executes.
+	stmtsMu sync.Mutex
+	stmts   map[string]*sql.Stmt
 }
 
 // OpenCache opens or creates a user's cache.db and returns a ready handle: the
@@ -120,9 +129,82 @@ func openCache(
 	return c, nil
 }
 
-// Close releases the cache's database handle.
+// Close releases the cache's prepared statements and its database handle.
 func (c *Cache) Close() error {
+	c.stmtsMu.Lock()
+
+	for _, st := range c.stmts {
+		_ = st.Close()
+	}
+
+	c.stmts = nil
+
+	c.stmtsMu.Unlock()
+
 	return c.db.Close()
+}
+
+// prepared returns the statement prepared for sqlText, preparing and caching it
+// the first time. The returned statement belongs to the pool-backed *sql.DB, so
+// it is safe for concurrent use; an in-transaction caller binds it to its own
+// transaction with tx.StmtContext (plan 3.1).
+func (c *Cache) prepared(ctx context.Context, sqlText string) (*sql.Stmt, error) {
+	c.stmtsMu.Lock()
+
+	if st, ok := c.stmts[sqlText]; ok {
+		c.stmtsMu.Unlock()
+
+		return st, nil
+	}
+
+	c.stmtsMu.Unlock()
+
+	st, err := c.db.PrepareContext(ctx, sqlText)
+	if err != nil {
+		return nil, err
+	}
+
+	c.stmtsMu.Lock()
+	defer c.stmtsMu.Unlock()
+
+	// A concurrent caller may have prepared the same text first; keep theirs and
+	// drop ours so the cache holds one statement per text.
+	if existing, ok := c.stmts[sqlText]; ok {
+		_ = st.Close()
+
+		return existing, nil
+	}
+
+	if c.stmts == nil {
+		c.stmts = make(map[string]*sql.Stmt)
+	}
+
+	c.stmts[sqlText] = st
+
+	return st, nil
+}
+
+// txStmt binds sqlText's cached statement to tx, so the transaction reuses the
+// parsed program instead of re-parsing the SQL. The returned statement is
+// closed when the transaction ends (database/sql owns it), so callers never
+// close it.
+func (c *Cache) txStmt(ctx context.Context, tx *sql.Tx, sqlText string) (*sql.Stmt, error) {
+	st, err := c.prepared(ctx, sqlText)
+	if err != nil {
+		return nil, err
+	}
+
+	return tx.StmtContext(ctx, st), nil
+}
+
+// execTx runs a write statement from the cache bound to tx (plan 3.1).
+func (c *Cache) execTx(ctx context.Context, tx *sql.Tx, sqlText string, args ...any) (sql.Result, error) {
+	st, err := c.txStmt(ctx, tx, sqlText)
+	if err != nil {
+		return nil, err
+	}
+
+	return st.ExecContext(ctx, args...)
 }
 
 // Hash returns the user-key hash this cache belongs to.

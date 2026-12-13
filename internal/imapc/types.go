@@ -185,7 +185,9 @@ type Envelope struct {
 }
 
 // BodyPart is one part in a body-structure summary. Path is the IMAP part path
-// (empty for the root), so 015 can choose a part to fetch later.
+// (empty for the root), so 015 can choose a part to fetch later. ContentID is
+// the part's Content-ID (angle brackets stripped) when it has one, which 017's
+// cid: inline images resolve against.
 type BodyPart struct {
 	Path        []int
 	MediaType   string
@@ -193,6 +195,7 @@ type BodyPart struct {
 	Disposition string
 	Filename    string
 	Size        uint32
+	ContentID   string
 }
 
 // BodyStructure is a summary of a message's MIME tree: the root media type plus
@@ -213,6 +216,9 @@ type Message struct {
 	Size         int64
 	Envelope     *Envelope
 	Body         *BodyStructure
+	// References is the raw References header value(s) when
+	// FetchOptions.References was set. It is empty when the header is absent.
+	References []string
 	// BodyBytes is the raw RFC 5322 message when FetchOptions.Body was set.
 	BodyBytes []byte
 }

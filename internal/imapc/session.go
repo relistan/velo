@@ -82,7 +82,9 @@ type SelectOptions struct {
 }
 
 // FetchOptions selects which message fields Fetch returns. UID is always
-// fetched. Body fetches the raw message bytes.
+// fetched. Body fetches the raw message bytes. References asks the server for
+// the References header (a BODY.PEEK[HEADER.FIELDS (References)] section) that
+// the envelope does not carry.
 type FetchOptions struct {
 	Flags         bool
 	Envelope      bool
@@ -92,6 +94,8 @@ type FetchOptions struct {
 	ModSeq        bool
 	// Body requests the raw RFC 5322 message bytes.
 	Body bool
+	// References requests the References header (never a failure when absent).
+	References bool
 	// ChangedSince limits the fetch to messages with a higher MODSEQ
 	// (requires CONDSTORE); zero means no limit.
 	ChangedSince uint64

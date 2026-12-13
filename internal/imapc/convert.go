@@ -1,12 +1,16 @@
 package imapc
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+	gomail "net/mail"
+	"net/textproto"
 )
 
 // This file is the only place that touches go-imap's response types: the
@@ -186,6 +190,7 @@ func toBodyStructure(bs imap.BodyStructure) *BodyStructure {
 			p.Params = single.Params
 			p.Size = single.Size
 			p.Filename = single.Filename()
+			p.ContentID = strings.Trim(single.ID, "<>")
 
 			if d := single.Disposition(); d != nil {
 				p.Disposition = d.Value
@@ -204,8 +209,10 @@ func toBodyStructure(bs imap.BodyStructure) *BodyStructure {
 	return out
 }
 
-// toMessage converts a fetched message buffer into Velo's Message.
-func toMessage(buf *imapclient.FetchMessageBuffer) Message {
+// toMessage converts a fetched message buffer into Velo's Message. bodySection
+// and refsSection are the exact sections requested, so the right bytes are
+// picked out of a buffer that may carry several sections.
+func toMessage(buf *imapclient.FetchMessageBuffer, bodySection, refsSection *imap.FetchItemBodySection) Message {
 	msg := Message{
 		UID:          UID(buf.UID),
 		SeqNum:       buf.SeqNum,
@@ -216,11 +223,44 @@ func toMessage(buf *imapclient.FetchMessageBuffer) Message {
 		Envelope:     toEnvelope(buf.Envelope),
 		Body:         toBodyStructure(buf.BodyStructure),
 	}
-	if len(buf.BodySection) > 0 {
-		msg.BodyBytes = append([]byte(nil), buf.BodySection[0].Bytes...)
+
+	if bodySection != nil {
+		msg.BodyBytes = append([]byte(nil), buf.FindBodySection(bodySection)...)
+	}
+
+	if refsSection != nil {
+		msg.References = parseHeaderValues(buf.FindBodySection(refsSection), "References")
 	}
 
 	return msg
+}
+
+// parseHeaderValues extracts the unfolded values of one header field from a raw
+// header block (as returned by BODY.PEEK[HEADER.FIELDS (...)]). Continuation
+// lines are joined with a space; the result is the header's logical value.
+func parseHeaderValues(raw []byte, field string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+
+	msg, err := gomail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		return nil
+	}
+
+	values := msg.Header[textproto.CanonicalMIMEHeaderKey(field)]
+	if len(values) == 0 {
+		return nil
+	}
+
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+
+	return out
 }
 
 // toSearchCriteria converts Velo's criteria into go-imap's.

@@ -9,6 +9,7 @@ package imapctest
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"mime"
 	"mime/multipart"
 	netmail "net/mail"
@@ -337,9 +338,13 @@ func (s *fakeStore) fetch(name string, uids imapc.UIDSet, opts *imapc.FetchOptio
 	}
 
 	var copies []fakeMessage
+	maxUID := imapc.UID(0)
+	if n := len(box.messages); n > 0 {
+		maxUID = box.messages[n-1].uid
+	}
 
 	for _, msg := range box.messages {
-		if !uids.IsEmpty() && !uids.Contains(msg.uid) {
+		if !uidSetMatches(uids, msg.uid, maxUID) {
 			continue
 		}
 
@@ -358,6 +363,40 @@ func (s *fakeStore) fetch(name string, uids imapc.UIDSet, opts *imapc.FetchOptio
 	}
 
 	return out, nil
+}
+
+// uidSetMatches evaluates one message's membership in a UID set the way RFC
+// 3501 §6.4.8 defines it on the wire: an empty set means every message, "*" is
+// the mailbox's largest UID, and an inverted range (as "n:*" becomes when n is
+// above the largest UID) is swapped, so "5:*" on a max-3 mailbox still includes
+// UID 3. This is what keeps the fake honest about a semantic real servers
+// implement and velo's own UIDSet.Contains does not model (plan-review note 3).
+func uidSetMatches(set imapc.UIDSet, uid, maxUID imapc.UID) bool {
+	if set.IsEmpty() {
+		return true
+	}
+
+	for _, r := range set {
+		lo, hi := r.Start, r.Stop
+
+		if lo == 0 {
+			lo = maxUID
+		}
+
+		if hi == 0 {
+			hi = maxUID
+		}
+
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+
+		if uid >= lo && uid <= hi {
+			return true
+		}
+	}
+
+	return false
 }
 
 // buildMessage assembles one Message from a snapshot, honouring the fetch
@@ -392,6 +431,10 @@ func buildMessage(snap *fakeMessage, opts *imapc.FetchOptions) imapc.Message {
 
 		if opts.Body {
 			msg.BodyBytes = append([]byte(nil), snap.raw...)
+		}
+
+		if opts.References {
+			msg.References = parseReferences(snap.raw)
 		}
 	}
 
@@ -684,7 +727,30 @@ func stripAngle(s string) string {
 	return strings.Trim(s, "<>")
 }
 
+// parseReferences reads a message's References header value(s) from its raw
+// bytes, answering FETCH BODY.PEEK[HEADER.FIELDS (References)]. An absent header
+// yields nil, never an error.
+func parseReferences(raw []byte) []string {
+	msg, err := netmail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		return nil
+	}
+
+	values := msg.Header["References"]
+
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+
+	return out
+}
+
 // parseBodyStructure summarises a message's MIME tree for FETCH BODYSTRUCTURE.
+// It fills the Content-ID, filename, disposition and inline flag from the raw
+// headers so the worker can derive parts and has_attachment honestly.
 func parseBodyStructure(raw []byte) *imapc.BodyStructure {
 	msg, err := netmail.ReadMessage(bytes.NewReader(raw))
 	if err != nil {
@@ -696,8 +762,15 @@ func parseBodyStructure(raw []byte) *imapc.BodyStructure {
 		mediaType = "text/plain"
 	}
 
-	bs := &imapc.BodyStructure{MediaType: mediaType}
-	bs.Parts = append(bs.Parts, imapc.BodyPart{MediaType: mediaType, Size: uint32(len(raw))})
+	root := imapc.BodyPart{
+		MediaType:   mediaType,
+		Size:        uint32(len(raw)),
+		ContentID:   strings.Trim(msg.Header.Get("Content-Id"), "<>"),
+		Disposition: dispositionOf(msg.Header),
+		Filename:    filenameOf(msg.Header, params),
+	}
+
+	bs := &imapc.BodyStructure{MediaType: mediaType, Parts: []imapc.BodyPart{root}}
 
 	if strings.HasPrefix(mediaType, "multipart/") && params["boundary"] != "" {
 		mr := multipart.NewReader(msg.Body, params["boundary"])
@@ -708,14 +781,47 @@ func parseBodyStructure(raw []byte) *imapc.BodyStructure {
 				break
 			}
 
-			partType, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
+			partType, partParams, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
 			if partType == "" {
 				partType = "text/plain"
 			}
 
-			bs.Parts = append(bs.Parts, imapc.BodyPart{Path: []int{i}, MediaType: partType})
+			body, _ := io.ReadAll(part)
+
+			bs.Parts = append(bs.Parts, imapc.BodyPart{
+				Path:        []int{i},
+				MediaType:   partType,
+				Params:      partParams,
+				Size:        uint32(len(body)),
+				ContentID:   strings.Trim(part.Header.Get("Content-Id"), "<>"),
+				Disposition: dispositionOf(netmail.Header(part.Header)),
+				Filename:    filenameOf(netmail.Header(part.Header), partParams),
+			})
 		}
 	}
 
 	return bs
+}
+
+// dispositionOf returns a header's Content-Disposition value (lowercased), if
+// any.
+func dispositionOf(h netmail.Header) string {
+	disp, _, err := mime.ParseMediaType(h.Get("Content-Disposition"))
+	if err != nil {
+		return ""
+	}
+
+	return strings.ToLower(disp)
+}
+
+// filenameOf returns a part's filename from Content-Disposition or the
+// Content-Type name parameter.
+func filenameOf(h netmail.Header, params map[string]string) string {
+	if _, dispParams, err := mime.ParseMediaType(h.Get("Content-Disposition")); err == nil {
+		if name := dispParams["filename"]; name != "" {
+			return name
+		}
+	}
+
+	return params["name"]
 }

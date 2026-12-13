@@ -65,6 +65,15 @@ type harness struct {
 
 	handler *testsupport.RecordingHandler
 
+	// readConn is one lazily-opened cache handle shared by the read helpers.
+	// Opening a fresh handle per read re-ran the rebuild probe and a Touch write
+	// (fsync) on every helper call; on a loaded host that file I/O dominated the
+	// test and pushed it over the 1s budget. The worker is the only writer and
+	// tests read only after it settles, so one pooled reader sees every commit
+	// (WAL). It is nil until the first read, opened after the worker has written.
+	readMu   sync.Mutex
+	readConn *store.Cache
+
 	userID int64
 	key    store.UserKey
 
@@ -153,6 +162,13 @@ func newHarnessAt(t *testing.T, paths store.Paths, roles RoleStore, velo *store.
 		if err := h.mgr.Close(); err != nil {
 			t.Errorf("Manager.Close: %v", err)
 		}
+
+		h.readMu.Lock()
+		if h.readConn != nil {
+			_ = h.readConn.Close()
+			h.readConn = nil
+		}
+		h.readMu.Unlock()
 	})
 
 	return h
@@ -305,6 +321,194 @@ func folderByName(folders []store.CachedFolder, name string) (store.CachedFolder
 	}
 
 	return store.CachedFolder{}, false
+}
+
+// openTestCacheForWorker opens a fresh cache in a t.TempDir() under a fixed test
+// key, with no worker loop, so a test can drive the store-backed index and
+// ingest primitive directly. It closes with the test.
+func openTestCacheForWorker(t *testing.T) *store.Cache {
+	t.Helper()
+
+	key := store.UserKey{IMAPHost: "imap.example.test", IMAPPort: 993, Username: "corpus@example.test"}
+
+	c, err := store.OpenCache(context.Background(), store.NewPaths(t.TempDir()), key.Hash(), nil, testsupport.NewClock(t).Now())
+	if err != nil {
+		t.Fatalf("OpenCache: %v", err)
+	}
+
+	t.Cleanup(func() { _ = c.Close() })
+
+	return c
+}
+
+// readCache passes the harness's shared read handle to fn. One handle is opened
+// lazily and reused across every read helper, so a test that reads several
+// values (messages, thread, counters, cursor) pays the open probe + Touch fsync
+// once, not per read. The worker is the only writer and tests read only after
+// it has settled; each statement on a WAL reader sees the latest committed
+// snapshot, so a reused handle still observes later writes. The mutex keeps the
+// lazy init race-safe.
+func (h *harness) readCache(fn func(*store.Cache)) {
+	h.t.Helper()
+
+	h.readMu.Lock()
+	defer h.readMu.Unlock()
+
+	if h.readConn == nil {
+		c, err := store.OpenCache(context.Background(), store.NewPaths(h.root), h.key.Hash(), nil, h.clock.Now())
+		if err != nil {
+			h.t.Fatalf("OpenCache: %v", err)
+		}
+
+		h.readConn = c
+	}
+
+	fn(h.readConn)
+}
+
+// cacheMessages reads a folder's cached messages through a second handle.
+func (h *harness) cacheMessages(folderName string) []store.CachedMessage {
+	h.t.Helper()
+
+	var msgs []store.CachedMessage
+
+	h.readCache(func(c *store.Cache) {
+		folders, err := c.Folders(context.Background())
+		if err != nil {
+			h.t.Fatalf("Folders: %v", err)
+		}
+
+		f, ok := folderByName(folders, folderName)
+		if !ok {
+			h.t.Fatalf("folder %q not cached", folderName)
+		}
+
+		msgs, err = c.Messages(context.Background(), f.ID)
+		if err != nil {
+			h.t.Fatalf("Messages: %v", err)
+		}
+	})
+
+	return msgs
+}
+
+// ftsMatches counts FTS hits for a MATCH query, read through a second handle.
+func (h *harness) ftsMatches(match string) int {
+	h.t.Helper()
+
+	var n int
+
+	h.readCache(func(c *store.Cache) {
+		count, err := c.FTSCount(context.Background(), match)
+		if err != nil {
+			h.t.Fatalf("fts match %q: %v", match, err)
+		}
+
+		n = count
+	})
+
+	return n
+}
+
+// cacheParts reads a message's parts through a second handle.
+func (h *harness) cacheParts(messageRowID int64) []store.Part {
+	h.t.Helper()
+
+	var parts []store.Part
+
+	h.readCache(func(c *store.Cache) {
+		ps, err := c.Parts(context.Background(), messageRowID)
+		if err != nil {
+			h.t.Fatalf("Parts: %v", err)
+		}
+
+		parts = ps
+	})
+
+	return parts
+}
+
+// cacheThread reads a thread through a second handle.
+func (h *harness) cacheThread(id int64) store.Thread {
+	h.t.Helper()
+
+	var th store.Thread
+
+	h.readCache(func(c *store.Cache) {
+		t, err := c.Thread(context.Background(), id)
+		if err != nil {
+			h.t.Fatalf("Thread: %v", err)
+		}
+
+		th = t
+	})
+
+	return th
+}
+
+// cacheAddress reads one address counter through a second handle.
+func (h *harness) cacheAddress(addr string) (int, int) {
+	h.t.Helper()
+
+	var sent, recv int
+
+	h.readCache(func(c *store.Cache) {
+		_, ok, s, r, _, err := c.Address(context.Background(), addr)
+		if err != nil {
+			h.t.Fatalf("Address: %v", err)
+		}
+
+		if ok {
+			sent, recv = s, r
+		}
+	})
+
+	return sent, recv
+}
+
+// openSession opens and logs in a session against the harness's fake server.
+func openSession(t *testing.T, h *harness) imapc.Session {
+	t.Helper()
+
+	sess, err := h.mail.Open(context.Background(), h.params().IMAP)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = sess.Close() })
+
+	user, pass := h.mail.Credentials()
+	if err := sess.Login(context.Background(), user, pass); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+
+	return sess
+}
+
+// cacheCursor reads a folder's backfill cursor through a second handle.
+func (h *harness) cacheCursor(folderName string) uint32 {
+	h.t.Helper()
+
+	var cursor uint32
+
+	h.readCache(func(c *store.Cache) {
+		folders, err := c.Folders(context.Background())
+		if err != nil {
+			h.t.Fatalf("Folders: %v", err)
+		}
+
+		f, ok := folderByName(folders, folderName)
+		if !ok {
+			h.t.Fatalf("folder %q not cached", folderName)
+		}
+
+		cursor, err = c.OldestSyncedUID(context.Background(), f.ID)
+		if err != nil {
+			h.t.Fatalf("OldestSyncedUID: %v", err)
+		}
+	})
+
+	return cursor
 }
 
 // mustWorker builds a worker over a fresh cache handle for driving syncFolders

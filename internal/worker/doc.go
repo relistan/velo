@@ -2,7 +2,7 @@
 // signed-in user that owns that user's cache writer, its three-lane IMAP
 // connection pool and (from 012) the sync loop.
 //
-// 011 lands the lifecycle and the first slice of sync:
+// 011 lands the lifecycle and the first slice of sync; 012 completes the pass:
 //
 //   - Manager registers one worker per user, coalesces duplicate starts, stops
 //     a worker ten minutes after its last activity and joins every worker on
@@ -11,15 +11,39 @@
 //     backoff 1 s doubling to 60 s, reset on success; an auth refusal
 //     (imapc.ErrAuthFailed) is the only fatal class — it reports once, ends all
 //     of the user's sessions (§5.5) and stops the worker.
-//   - §9.3 step 1 only: LIST (with SPECIAL-USE where advertised) and per-folder
+//   - §9.3 step 1: LIST (with SPECIAL-USE where advertised) and per-folder
 //     STATUS into cache.folders, the parent hierarchy from the server
 //     delimiter, role assignment (SPEC §8.1) and the removal of folders that
 //     vanished from a *successful* listing.
+//   - §9.3 step 2: a UIDVALIDITY change drops that folder's messages (keeping
+//     threads and refs so keys stay stable), reverses the address counters the
+//     removed copies earned, and resets its backfill cursor. A vanished folder's
+//     cascade is reconciled the same way, so a reappearing folder neither
+//     doubles nor negates sent_count/recv_count.
+//   - §9.3 step 4: new headers above the highest cached UID are fetched
+//     newest-first in 200-message windows (the first Inbox window is 50),
+//     threaded with the pure §10 algorithm against a store-backed thread.Index,
+//     and committed through one atomic store primitive that writes the message,
+//     thread, refs, parts and address counters together. Inbox-first ordering:
+//     Inbox, then other role folders, then the rest.
+//   - §9.3 step 5: backfill consumes older windows newest-first within a pass
+//     until each folder is complete, advancing folders.oldest_synced_uid.
 //
-// Deliberately later: header/message fetch, ingest and threading hookup,
-// UIDVALIDITY-change reconciliation and backfill (012); IDLE and the 2-minute
-// poll (022); actions and outbox (019/021/025); the event hub and signed_out
-// event (020); folder-management endpoints and cache-reading API (013).
+// Deliberately later: step 3 flag/keyword/expunge resync and IDLE/poll/queues
+// (022); background body fetching, snippets and MIME parsing (015/016); actions
+// and outbox (019/021/025); the event hub and signed_out event (020);
+// folder-management endpoints and cache-reading API (013).
+//
+// # Address counters (SPEC §12.4/§12.5)
+//
+// The store decides the counter directions from a message's *folder set*, not
+// the folder of the copy being ingested, so the result does not depend on which
+// folder the sync reaches first. A copy in the sent folder credits To+Cc as sent
+// contacts; otherwise a copy in junk, trash or drafts suppresses both directions
+// (spam must never poison autocomplete); otherwise the message counts as
+// received for its From (All Mail is neutral evidence, so an archived-only
+// message still counts and junk + All Mail stays uncounted). A copy of one
+// Message-ID (or a re-fetch of an existing row) counts once (plan 2.3).
 //
 // # Purity and determinism
 //
