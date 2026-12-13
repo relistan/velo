@@ -7,6 +7,33 @@
 export const strings = {
   appName: "Velo",
 
+  shell: {
+    menuButton: "Main menu",
+    navLabel: "Mailbox navigation",
+    listLabel: "Messages",
+    loading: "Loading…",
+    empty: "Nothing here.",
+    retry: "Try again",
+    prevPage: "Previous page",
+    nextPage: "Next page",
+    of: "of",
+    rangeDash: "–",
+    me: "me",
+    attachmentLabel: "Has attachment",
+    unreadLabel: "Unread",
+    folderMarker: "In folder",
+    views: {
+      inbox: "Inbox",
+      starred: "Starred",
+      sent: "Sent",
+      drafts: "Drafts",
+      all: "All Mail",
+      spam: "Spam",
+      trash: "Trash",
+    },
+    foldersHeading: "Folders",
+  },
+
   signIn: {
     title: "Sign in to Velo",
     usernameLabel: "Email address",

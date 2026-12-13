@@ -87,3 +87,42 @@ describe("HttpApiClient.discover", () => {
     expect(captured.init?.method).toBe("GET");
   });
 });
+
+describe("HttpApiClient.session", () => {
+  it("GETs /api/session and parses the user and settings", async () => {
+    const captured: Captured = {};
+    const body = {
+      user: { id: 42, username: "ann@example.com" },
+      settings: {
+        signature: "",
+        senderName: "",
+        conversationView: true,
+        density: "default",
+        pageSize: 50,
+        undoSendSeconds: 5,
+        images: "ask",
+        theme: "system",
+        shortcuts: true,
+      },
+    };
+    const client = new HttpApiClient("", fakeFetch(jsonResponse(200, body), captured));
+
+    const result = await client.session();
+
+    expect(result).toEqual(body);
+    expect(captured.url).toBe("/api/session");
+    expect(captured.init?.method).toBe("GET");
+  });
+
+  it("rejects with the §14.1 signed_out envelope", async () => {
+    const captured: Captured = {};
+    const body = { error: { code: "signed_out", message: "You're signed out." } };
+    const client = new HttpApiClient("", fakeFetch(jsonResponse(401, body), captured));
+
+    await expect(client.session()).rejects.toEqual({
+      status: 401,
+      code: "signed_out",
+      message: "You're signed out.",
+    } satisfies ApiError);
+  });
+});

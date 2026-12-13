@@ -7,6 +7,7 @@ import type {
   FolderRenameRequest,
   FolderSummary,
   FoldersResponse,
+  SessionResponse,
   SignInRequest,
   SignInResponse,
   ThreadsQuery,
@@ -26,6 +27,7 @@ import type {
 /** One recorded call, with the request it saw. */
 export type RecordedCall =
   | { readonly kind: "signIn"; readonly request: SignInRequest }
+  | { readonly kind: "session" }
   | { readonly kind: "discover"; readonly email: string }
   | { readonly kind: "folders" }
   | { readonly kind: "threads"; readonly query: ThreadsQuery }
@@ -60,12 +62,36 @@ export interface FakeDomainAnswer {
 /** The default user id the server assigns in the goldens. */
 const goldenUserID = 42;
 
+/** goldenUsername is the mail login the session golden carries. */
+const goldenUsername = "[REDACTED_EMAIL]";
+
+/** defaultSession mirrors the server's session.golden shape and values. */
+const defaultSession: SessionResponse = {
+  user: { id: goldenUserID, username: goldenUsername },
+  settings: {
+    signature: "",
+    senderName: "",
+    conversationView: true,
+    density: "default",
+    pageSize: 50,
+    undoSendSeconds: 5,
+    images: "ask",
+    theme: "system",
+    shortcuts: true,
+  },
+};
+
 /** FakeApi is a scriptable, call-recording ApiClient. */
 export class FakeApi implements ApiClient {
   readonly calls: RecordedCall[] = [];
 
   private scenario: SignInScenario = "success";
   private domains = new Map<string, FakeDomainAnswer>();
+
+  /** The scripted session answer (default: the golden shape). */
+  private sessionData: SessionResponse = defaultSession;
+  /** The next session failure (null: succeed). */
+  private sessionError: ApiError | null = null;
 
   /** The scripted folders answer (default: empty list). */
   private folderData: FoldersResponse = { folders: [], delim: "/" };
@@ -143,6 +169,33 @@ export class FakeApi implements ApiClient {
     }
 
     return { user: { id: goldenUserID, username: request.username } };
+  }
+
+  /** onSession scripts the GET /api/session answer. */
+  onSession(answer: SessionResponse): this {
+    this.sessionData = answer;
+    return this;
+  }
+
+  /** onSessionError scripts the next GET /api/session failure (401/503). */
+  onSessionError(error: ApiError | null): this {
+    this.sessionError = error;
+    return this;
+  }
+
+  /** sessionCalls returns how many times GET /api/session was requested. */
+  sessionCalls(): number {
+    return this.calls.filter((c) => c.kind === "session").length;
+  }
+
+  async session(): Promise<SessionResponse> {
+    this.calls.push({ kind: "session" });
+
+    if (this.sessionError !== null) {
+      throw this.sessionError;
+    }
+
+    return this.sessionData;
   }
 
   async discover(email: string): Promise<DiscoverResponse> {

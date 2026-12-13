@@ -12,10 +12,20 @@
 /** Bootstrap is the pre-auth payload the server injects into the shell. */
 export interface Bootstrap {
   readonly allowCustomServers: boolean;
+  /**
+   * signedIn is a hint only: cookie presence, never authentication. The server
+   * enforces every request, and a stale true just produces a shell the first
+   * 401 collapses to sign-in (014, plan §3).
+   */
+  readonly signedIn: boolean;
 }
 
-/** The default used when the tag is absent or malformed: allow custom servers. */
-const defaultBootstrap: Bootstrap = { allowCustomServers: true };
+/**
+ * The default used when the tag is absent or malformed: custom servers allowed
+ * (so `vite dev` works), and signedIn false (so the sign-in page renders on the
+ * first synchronous frame).
+ */
+const defaultBootstrap: Bootstrap = { allowCustomServers: true, signedIn: false };
 
 /** readBootstrap reads and validates the injected bootstrap from the document. */
 export function readBootstrap(doc: Document = document): Bootstrap {
@@ -41,5 +51,9 @@ export function readBootstrap(doc: Document = document): Bootstrap {
     return defaultBootstrap;
   }
 
-  return { allowCustomServers: allow };
+  // signedIn defaults to false when the field is missing or the wrong type (a
+  // stale true is harmless; a wrong false only shows the sign-in form).
+  const signedIn = (parsed as { signedIn?: unknown }).signedIn;
+
+  return { allowCustomServers: allow, signedIn: typeof signedIn === "boolean" ? signedIn : false };
 }

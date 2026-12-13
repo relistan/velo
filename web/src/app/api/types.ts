@@ -31,6 +31,25 @@ export interface UserSummary {
   readonly username: string;
 }
 
+/** One user's settings, the whole `store.Settings` read-only (014, plan §2.1). */
+export interface SettingsSummary {
+  readonly signature: string;
+  readonly senderName: string;
+  readonly conversationView: boolean;
+  readonly density: "default" | "comfortable" | "compact";
+  readonly pageSize: number;
+  readonly undoSendSeconds: number;
+  readonly images: "ask" | "always";
+  readonly theme: "system" | "light" | "dark";
+  readonly shortcuts: boolean;
+}
+
+/** The GET /api/session answer: the current user plus their settings (014). */
+export interface SessionResponse {
+  readonly user: UserSummary;
+  readonly settings: SettingsSummary;
+}
+
 /** A successful sign-in response. */
 export interface SignInResponse {
   readonly user: UserSummary;
@@ -59,6 +78,7 @@ export interface ApiError {
 /** The one interface the rest of the app depends on. */
 export interface ApiClient {
   signIn(req: SignInRequest): Promise<SignInResponse>;
+  session(): Promise<SessionResponse>;
   discover(email: string): Promise<DiscoverResponse>;
   folders(): Promise<FoldersResponse>;
   threads(view: ThreadsQuery): Promise<ThreadsResponse>;

@@ -3,17 +3,29 @@ import { App } from "../app/App";
 import { type Deps } from "../app/deps";
 import { FakeApi } from "./FakeApi";
 import { FakeClock } from "./FakeClock";
+import { FakeNavigation } from "./FakeNavigation";
 
 // renderApp wires a fresh app around the fakes for one test (TESTING.md §12.1,
-// §12.2). Each call gets its own FakeApi and FakeClock; Testing Library unmounts
-// the tree after the test, so no test shares signals, stores or DOM state.
+// §12.2). Each call gets its own FakeApi, FakeClock and FakeNavigation; Testing
+// Library unmounts the tree after the test, so no test shares signals, stores or
+// DOM state.
 export interface RenderAppOptions {
   /** The API fake; a fresh one is created when omitted. */
   readonly api?: FakeApi;
   /** The clock fake; a fresh one is created when omitted. */
   readonly clock?: FakeClock;
+  /** The navigation fake; a fresh one is created when omitted. */
+  readonly navigation?: FakeNavigation;
   /** Whether the operator allows custom servers (plan §2.6). Defaults true. */
   readonly allowCustomServers?: boolean;
+  /** The bootstrap signed-in hint (plan §3). Defaults false. */
+  readonly signedIn?: boolean;
+  /** The initial path the fake navigation starts at. Defaults "/inbox". */
+  readonly path?: string;
+  /** The locale date formatting uses (TESTING §3.1). Defaults en-US. */
+  readonly locale?: string;
+  /** The time zone date formatting uses (TESTING §3.1). Defaults UTC. */
+  readonly timeZone?: string;
   /** Called on a successful sign-in. */
   readonly onSignedIn?: () => void;
 }
@@ -21,6 +33,7 @@ export interface RenderAppOptions {
 export interface RenderedApp {
   readonly api: FakeApi;
   readonly clock: FakeClock;
+  readonly navigation: FakeNavigation;
   readonly deps: Deps;
   readonly onSignedIn: () => void;
   readonly unmount: () => void;
@@ -30,14 +43,19 @@ export interface RenderedApp {
 export function renderApp(options: RenderAppOptions = {}): RenderedApp {
   const api = options.api ?? new FakeApi();
   const clock = options.clock ?? new FakeClock();
+  const navigation = options.navigation ?? new FakeNavigation(options.path ?? "/inbox");
   const onSignedIn = options.onSignedIn ?? (() => undefined);
   const deps: Deps = {
     api,
     clock,
     allowCustomServers: options.allowCustomServers ?? true,
+    signedIn: options.signedIn ?? false,
+    navigation,
+    locale: options.locale ?? "en-US",
+    timeZone: options.timeZone ?? "UTC",
   };
 
   const { unmount } = render(<App deps={deps} onSignedIn={onSignedIn} />);
 
-  return { api, clock, deps, onSignedIn, unmount };
+  return { api, clock, navigation, deps, onSignedIn, unmount };
 }

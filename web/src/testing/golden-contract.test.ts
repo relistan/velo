@@ -7,7 +7,9 @@ import type {
   ApiError,
   FolderCreateRequest,
   FolderMutationResponse,
+  FolderRenameRequest,
   FoldersResponse,
+  SessionResponse,
   SignInRequest,
   ThreadsQuery,
   ThreadsResponse,
@@ -185,6 +187,33 @@ describe("FakeApi matches the thread-list goldens", () => {
       expect(body).toEqual(expected);
     });
   }
+});
+
+describe("FakeApi matches the session golden", () => {
+  const sessionGoldens = loadGoldens("session");
+
+  it("found exactly the session golden", () => {
+    expect(sessionGoldens.map((g) => g.name).sort()).toEqual(["session.golden"]);
+  });
+
+  for (const { name, golden } of sessionGoldens) {
+    it(`replays ${name}`, async () => {
+      const expected = golden.response as SessionResponse;
+      const api = new FakeApi().onSession(expected);
+
+      const body = await api.session();
+
+      expect(golden.status).toBe(200);
+      expect(body).toEqual(expected);
+    });
+  }
+
+  it("defaults to the golden's shape when not scripted", async () => {
+    const { golden } = sessionGoldens[0]!;
+    const expected = golden.response as SessionResponse;
+
+    expect(await new FakeApi().session()).toEqual(expected);
+  });
 });
 
 describe("FakeApi matches the folder-mutation goldens", () => {

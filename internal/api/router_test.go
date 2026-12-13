@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/jonboulle/clockwork"
+
+	"velo/internal/auth"
 )
 
 // shellHTML is a minimal SPA shell carrying the bootstrap placeholder, the
@@ -123,7 +125,11 @@ func TestRoutes(t *testing.T) {
 			want: http.StatusNotFound, ct: "application/json",
 		},
 		{
-			name: "wrong method on session is json 405", method: http.MethodGet, path: "/api/session",
+			name: "session get reaches read handler", method: http.MethodGet, path: "/api/session",
+			want: http.StatusUnauthorized, ct: "application/json",
+		},
+		{
+			name: "wrong method on session is json 405", method: http.MethodPut, path: "/api/session",
 			want: http.StatusMethodNotAllowed, ct: "application/json",
 		},
 		{
@@ -199,6 +205,11 @@ func TestShellFallback(t *testing.T) {
 					t.Errorf("%s body misses %q: %s", path, want, body)
 				}
 
+				// A request without a session cookie carries the signedIn:false hint.
+				if !strings.Contains(body, `&quot;signedIn&quot;:false`) {
+					t.Errorf("%s body misses signedIn:false: %s", path, body)
+				}
+
 				if !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
 					t.Errorf("%s content-type = %q, want text/html", path, rec.Header().Get("Content-Type"))
 				}
@@ -209,6 +220,34 @@ func TestShellFallback(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestShellSignedInHint proves the shell's signedIn flag is cookie presence
+// only — a hint, never authentication (014, plan §3).
+func TestShellSignedInHint(t *testing.T) {
+	t.Parallel()
+
+	h := newTestServer(Deps{})
+
+	t.Run("cookie present is signedIn:true", func(t *testing.T) {
+		t.Parallel()
+
+		rec := do(t, h, http.MethodGet, "/", nil, map[string]string{
+			"Cookie": auth.CookieName + "=" + testSessionValue,
+		})
+		if !strings.Contains(rec.Body.String(), `&quot;signedIn&quot;:true`) {
+			t.Errorf("missing signedIn:true with a cookie: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("cookie absent is signedIn:false", func(t *testing.T) {
+		t.Parallel()
+
+		rec := do(t, h, http.MethodGet, "/", nil, nil)
+		if !strings.Contains(rec.Body.String(), `&quot;signedIn&quot;:false`) {
+			t.Errorf("missing signedIn:false without a cookie: %s", rec.Body.String())
+		}
+	})
 }
 
 // TestShellEscapedBootstrap proves the injected JSON is HTML-escaped, so the

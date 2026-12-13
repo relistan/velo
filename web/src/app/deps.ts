@@ -2,22 +2,33 @@ import { createContext } from "preact";
 import { useContext } from "preact/hooks";
 import type { ApiClient } from "./api/types";
 import type { Clock } from "./clock";
+import type { Navigation } from "./router/navigation";
 
 // The dependency bundle every component reads through context (TESTING.md §4.5,
-// plan §2.2): the API client, the clock, and the one operator-policy flag the
-// pre-auth page needs. Tests provide their own via renderApp; production passes
-// the real ones in main.tsx.
+// plan §2.2): the API client, the clock, the browser-history seam, and the
+// locale/time zone the list formats dates with. Tests provide their own via
+// renderApp; production passes the real ones in main.tsx.
 export interface Deps {
   readonly api: ApiClient;
   readonly clock: Clock;
   /**
    * allowCustomServers mirrors the operator's `custom_servers.allow` policy
    * (SPEC.md §4). Security does not depend on it — the server enforces the
-   * policy — it only hides a dead option on the sign-in page. Pre-auth there is
-   * no endpoint that carries the policy yet, so main.tsx passes true and 007
-   * replaces it with the operator's value (plan §2.6).
+   * policy — it only hides a dead option on the sign-in page (plan §2.6).
    */
   readonly allowCustomServers: boolean;
+  /**
+   * signedIn is the server's cookie-presence hint, used only for the first
+   * paint (plan §3). It is never trusted as authentication; the first 401
+   * collapses the shell to sign-in.
+   */
+  readonly signedIn: boolean;
+  /** navigation is the injected history seam (plan §2.2). */
+  readonly navigation: Navigation;
+  /** locale is the BCP-47 tag date/number formatting uses (TESTING §3.1). */
+  readonly locale: string;
+  /** timeZone is the IANA zone date formatting uses (TESTING §3.1). */
+  readonly timeZone: string;
 }
 
 export const DepsContext = createContext<Deps | null>(null);

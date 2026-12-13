@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/vearutop/statigz"
+
+	"velo/internal/auth"
 )
 
 // Clock is the slice of time the edge needs: the request log times itself with
@@ -61,7 +63,7 @@ type server struct {
 	assets    *statigz.Server
 	shell     []byte
 	shellOK   bool
-	bootstrap [2]string // 0 = false, 1 = true, HTML-escaped JSON
+	bootstrap [4]string // indexed by bootstrapIndex(allow, signedIn), HTML-escaped JSON
 }
 
 // bootstrapPlaceholder is the one token web/index.html carries; the handler
@@ -90,26 +92,33 @@ func New(deps Deps) http.Handler {
 		}
 	}
 
-	s.bootstrap[bootstrapIndex(false)] = escapeBootstrap(false)
-	s.bootstrap[bootstrapIndex(true)] = escapeBootstrap(true)
+	s.bootstrap[bootstrapIndex(false, false)] = escapeBootstrap(false, false)
+	s.bootstrap[bootstrapIndex(false, true)] = escapeBootstrap(false, true)
+	s.bootstrap[bootstrapIndex(true, false)] = escapeBootstrap(true, false)
+	s.bootstrap[bootstrapIndex(true, true)] = escapeBootstrap(true, true)
 
 	return requestLog(deps.Logger, deps.Clock, securityHeaders(deps.Secure, s))
 }
 
-// bootstrapIndex maps a flag to its array slot.
-func bootstrapIndex(allow bool) int {
+// bootstrapIndex maps the two flags onto the precomputed array slot.
+func bootstrapIndex(allow, signedIn bool) int {
+	i := 0
 	if allow {
-		return 1
+		i |= 2
 	}
 
-	return 0
+	if signedIn {
+		i |= 1
+	}
+
+	return i
 }
 
-// escapeBootstrap renders the bootstrap JSON with the value supplied and
+// escapeBootstrap renders the bootstrap JSON for the given values and
 // HTML-escapes it, so a future non-boolean value cannot break out of the
 // attribute (plan §3).
-func escapeBootstrap(allow bool) string {
-	body, err := json.Marshal(bootstrap{AllowCustomServers: allow})
+func escapeBootstrap(allow, signedIn bool) string {
+	body, err := json.Marshal(bootstrap{AllowCustomServers: allow, SignedIn: signedIn})
 	if err != nil {
 		// Marshalling two fixed booleans cannot fail.
 		panic("api: marshal bootstrap: " + err.Error())
@@ -123,6 +132,10 @@ func escapeBootstrap(allow bool) string {
 // bootstrap is the pre-auth payload injected into the SPA shell (plan §2.4).
 type bootstrap struct {
 	AllowCustomServers bool `json:"allowCustomServers"`
+	// SignedIn is a hint only: cookie presence, never authentication. The server
+	// still enforces every request; a stale true just produces a shell the first
+	// 401 collapses to sign-in (014, plan §3).
+	SignedIn bool `json:"signedIn"`
 }
 
 // ServeHTTP dispatches by path family. Routing is by registration, not path
@@ -164,13 +177,7 @@ func (s *server) serveHealthz(w http.ResponseWriter, r *http.Request) {
 func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/session":
-		if !methodAllowed(r, http.MethodPost) {
-			s.writeMethodNotAllowed(w, r, http.MethodPost)
-
-			return
-		}
-
-		s.serveProtected(w, r, s.deps.SignIn)
+		s.serveSessionRoute(w, r)
 	case r.URL.Path == "/api/discover":
 		if !methodAllowed(r, http.MethodGet, http.MethodHead) {
 			s.writeMethodNotAllowed(w, r, http.MethodGet, http.MethodHead)
@@ -189,6 +196,21 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, s.deps.Logger, Failure{
 			Status: http.StatusNotFound, Code: "not_found", Message: "That endpoint does not exist.",
 		})
+	}
+}
+
+// serveSessionRoute dispatches /api/session by method (014): GET/HEAD reads the
+// current user and settings, POST is the existing sign-in, else 405. The POST is
+// wrapped by the §5.3 CSRF and §16 body cap; the GET is a plain authenticated
+// read.
+func (s *server) serveSessionRoute(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		s.serveSession(w, r)
+	case http.MethodPost:
+		s.serveProtected(w, r, s.deps.SignIn)
+	default:
+		s.writeMethodNotAllowed(w, r, http.MethodGet, http.MethodHead, http.MethodPost)
 	}
 }
 
@@ -357,6 +379,16 @@ func (s *server) serveAsset(w http.ResponseWriter, r *http.Request) {
 	s.assets.ServeHTTP(w, r)
 }
 
+// hasSessionCookie reports whether the request carries a session cookie. It is
+// a presence check only, never a validation: the bootstrap's signedIn flag just
+// lets the first paint skip the sign-in form for a likely-signed-in browser, and
+// the first 401 still collapses the shell to sign-in (014, plan §3).
+func hasSessionCookie(r *http.Request) bool {
+	_, err := r.Cookie(auth.CookieName)
+
+	return err == nil
+}
+
 // serveShell serves index.html with the bootstrap JSON substituted for every
 // page path (SPEC §14.1). index.html is revalidated so a policy change reaches
 // browsers; a missing build is a 503, not a panic.
@@ -377,8 +409,9 @@ func (s *server) serveShell(w http.ResponseWriter, r *http.Request) {
 
 	// A shell without the token is served as-is (a token-less build), which is
 	// what bytes.Replace leaves unchanged.
+	signedIn := hasSessionCookie(r)
 	page := bytes.Replace(s.shell, []byte(bootstrapPlaceholder),
-		[]byte(s.bootstrap[bootstrapIndex(s.deps.AllowCustomServers)]), 1)
+		[]byte(s.bootstrap[bootstrapIndex(s.deps.AllowCustomServers, signedIn)]), 1)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")

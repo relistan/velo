@@ -127,3 +127,22 @@ describe("FakeApi folders and threads", () => {
     await expect(api.deleteFolder(5, false)).rejects.toMatchObject({ code: "folder_not_empty" });
   });
 });
+
+describe("FakeApi session", () => {
+  it("returns the golden default shape when not scripted", async () => {
+    const api = new FakeApi();
+
+    const session = await api.session();
+
+    expect(session.user.id).toBe(42);
+    expect(session.settings.pageSize).toBe(50);
+    expect(session.settings.conversationView).toBe(true);
+    expect(api.sessionCalls()).toBe(1);
+  });
+
+  it("throws the scripted session error", async () => {
+    const api = new FakeApi().onSessionError({ status: 503, code: "syncing", message: "ready soon" });
+
+    await expect(api.session()).rejects.toMatchObject({ code: "syncing" });
+  });
+});

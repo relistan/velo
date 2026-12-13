@@ -1,0 +1,174 @@
+// The pure route parser and formatter for the SPA shell (014, SPEC §15.2, plan
+// §2.3). It covers the whole role-view + folder + page + trailing thread-key
+// grammar the later items (conversation 018, search 030, settings 031) plug into.
+//
+// Total by design: an unknown or malformed path normalises to the inbox, so a
+// reload of a stray URL never blanks the app.
+
+/** The role views a message list can show (SPEC §15.2). */
+export type RoleView = "inbox" | "starred" | "sent" | "drafts" | "all" | "spam" | "trash";
+
+/** A view is a role view or a named folder. */
+export type ViewName = RoleView | "folder";
+
+/** A parsed route (SPEC §15.2). */
+export interface Route {
+  readonly view: ViewName;
+  /** The full IMAP folder name, present only when view === "folder". */
+  readonly folderName?: string;
+  /** The 1-based page, defaulting to 1. */
+  readonly page: number;
+  /** A trailing conversation key, retained for 018/030/031. */
+  readonly threadKey?: string;
+}
+
+const roleViews: readonly RoleView[] = [
+  "inbox",
+  "starred",
+  "sent",
+  "drafts",
+  "all",
+  "spam",
+  "trash",
+];
+
+/** inboxRoute is the normalised fallback and the `/` destination. */
+export const inboxRoute: Route = { view: "inbox", page: 1 };
+
+/** isRoleView narrows a string to a RoleView. */
+export function isRoleView(value: string): value is RoleView {
+  return (roleViews as readonly string[]).includes(value);
+}
+
+/** decodeSegment decodes one percent-encoded segment, or null on a bad escape. */
+function decodeSegment(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
+/** parsePageSegment returns the page number a `p<N>` segment names, else null. */
+function parsePageSegment(segment: string): number | null {
+  const match = /^p(\d+)$/.exec(segment);
+  if (match === null) {
+    return null;
+  }
+
+  const n = Number(match[1]);
+  return Number.isInteger(n) && n >= 1 ? n : null;
+}
+
+/**
+ * parseRoute turns a path into a Route. `/` and unknown or malformed paths
+ * normalise to the inbox; `/folder/<encoded full name>` keeps the name intact
+ * (the name is percent-encoded, so its own `/` separators are safe).
+ */
+export function parseRoute(path: string): Route {
+  const withoutQuery = path.split("?")[0] ?? "";
+  const segments = withoutQuery.split("/").filter((s) => s !== "");
+
+  if (segments.length === 0) {
+    return inboxRoute;
+  }
+
+  const head = segments[0] ?? "";
+  let view: ViewName;
+  let folderName: string | undefined;
+  let index: number;
+
+  if (head === "folder") {
+    const rawName = segments[1];
+    if (rawName === undefined) {
+      return inboxRoute;
+    }
+
+    const name = decodeSegment(rawName);
+    if (name === null || name === "") {
+      return inboxRoute;
+    }
+
+    view = "folder";
+    folderName = name;
+    index = 2;
+  } else if (isRoleView(head)) {
+    view = head;
+    index = 1;
+  } else {
+    // /search, /settings and anything else are not shell routes yet (030/031).
+    return inboxRoute;
+  }
+
+  const rest = segments.slice(index);
+  let page = 1;
+  let threadKey: string | undefined;
+
+  if (rest.length > 0) {
+    const maybePage = parsePageSegment(rest[0] ?? "");
+    if (maybePage !== null) {
+      page = maybePage;
+      rest.shift();
+    }
+  }
+
+  if (rest.length > 0) {
+    const key = decodeSegment(rest[0] ?? "");
+    if (key === null || key === "") {
+      return inboxRoute;
+    }
+
+    threadKey = key;
+    rest.shift();
+  }
+
+  // Any further segment is malformed.
+  if (rest.length > 0) {
+    return inboxRoute;
+  }
+
+  return withOptional({ view, page }, folderName, threadKey);
+}
+
+/** withOptional attaches the optional fields without leaving `undefined` keys. */
+function withOptional(base: Route, folderName: string | undefined, threadKey: string | undefined): Route {
+  const route: { -readonly [K in keyof Route]: Route[K] } = { ...base };
+  if (folderName !== undefined) {
+    route.folderName = folderName;
+  }
+
+  if (threadKey !== undefined) {
+    route.threadKey = threadKey;
+  }
+
+  return route;
+}
+
+/**
+ * formatRoute renders a Route as a path. Page 1 is elided (`/inbox`, not
+ * `/inbox/p1`); a folder name is percent-encoded so its own separators survive.
+ */
+export function formatRoute(route: Route): string {
+  const parts: string[] = [];
+
+  if (route.view === "folder") {
+    parts.push("folder", encodeURIComponent(route.folderName ?? ""));
+  } else {
+    parts.push(route.view);
+  }
+
+  if (route.page > 1) {
+    parts.push(`p${route.page}`);
+  }
+
+  if (route.threadKey !== undefined && route.threadKey !== "") {
+    parts.push(encodeURIComponent(route.threadKey));
+  }
+
+  return `/${parts.join("/")}`;
+}
+
+/** normalizePath parses then re-formats a path, so `/` becomes `/inbox`. */
+export function normalizePath(path: string): string {
+  return formatRoute(parseRoute(path));
+}

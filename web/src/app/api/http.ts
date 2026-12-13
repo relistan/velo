@@ -10,6 +10,7 @@ import type {
   SignInResponse,
   ThreadsQuery,
   ThreadsResponse,
+  SessionResponse,
 } from "./types";
 
 // The fetch shape the client needs, so a test can supply a fake without touching
@@ -46,6 +47,12 @@ export class HttpApiClient implements ApiClient {
     const response = await this.request(path, { method: "GET" });
 
     return (await this.readBody(response)) as DiscoverResponse;
+  }
+
+  async session(): Promise<SessionResponse> {
+    const response = await this.request("/api/session", { method: "GET" });
+
+    return (await this.readBody(response)) as SessionResponse;
   }
 
   async folders(): Promise<FoldersResponse> {
