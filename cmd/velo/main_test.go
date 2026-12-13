@@ -172,3 +172,28 @@ func TestEdgePolicy(t *testing.T) {
 		})
 	}
 }
+
+// TestSigninMigrations proves the operator's host:port pairs map onto signin
+// migrations, including bracketed IPv6, and an invalid pair is skipped.
+func TestSigninMigrations(t *testing.T) {
+	t.Parallel()
+
+	out := signinMigrations([]config.UserMigration{
+		{From: "imap.old.example.com:993", To: "imap.example.com:993"},
+		{From: "[::1]:993", To: "imap.example.com:143"},
+		{From: "no-port", To: "imap.example.com:993"},
+	})
+
+	if len(out) != 2 {
+		t.Fatalf("migrations = %d, want 2 (invalid skipped)", len(out))
+	}
+
+	if out[0].FromHost != "imap.old.example.com" || out[0].FromPort != 993 ||
+		out[0].ToHost != "imap.example.com" || out[0].ToPort != 993 {
+		t.Errorf("migration[0] = %+v", out[0])
+	}
+
+	if out[1].FromHost != "::1" || out[1].FromPort != 993 || out[1].ToPort != 143 {
+		t.Errorf("migration[1] = %+v", out[1])
+	}
+}

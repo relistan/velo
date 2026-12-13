@@ -53,6 +53,17 @@ type Endpoint struct {
 	Security imapc.Security
 }
 
+// Migration is one [[user_migration]] entry (SPEC.md §9.1): an operator has moved
+// mail from FromHost:FromPort to ToHost:ToPort, and the signing-in user has the
+// same username on both. When a sign-in resolves to the To endpoint, the old
+// identity's settings and cache are adopted onto it.
+type Migration struct {
+	FromHost string
+	FromPort int
+	ToHost   string
+	ToPort   int
+}
+
 // Config is the sign-in service's policy, all plain values. The operator's
 // default endpoints are dialed Trusted (they skip the network guard, SPEC.md
 // §6.3); a user-supplied endpoint is always untrusted.
@@ -62,6 +73,8 @@ type Config struct {
 	SMTP Endpoint
 	// AllowCustomServers permits a request to name its own endpoints.
 	AllowCustomServers bool
+	// Migrations adopt identities from decommissioned mail servers (§9.1).
+	Migrations []Migration
 	// Timeout is the connect+secure+login budget (15 s in production).
 	Timeout time.Duration
 }
@@ -97,9 +110,11 @@ type SignInEvent struct {
 	Capabilities imapc.Capabilities
 }
 
-// Store is the slice of *store.Velo a sign-in writes: the atomic user upsert.
+// Store is the slice of *store.Velo a sign-in writes: the atomic user upsert
+// and the §9.1 identity migration.
 type Store interface {
 	UpsertUser(ctx context.Context, key store.UserKey, now time.Time) (store.User, error)
+	MigrateUser(ctx context.Context, from, to store.UserKey) error
 }
 
 // Clock is the slice of time the service needs: the current instant and a timer
@@ -176,14 +191,21 @@ func (s *Service) SignIn(ctx context.Context, req Request) (Result, error) {
 
 	now := s.clock.Now()
 
-	user, err := s.store.UpsertUser(ctx, store.UserKey{
+	toKey := store.UserKey{
 		IMAPHost: imapEp.Host,
 		IMAPPort: imapEp.Port,
 		Username: req.Username,
-	}, now)
+	}
+
+	user, err := s.store.UpsertUser(ctx, toKey, now)
 	if err != nil {
 		return Result{}, fmt.Errorf("signin: upsert user: %w", err)
 	}
+
+	// Adopt any configured old identity onto this endpoint before the session
+	// starts (SPEC.md §9.1). Best-effort: a failure is idempotent-safe (the
+	// adoption retries on the next sign-in) and must not fail a valid sign-in.
+	s.migrate(ctx, imapEp, req.Username, toKey)
 
 	cookie, err := s.mgr.Start(ctx, auth.StartParams{
 		UserID:       user.ID,
@@ -207,6 +229,21 @@ func (s *Service) SignIn(ctx context.Context, req Request) (Result, error) {
 	}
 
 	return Result{User: user, Cookie: cookie}, nil
+}
+
+// migrate runs any configured [[user_migration]] whose To endpoint equals the
+// resolved endpoint, carrying the old identity onto toKey (SPEC.md §9.1). The
+// adoption is idempotent and retried on the next sign-in, so a failure is
+// logged by the store and does not fail a valid sign-in.
+func (s *Service) migrate(ctx context.Context, ep Endpoint, username string, toKey store.UserKey) {
+	for _, m := range s.cfg.Migrations {
+		if m.ToHost != ep.Host || m.ToPort != ep.Port {
+			continue
+		}
+
+		fromKey := store.UserKey{IMAPHost: m.FromHost, IMAPPort: m.FromPort, Username: username}
+		_ = s.store.MigrateUser(ctx, fromKey, toKey)
+	}
 }
 
 // authenticate dials, secures and logs in to the IMAP server inside the timeout

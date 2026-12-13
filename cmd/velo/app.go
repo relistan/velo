@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"strconv"
 	"time"
 
 	"github.com/jonboulle/clockwork"
@@ -93,6 +94,7 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 			Security: imapc.Security(cfg.SMTP.Security),
 		},
 		AllowCustomServers: cfg.CustomServers.Allow,
+		Migrations:         signinMigrations(cfg.UserMigration),
 		Timeout:            signInTimeout,
 	})
 
@@ -105,6 +107,46 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 		disc:    discover.New(net.DefaultResolver),
 		trusted: trusted,
 	}, nil
+}
+
+// signinMigrations maps the operator's [[user_migration]] host:port pairs onto
+// signin migrations (SPEC §9.1). Config validation already guarantees the shape,
+// so a pair that still fails to parse is skipped rather than failing startup.
+func signinMigrations(in []config.UserMigration) []signin.Migration {
+	out := make([]signin.Migration, 0, len(in))
+
+	for _, m := range in {
+		fromHost, fromPort, err := splitHostPort(m.From)
+		if err != nil {
+			continue
+		}
+
+		toHost, toPort, err := splitHostPort(m.To)
+		if err != nil {
+			continue
+		}
+
+		out = append(out, signin.Migration{
+			FromHost: fromHost, FromPort: fromPort, ToHost: toHost, ToPort: toPort,
+		})
+	}
+
+	return out
+}
+
+// splitHostPort splits a validated "host:port" pair (host, port).
+func splitHostPort(addr string) (string, int, error) {
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", 0, err
+	}
+
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		return "", 0, err
+	}
+
+	return host, port, nil
 }
 
 // edgePolicy is the pure config→edge mapping: the Origin header compared

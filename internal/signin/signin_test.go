@@ -92,7 +92,56 @@ func TestSignInRememberCookie(t *testing.T) {
 	}
 }
 
-// TestSignInReusesUser proves a re-sign-in with the same key reuses the user id.
+// TestSignInMigratesUser proves a configured [[user_migration]] whose To
+// endpoint matches the resolved server adopts the old identity onto the
+// signing-in user (SPEC.md §9.1).
+func TestSignInMigratesUser(t *testing.T) {
+	t.Parallel()
+
+	cfg := defaultConfig()
+	cfg.Migrations = []Migration{{
+		FromHost: "imap.old.example.com", FromPort: 993,
+		ToHost: "imap.example.com", ToPort: 993,
+	}}
+
+	h := newHarnessWith(t, cfg, imapctest.FullCapabilities())
+	ctx := context.Background()
+
+	// Seed the old identity with settings, as if it had signed in before.
+	fromKey := store.UserKey{IMAPHost: "imap.old.example.com", IMAPPort: 993, Username: "[REDACTED_EMAIL]"}
+	fromUser, err := h.store.UpsertUser(ctx, fromKey, h.clock.Now())
+	if err != nil {
+		t.Fatalf("seed old user: %v", err)
+	}
+
+	settings := store.DefaultSettings()
+	settings.Signature = "adopted signature"
+	if err := h.store.SaveSettings(ctx, fromUser.ID, settings); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+
+	res, err := h.svc.SignIn(ctx, goodRequest())
+	if err != nil {
+		t.Fatalf("SignIn: %v", err)
+	}
+
+	// The old identity is gone.
+	if _, err := h.store.User(ctx, fromKey); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("old user still present after migration: %v", err)
+	}
+
+	// Its settings moved onto the new identity.
+	got, err := h.store.Settings(ctx, res.User.ID)
+	if err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+
+	if got.Signature != "adopted signature" {
+		t.Errorf("signature = %q, want the adopted one", got.Signature)
+	}
+}
+
+// TestSignInReusesUser proves the same key maps to one row across sign-ins.
 func TestSignInReusesUser(t *testing.T) {
 	t.Parallel()
 
@@ -610,6 +659,10 @@ type failingStore struct{ err error }
 
 func (f failingStore) UpsertUser(context.Context, store.UserKey, time.Time) (store.User, error) {
 	return store.User{}, f.err
+}
+
+func (f failingStore) MigrateUser(context.Context, store.UserKey, store.UserKey) error {
+	return nil
 }
 
 // loginErrFactory dials successfully but Login fails with a fixed error.

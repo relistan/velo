@@ -16,10 +16,16 @@ implements the capability; `—` means not yet implemented.
 | Data directory holds velo.db and per-user state | §9.1 | `TestPathsLayout`, `TestOpenCreatesPrivateBase`, `TestOpenDSNEscaping` |
 | User input never forms a path (`users/<hash>/`) | §9.1 | `TestUserKeyHashStable`, `TestUserKeyHashSeparation`, `TestParseUserHashRejectsTraversal`, `TestEnsureUserDirRefusesForgedHash` |
 | Settings, sessions and senders persist | §9.1, §17 | `TestOpenIdempotent`, `TestMigrateForwardKeepsData`, `TestSessionRoundTrip`, `TestSettingsSaveAndMerge` |
+| The cache is disposable: a stale, foreign or corrupt file is rebuilt; velo.db is untouched | §9.1, §9.2, P1 | `TestOpenCacheCreatesSchema`, `TestOpenCacheRebuildsOnVersionMismatch`, `TestOpenCacheRebuildsOnDroppedTable`, `TestOpenCacheRebuildsNonSQLite`, `TestOpenCacheReportsTransientOpenError`, `TestIsCacheCorruptionClassifies`, `TestCacheDisposable` |
+| Folders, rows and cascades persist; deleting a folder drops its messages, bodies, parts and FTS rows | §9.2 | `TestAccessorsRoundTrip`, `TestFTSFolderDeleteCascades`, `TestFTSMessageDeleteRemovesRows` |
+| The FTS index tracks headers and body text (diacritic folding), never stale | §9.2 | `TestFTSHeadersSearchable`, `TestFTSBodyAddRemove`, `TestFTSResubjectRemovesStaleTerm`, `TestFTSRebuildFromSource`, `TestFTSMalformedRecipientsTolerated` |
+| Bodies are evicted oldest-first to the byte cap; headers, threads and parts survive | §9.2 | `TestEvictBodiesOldestFirst`, `TestEvictBodiesCountsMime`, `TestEvictBodiesUnderCapIsNoOp` |
+| An idle cache is swept by `cache_idle_days`; uploads/ and velo.db survive | §9.5 | `TestSweepCachesRemovesIdle`, `TestSweepCachesKeepsJustBeforeCutoff`, `TestSweepCachesSkipsInUse`, `TestSweepCachesSkipsUndatable`, `TestSweepCachesIdempotent`, `TestSweepCachesSkipsNonHashNames` |
+| An identity is adopted across a `[[user_migration]]` host/port move; settings carried, old cache gone | §9.1 | `TestMigrateUserAdoptsSettings`, `TestMigrateUserDoesNotClobber`, `TestMigrateUserUnknownFromIsNoOp`, `TestMigrateUserRefusesUsernameChange`, `TestSignInMigratesUser` |
 | First start creates the server secret | §17 | `TestEnsureSecretCreatesOnce`, `TestEnsureSecretPersists`, `TestEnsureSecretConcurrent` |
 | Settings are a user's own: defaults, overrides, isolation | §8.1, §12.3, §13.3, §15.6, §15.7 | `TestSettingsDefaults`, `TestSettingsSaveAndMerge`, `TestSettingsRejectsInvalidEnums`, `TestSettingsPerUser` |
 | Users never see each other (P4) | §5.1, §9.1, §16 | `TestSessionsArePerUser`, `TestFolderRolesPerUser`, `TestImageSendersPerUser`, `TestDeleteUserCascades`, `TestSignOutOthers` |
-| Logs carry only the user-key hash (P2/P4) | §16 | `TestP2NoSecretCanaryInLogs`, `TestP2NoPasswordCanary` |
+| Logs carry only the user-key hash (P2/P4) | §16 | `TestP2NoSecretCanaryInLogs`, `TestP2NoPasswordCanary`, `TestCacheP2NoCanaryInLogs` |
 | Credentials recoverable only with the browser's cookie (P2) | §5.2 | `TestSealOpenRoundTrip`, `TestOpenRejects`, `TestCookieRoundTrip`, `TestAuthenticate`, `TestP2NoPasswordCanary` |
 | Database without a cookie yields no password; cookie without the database yields none | §5.2 | `TestStartWritesSealedRow`, `TestAuthenticateOpaqueFailures`, `TestP2NoPasswordCanary` |
 | A stolen ciphertext cannot move between rows or purposes | §5.2, §5.6 | `TestOpenRejects` (another key, another user, swapped purpose) |
