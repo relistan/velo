@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"sort"
-	"sync"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
@@ -14,16 +12,17 @@ import (
 	"velo/internal/netguard"
 )
 
-// Factory dials an IMAP server through the network guard. It is the real
-// implementation of Factory; tests use a fake that replaces the whole boundary
-// (TESTING.md §5.2).
+// Client is the real implementation of both Factory (005's sign-in dial) and
+// Opener (the Session surface later items use). It is defined in session.go.
 type factory struct {
 	conn *netguard.Connector
 }
 
-// NewFactory builds the real Factory over a network-guard connector. cmd/velo
-// constructs the connector with the operator's policy and trust pool.
-func NewFactory(conn *netguard.Connector) Factory {
+// NewFactory builds the real client over a network-guard connector. cmd/velo
+// constructs the connector with the operator's policy and trust pool. The
+// returned value is a Client, which satisfies both imapc.Factory (the sign-in
+// parameter type) and imapc.Opener.
+func NewFactory(conn *netguard.Connector) Client {
 	return &factory{conn: conn}
 }
 
@@ -32,6 +31,29 @@ func NewFactory(conn *netguard.Connector) Factory {
 // authentication byte is written (SPEC.md §6.1): on the STARTTLS path the
 // connection is upgraded before a Conn exists to log in on.
 func (f *factory) Dial(ctx context.Context, cfg Config) (Conn, error) {
+	c, err := f.dial(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	return c, nil
+}
+
+// Open dials, secures and reads the greeting, returning an (unauthenticated)
+// Session. The caller logs in through the embedded Conn; the pool's first
+// acquire does Login + CheckRequired (plan §2.2).
+func (f *factory) Open(ctx context.Context, cfg Config) (Session, error) {
+	c, err := f.dial(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	return c, nil
+}
+
+// dial is the shared dial path; it returns the concrete *conn so both Dial and
+// Open can widen it to their interface.
+func (f *factory) dial(ctx context.Context, cfg Config) (*conn, error) {
 	switch cfg.Security {
 	case SecurityTLS:
 		return f.dialTLS(ctx, cfg)
@@ -46,28 +68,35 @@ func (f *factory) Dial(ctx context.Context, cfg Config) (Conn, error) {
 
 // dialTLS does implicit TLS through the connector (which handshakes and
 // verifies the certificate) and reads the greeting.
-func (f *factory) dialTLS(ctx context.Context, cfg Config) (Conn, error) {
+func (f *factory) dialTLS(ctx context.Context, cfg Config) (*conn, error) {
 	raw, err := f.conn.DialTLS(ctx, cfg.Host, cfg.Port, cfg.Trusted)
 	if err != nil {
 		return nil, err
 	}
 
-	return f.newClient(raw, cfg.Host)
+	return f.newClient(raw)
 }
 
 // dialStartTLS dials plaintext, then hands the connection to go-imap's STARTTLS
 // upgrade with netguard's fixed tls.Config. Nothing is authenticated before the
 // upgrade; a server that does not offer STARTTLS fails here with ErrNoSTARTTLS
 // and no LOGIN is written.
-func (f *factory) dialStartTLS(ctx context.Context, cfg Config) (Conn, error) {
+func (f *factory) dialStartTLS(ctx context.Context, cfg Config) (*conn, error) {
 	raw, err := f.conn.DialVetted(ctx, cfg.Host, cfg.Port, cfg.Trusted)
 	if err != nil {
 		return nil, err
 	}
 
+	c := &conn{}
+
 	// DebugWriter stays nil: it would tee the LOGIN command and password
-	// (SPEC.md §5.2, TESTING.md §8.2).
-	client, err := imapclient.NewStartTLS(raw, &imapclient.Options{TLSConfig: f.conn.TLSConfig(cfg.Host)})
+	// (SPEC.md §5.2, TESTING.md §8.2). The unilateral handler is installed at
+	// construction; the library offers no later-assignment path, so it forwards
+	// to whichever handler a later Idle registers (plan-review note 2).
+	client, err := imapclient.NewStartTLS(raw, &imapclient.Options{
+		TLSConfig:             f.conn.TLSConfig(cfg.Host),
+		UnilateralDataHandler: c.unilateralHandler(),
+	})
 	if err != nil {
 		_ = raw.Close()
 
@@ -80,24 +109,31 @@ func (f *factory) dialStartTLS(ctx context.Context, cfg Config) (Conn, error) {
 		return nil, err
 	}
 
-	return &conn{client: client}, nil
+	c.client = client
+
+	return c, nil
 }
 
 // dialPlain connects plaintext with no upgrade. Only the dev + loopback path
 // reaches it (SPEC.md §4); it is still guard-checked.
-func (f *factory) dialPlain(ctx context.Context, cfg Config) (Conn, error) {
+func (f *factory) dialPlain(ctx context.Context, cfg Config) (*conn, error) {
 	raw, err := f.conn.DialVetted(ctx, cfg.Host, cfg.Port, cfg.Trusted)
 	if err != nil {
 		return nil, err
 	}
 
-	return f.newClient(raw, cfg.Host)
+	return f.newClient(raw)
 }
 
 // newClient wraps an already-secured net.Conn and reads the greeting.
-func (f *factory) newClient(raw net.Conn, host string) (Conn, error) {
-	// DebugWriter stays nil unconditionally (it prints LOGIN).
-	client := imapclient.New(raw, &imapclient.Options{})
+func (f *factory) newClient(raw net.Conn) (*conn, error) {
+	c := &conn{}
+
+	// DebugWriter stays nil unconditionally (it prints LOGIN). The unilateral
+	// handler is installed here because Options is only read at construction.
+	client := imapclient.New(raw, &imapclient.Options{
+		UnilateralDataHandler: c.unilateralHandler(),
+	})
 
 	if err := client.WaitGreeting(); err != nil {
 		_ = client.Close()
@@ -105,7 +141,9 @@ func (f *factory) newClient(raw net.Conn, host string) (Conn, error) {
 		return nil, err
 	}
 
-	return &conn{client: client}, nil
+	c.client = client
+
+	return c, nil
 }
 
 // classifyStartTLS turns a NewStartTLS failure into the right sentinel: a server
@@ -119,64 +157,4 @@ func classifyStartTLS(err error) error {
 	}
 
 	return netguard.ClassifyHandshake(err)
-}
-
-// conn is a live IMAP connection backed by go-imap.
-type conn struct {
-	client *imapclient.Client
-
-	mu     sync.Mutex
-	closed bool
-}
-
-// Login sends LOGIN and waits for the result. A server refusal collapses to
-// ErrAuthFailed; transport errors are returned unchanged.
-func (c *conn) Login(ctx context.Context, username, password string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	if err := c.client.Login(username, password).Wait(); err != nil {
-		var imapErr *imap.Error
-		if errors.As(err, &imapErr) {
-			return ErrAuthFailed
-		}
-
-		return err
-	}
-
-	return nil
-}
-
-// Capabilities converts the library's capability set into Velo's slice.
-func (c *conn) Capabilities() Capabilities {
-	set := c.client.Caps()
-
-	raw := make([]string, 0, len(set))
-	for cap := range set {
-		raw = append(raw, string(cap))
-	}
-
-	sort.Strings(raw)
-
-	return fromRaw(raw)
-}
-
-// Close closes the connection. go-imap's Close already ignores the expected
-// closed-pipe errors; anything else surfaces. A second call is a no-op that
-// returns nil, so callers can defer Close without tracking whether they already
-// closed (the sign-in service closes explicitly and the goroutine may too).
-func (c *conn) Close() error {
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-
-		return nil
-	}
-
-	c.closed = true
-
-	c.mu.Unlock()
-
-	return c.client.Close()
 }

@@ -60,3 +60,14 @@ implements the capability; `—` means not yet implemented.
 | Hashed assets are long-lived and immutable; a missing asset is 404 | §15.10 | `TestAssets`, `TestServeWholeProcess/asset_caching` |
 | The request log never records the query string | §16 | `TestRequestLogOmitsQuery` |
 | `listen` port 0 picks a free port; TLS port equality applies only to real ports | §4.1 | `TestValidateTable` (`listen port zero passes`, `tls with port zero listen passes`) |
+| At most three IMAP connections per user in fixed lanes; no fourth | §6.5 | `TestPoolDialsEachLaneOnce`, `TestPoolNeverOpensAFourthConnection`, `TestPoolLaneIsExclusive` |
+| A dropped lane redials on the next acquire; Close drains all | §6.5 | `TestPoolRedialAfterPoison`, `TestPoolCloseClosesAllLanes` |
+| First acquire logs in and gates capabilities; auth refusal ends the lane | §6.4, §5.5 | `TestPoolLoginFailureIsErrAuthFailed`, `TestPoolCheckRequiredBeforeLease` |
+| The imapc wrapper is the only IMAP surface; fakes held by a mailbox contract | §3, §5.3 | `TestFakeMailboxContract`, `TestFakeMailboxContractUIDPLUSFallback`, `TestImapMailboxContract`, `TestImapMailboxContractUIDPLUSFallback` |
+| LIST/STATUS/SELECT report folders, UIDVALIDITY, UIDNEXT and EXISTS | §8 | `TestFakeMailboxContract/list_…`, `…/select_…`, `…/uidvalidity_changes_when_a_folder_is_deleted_and_recreated` |
+| FETCH returns envelope, flags, MODSEQ, size and body structure; body bytes on request | §8, §10 | `…/fetch_returns_headers_flags_and_modseq`, `…/fetch_body_returns_raw_bytes` |
+| STORE, SEARCH, APPEND and UID EXPUNGE behave on a shared mailbox | §8, §9 | `…/store_sets_and_removes_flags`, `…/search_finds_messages_by_flag`, `…/append_returns_a_uid`, `…/uid_expunge_affects_exactly_the_given_uids` |
+| MOVE and the UIDPLUS fallback leave other \Deleted mail untouched (P1); COPYUID gives the new UID | §6.4, §9 | `…/move_leaves_unrelated_deleted_mail_untouched`, `TestImapMailboxContractUIDPLUSFallback` |
+| CHANGEDSINCE returns exactly the changed flags | §9.3 | `…/changedsince_returns_exactly_the_changed_flags` |
+| IDLE reports a message appended by another client; Close joins it | §6.5, §9.3 | `…/idle_reports_a_message_appended_by_another_client`, `TestRealConnIdleCloseJoins`, `TestIdleStopThenClose` |
+| A server NO is a sentinel, a disconnect a transport error; no server text escapes | §5.1.5, §6.4 | `TestMapError`, `…/scripted_NO_becomes_ErrServerRefused`, `…/mid-command_disconnect_is_a_transport_error` |

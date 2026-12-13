@@ -1,0 +1,721 @@
+// This file holds the fake mail server's shared, in-memory mailbox model. Every
+// connection a FakeMailServer hands out (the auth suite's Dial, the mailbox
+// contract's Opener and a test's SecondClient) reads and writes the same model,
+// so one connection can drive IDLE while another appends or flags — the P1
+// second-client view (TESTING.md §5.1, plan §2.4). It is not a go-imap server:
+// the fake implements imapc's Session interface directly.
+package imapctest
+
+import (
+	"bytes"
+	"fmt"
+	"mime"
+	"mime/multipart"
+	netmail "net/mail"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"velo/internal/imapc"
+)
+
+// fakeMessage is one stored message. flags and modseq are the mutable state a
+// STORE changes; raw is the immutable RFC 5322 bytes.
+type fakeMessage struct {
+	uid          imapc.UID
+	flags        map[imapc.Flag]struct{}
+	modseq       uint64
+	internalDate time.Time
+	raw          []byte
+}
+
+// flagList returns the message's flags sorted, so assertions are stable.
+func (m *fakeMessage) flagList() []imapc.Flag {
+	out := make([]imapc.Flag, 0, len(m.flags))
+	for f := range m.flags {
+		out = append(out, f)
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+
+	return out
+}
+
+// fakeMailbox is one folder: its identity, validity and ordered messages.
+type fakeMailbox struct {
+	name        string
+	delim       rune
+	attrs       []string
+	uidValidity uint32
+	uidNext     imapc.UID
+	modseq      uint64
+	messages    []*fakeMessage
+}
+
+// fakeStore is the shared mailbox model. A single mutex guards every field:
+// operations are short and a fake never needs fine-grained concurrency.
+type fakeStore struct {
+	mu           sync.Mutex
+	boxes        map[string]*fakeMailbox
+	order        []string
+	nextValidity uint32
+	subs         []*idleSub
+}
+
+// idleSub is one subscribed IDLE handler for a folder.
+type idleSub struct {
+	folder  string
+	handler imapc.UpdateHandler
+}
+
+func newFakeStore() *fakeStore {
+	return &fakeStore{boxes: make(map[string]*fakeMailbox)}
+}
+
+// subscribe registers handler to receive updates for folder.
+func (s *fakeStore) subscribe(folder string, handler imapc.UpdateHandler) *idleSub {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sub := &idleSub{folder: folder, handler: handler}
+	s.subs = append(s.subs, sub)
+
+	return sub
+}
+
+// unsubscribe removes sub.
+func (s *fakeStore) unsubscribe(sub *idleSub) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	filtered := s.subs[:0]
+	for _, existing := range s.subs {
+		if existing != sub {
+			filtered = append(filtered, existing)
+		}
+	}
+
+	s.subs = filtered
+}
+
+// notify delivers an update to every idle subscriber of folder. It snapshots
+// the handlers under the lock and calls them after unlocking, so a handler may
+// re-enter the store without deadlocking.
+func (s *fakeStore) notify(folder string, u imapc.Update) {
+	s.mu.Lock()
+	var handlers []imapc.UpdateHandler
+
+	for _, sub := range s.subs {
+		if sub.folder == folder {
+			handlers = append(handlers, sub.handler)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, h := range handlers {
+		h(u)
+	}
+}
+
+// nextModSeq bumps the mailbox's MODSEQ and returns the new value.
+func (b *fakeMailbox) nextModSeq() uint64 {
+	b.modseq++
+
+	return b.modseq
+}
+
+// seedFolder creates a folder if it does not exist, returning its UIDVALIDITY.
+// Re-creating a deleted folder gets a fresh UIDVALIDITY (matched to the memory
+// server's prevUidValidity bump, plan-review note 1).
+func (s *fakeStore) seedFolder(name string, attrs []string) uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if existing, ok := s.boxes[name]; ok {
+		existing.attrs = append([]string(nil), attrs...)
+
+		return existing.uidValidity
+	}
+
+	s.nextValidity++
+
+	box := &fakeMailbox{
+		name:        name,
+		delim:       '/',
+		attrs:       append([]string(nil), attrs...),
+		uidValidity: s.nextValidity,
+		uidNext:     1,
+		modseq:      0,
+	}
+	s.boxes[name] = box
+	s.order = append(s.order, name)
+
+	return box.uidValidity
+}
+
+// deleteFolder removes a folder, so a later seed gets a new UIDVALIDITY.
+func (s *fakeStore) deleteFolder(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, ok := s.boxes[name]; !ok {
+		return
+	}
+
+	delete(s.boxes, name)
+
+	filtered := s.order[:0]
+	for _, n := range s.order {
+		if n != name {
+			filtered = append(filtered, n)
+		}
+	}
+
+	s.order = filtered
+}
+
+// appendMessage stores raw in name and returns its assigned UID and the new
+// message count.
+func (s *fakeStore) appendMessage(name string, raw []byte, flags []string, t time.Time) (imapc.UID, uint32, error) {
+	s.mu.Lock()
+
+	box, ok := s.boxes[name]
+	if !ok {
+		s.mu.Unlock()
+
+		return 0, 0, fmt.Errorf("%w: %s", imapc.ErrFolderNotFound, name)
+	}
+
+	msg := &fakeMessage{
+		uid:          box.uidNext,
+		flags:        make(map[imapc.Flag]struct{}),
+		internalDate: t,
+		raw:          append([]byte(nil), raw...),
+	}
+	box.uidNext++
+	msg.modseq = box.nextModSeq()
+
+	for _, f := range flags {
+		msg.flags[canonFlag(f)] = struct{}{}
+	}
+
+	box.messages = append(box.messages, msg)
+	uid := msg.uid
+	count := uint32(len(box.messages))
+	s.mu.Unlock()
+
+	s.notify(name, imapc.Update{Kind: imapc.UpdateExists, NumMessages: count})
+
+	return uid, count, nil
+}
+
+// canonFlag normalises a flag so \Seen and \seen collapse.
+func canonFlag(f string) imapc.Flag {
+	return imapc.Flag(strings.ToLower(f))
+}
+
+// uidValidityOf returns a folder's UIDVALIDITY (zero if it does not exist).
+func (s *fakeStore) uidValidityOf(name string) uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if box, ok := s.boxes[name]; ok {
+		return box.uidValidity
+	}
+
+	return 0
+}
+
+// list returns the folders matching pattern, with their attributes.
+func (s *fakeStore) list(pattern string) []imapc.Folder {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var out []imapc.Folder
+
+	for _, name := range s.order {
+		if !matchPattern(pattern, name) {
+			continue
+		}
+
+		box := s.boxes[name]
+		f := imapc.Folder{Name: box.name, Delimiter: box.delim}
+		f.Attributes = append(f.Attributes, box.attrs...)
+		sort.Strings(f.Attributes)
+		out = append(out, f)
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+
+	return out
+}
+
+// matchPattern is a small LIST matcher: "" and "*" match everything, "%" and
+// "*" are wildcards within the name, and everything else is a literal prefix
+// match. It is enough for the contract's rows.
+func matchPattern(pattern, name string) bool {
+	if pattern == "" || pattern == "*" {
+		return true
+	}
+
+	// Translate the two IMAP wildcards to a simple prefix/contains test.
+	if strings.HasSuffix(pattern, "*") {
+		return strings.HasPrefix(name, strings.TrimSuffix(pattern, "*"))
+	}
+
+	if pattern == "%" {
+		return !strings.Contains(name, string('/'))
+	}
+
+	return pattern == name
+}
+
+// selectData assembles SELECT/EXAMINE data for a folder.
+func (s *fakeStore) selectData(name string) (imapc.SelectData, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	box, ok := s.boxes[name]
+	if !ok {
+		return imapc.SelectData{}, fmt.Errorf("%w: %s", imapc.ErrFolderNotFound, name)
+	}
+
+	return imapc.SelectData{
+		Flags:          standardFlags(),
+		PermanentFlags: append(standardFlags(), imapc.FlagWildcard),
+		NumMessages:    uint32(len(box.messages)),
+		UIDNext:        box.uidNext,
+		UIDValidity:    box.uidValidity,
+		HighestModSeq:  box.modseq,
+	}, nil
+}
+
+// statusData assembles STATUS data for a folder.
+func (s *fakeStore) statusData(name string) (imapc.StatusData, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	box, ok := s.boxes[name]
+	if !ok {
+		return imapc.StatusData{}, fmt.Errorf("%w: %s", imapc.ErrFolderNotFound, name)
+	}
+
+	count := uint32(len(box.messages))
+	unseen := uint32(0)
+
+	for _, m := range box.messages {
+		if _, seen := m.flags[canonFlag(string(imapc.FlagSeen))]; !seen {
+			unseen++
+		}
+	}
+
+	return imapc.StatusData{
+		Mailbox:       name,
+		NumMessages:   &count,
+		NumUnseen:     &unseen,
+		UIDNext:       box.uidNext,
+		UIDValidity:   box.uidValidity,
+		HighestModSeq: box.modseq,
+	}, nil
+}
+
+// standardFlags is the set of system flags a server reports on SELECT.
+func standardFlags() []imapc.Flag {
+	return []imapc.Flag{imapc.FlagSeen, imapc.FlagAnswered, imapc.FlagFlagged, imapc.FlagDeleted, imapc.FlagDraft}
+}
+
+// fetch returns messages matching uids with the requested fields. The store lock
+// is held while reading; envelope/body parsing happens on the copied raw bytes.
+func (s *fakeStore) fetch(name string, uids imapc.UIDSet, opts *imapc.FetchOptions) ([]imapc.Message, error) {
+	s.mu.Lock()
+	box, ok := s.boxes[name]
+	if !ok {
+		s.mu.Unlock()
+
+		return nil, fmt.Errorf("%w: %s", imapc.ErrFolderNotFound, name)
+	}
+
+	var copies []fakeMessage
+
+	for _, msg := range box.messages {
+		if !uids.IsEmpty() && !uids.Contains(msg.uid) {
+			continue
+		}
+
+		if opts != nil && opts.ChangedSince != 0 && msg.modseq <= opts.ChangedSince {
+			continue
+		}
+
+		copies = append(copies, *msg)
+	}
+	s.mu.Unlock()
+
+	out := make([]imapc.Message, 0, len(copies))
+
+	for i := range copies {
+		out = append(out, buildMessage(&copies[i], opts))
+	}
+
+	return out, nil
+}
+
+// buildMessage assembles one Message from a snapshot, honouring the fetch
+// options. It runs outside the store lock.
+func buildMessage(snap *fakeMessage, opts *imapc.FetchOptions) imapc.Message {
+	msg := imapc.Message{UID: snap.uid}
+
+	if opts != nil {
+		if opts.Flags {
+			msg.Flags = snap.flagList()
+		}
+
+		if opts.ModSeq {
+			msg.ModSeq = snap.modseq
+		}
+
+		if opts.InternalDate {
+			msg.InternalDate = snap.internalDate
+		}
+
+		if opts.Size {
+			msg.Size = int64(len(snap.raw))
+		}
+
+		if opts.Envelope {
+			msg.Envelope = parseEnvelope(snap.raw)
+		}
+
+		if opts.BodyStructure {
+			msg.Body = parseBodyStructure(snap.raw)
+		}
+
+		if opts.Body {
+			msg.BodyBytes = append([]byte(nil), snap.raw...)
+		}
+	}
+
+	return msg
+}
+
+// storeFlags applies a STORE operation to matching messages, bumping each
+// changed message's MODSEQ. It returns the affected UIDs.
+func (s *fakeStore) storeFlags(name string, uids imapc.UIDSet, op imapc.FlagOp, flags []imapc.Flag) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	box, ok := s.boxes[name]
+	if !ok {
+		return fmt.Errorf("%w: %s", imapc.ErrFolderNotFound, name)
+	}
+
+	for _, msg := range box.messages {
+		if !uids.IsEmpty() && !uids.Contains(msg.uid) {
+			continue
+		}
+
+		if op == imapc.FlagOpSet {
+			msg.flags = make(map[imapc.Flag]struct{})
+		}
+
+		for _, f := range flags {
+			key := canonFlag(string(f))
+			if op == imapc.FlagOpDel {
+				delete(msg.flags, key)
+			} else {
+				msg.flags[key] = struct{}{}
+			}
+		}
+
+		msg.modseq = box.nextModSeq()
+	}
+
+	return nil
+}
+
+// move implements MOVE (or the UIDPLUS COPY+STORE+EXPUNGE fallback) over the
+// shared model. Both paths touch only the named UIDs, leaving unrelated
+// \Deleted mail alone (P1, plan §3).
+func (s *fakeStore) move(src string, uids imapc.UIDSet, dest string, useMove bool) (imapc.MoveResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	srcBox, ok := s.boxes[src]
+	if !ok {
+		return imapc.MoveResult{}, fmt.Errorf("%w: %s", imapc.ErrFolderNotFound, src)
+	}
+
+	destBox, ok := s.boxes[dest]
+	if !ok {
+		return imapc.MoveResult{}, fmt.Errorf("%w: %s", imapc.ErrFolderNotFound, dest)
+	}
+
+	var (
+		sourceUIDs imapc.UIDSet
+		destUIDs   imapc.UIDSet
+		remaining  []*fakeMessage
+	)
+
+	for _, msg := range srcBox.messages {
+		if !uids.IsEmpty() && !uids.Contains(msg.uid) {
+			remaining = append(remaining, msg)
+
+			continue
+		}
+
+		copied := &fakeMessage{
+			uid:          destBox.uidNext,
+			flags:        make(map[imapc.Flag]struct{}),
+			internalDate: msg.internalDate,
+			raw:          append([]byte(nil), msg.raw...),
+		}
+		destBox.uidNext++
+		copied.modseq = destBox.nextModSeq()
+
+		for f := range msg.flags {
+			copied.flags[f] = struct{}{}
+		}
+
+		if useMove {
+			// MOVE removes the source message directly.
+			destBox.messages = append(destBox.messages, copied)
+		} else {
+			// Fallback: copy, mark the source \Deleted, expunge only this UID.
+			destBox.messages = append(destBox.messages, copied)
+			msg.flags[canonFlag(string(imapc.FlagDeleted))] = struct{}{}
+			msg.modseq = srcBox.nextModSeq()
+			remaining = append(remaining, msg)
+		}
+
+		sourceUIDs.Add(msg.uid)
+		destUIDs.Add(copied.uid)
+	}
+
+	srcBox.messages = remaining
+
+	if !useMove {
+		// UID EXPUNGE of exactly the moved UIDs; unrelated \Deleted mail stays.
+		var kept []*fakeMessage
+
+		for _, msg := range srcBox.messages {
+			if _, deleted := msg.flags[canonFlag(string(imapc.FlagDeleted))]; deleted && uids.Contains(msg.uid) {
+				continue
+			}
+
+			kept = append(kept, msg)
+		}
+
+		srcBox.messages = kept
+	}
+
+	return imapc.MoveResult{
+		UIDValidity: destBox.uidValidity,
+		SourceUIDs:  sourceUIDs,
+		DestUIDs:    destUIDs,
+	}, nil
+}
+
+// expunge permanently removes the \Deleted messages in uids (UID EXPUNGE
+// exactness, P1).
+func (s *fakeStore) expunge(name string, uids imapc.UIDSet) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	box, ok := s.boxes[name]
+	if !ok {
+		return fmt.Errorf("%w: %s", imapc.ErrFolderNotFound, name)
+	}
+
+	var kept []*fakeMessage
+
+	for _, msg := range box.messages {
+		_, deleted := msg.flags[canonFlag(string(imapc.FlagDeleted))]
+		if deleted && (uids.IsEmpty() || uids.Contains(msg.uid)) {
+			continue
+		}
+
+		kept = append(kept, msg)
+	}
+
+	box.messages = kept
+
+	return nil
+}
+
+// search returns the UIDs matching criteria in name.
+func (s *fakeStore) search(name string, criteria *imapc.SearchCriteria) (imapc.UIDSet, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	box, ok := s.boxes[name]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", imapc.ErrFolderNotFound, name)
+	}
+
+	var out imapc.UIDSet
+
+	for _, msg := range box.messages {
+		if matchesCriteria(msg, criteria) {
+			out.Add(msg.uid)
+		}
+	}
+
+	return out, nil
+}
+
+// matchesCriteria evaluates the supported subset of search keys against a
+// message.
+func matchesCriteria(msg *fakeMessage, c *imapc.SearchCriteria) bool {
+	if c == nil {
+		return true
+	}
+
+	if !c.UIDs.IsEmpty() && !c.UIDs.Contains(msg.uid) {
+		return false
+	}
+
+	for _, f := range c.Flags {
+		if _, ok := msg.flags[canonFlag(string(f))]; !ok {
+			return false
+		}
+	}
+
+	for _, f := range c.NotFlags {
+		if _, ok := msg.flags[canonFlag(string(f))]; ok {
+			return false
+		}
+	}
+
+	if !c.Since.IsZero() && msg.internalDate.Before(c.Since) {
+		return false
+	}
+
+	if !c.Before.IsZero() && !msg.internalDate.Before(c.Before) {
+		return false
+	}
+
+	for _, text := range c.Body {
+		if !bytes.Contains(bytes.ToLower(msg.raw), []byte(strings.ToLower(text))) {
+			return false
+		}
+	}
+
+	if c.Larger != 0 && int64(len(msg.raw)) <= c.Larger {
+		return false
+	}
+
+	if c.Smaller != 0 && int64(len(msg.raw)) >= c.Smaller {
+		return false
+	}
+
+	for i := range c.Not {
+		if matchesCriteria(msg, &c.Not[i]) {
+			return false
+		}
+	}
+
+	for i := range c.Or {
+		if !matchesCriteria(msg, &c.Or[i][0]) && !matchesCriteria(msg, &c.Or[i][1]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// parseEnvelope builds an imapc.Envelope from raw message bytes.
+func parseEnvelope(raw []byte) *imapc.Envelope {
+	msg, err := netmail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		return nil
+	}
+
+	env := &imapc.Envelope{Subject: msg.Header.Get("Subject")}
+
+	if t, err := msg.Header.Date(); err == nil {
+		env.Date = t
+	}
+
+	env.MessageID = stripAngle(msg.Header.Get("Message-Id"))
+	env.From = parseAddresses(msg.Header, "From")
+	env.Sender = parseAddresses(msg.Header, "Sender")
+	env.ReplyTo = parseAddresses(msg.Header, "Reply-To")
+	env.To = parseAddresses(msg.Header, "To")
+	env.Cc = parseAddresses(msg.Header, "Cc")
+	env.Bcc = parseAddresses(msg.Header, "Bcc")
+
+	if inReplyTo := msg.Header.Get("In-Reply-To"); inReplyTo != "" {
+		for _, ref := range strings.Fields(inReplyTo) {
+			env.InReplyTo = append(env.InReplyTo, stripAngle(ref))
+		}
+	}
+
+	return env
+}
+
+// parseAddresses parses one address header into Velo addresses.
+func parseAddresses(h netmail.Header, key string) []imapc.Address {
+	list, err := h.AddressList(key)
+	if err != nil {
+		return nil
+	}
+
+	out := make([]imapc.Address, 0, len(list))
+	for _, a := range list {
+		mailbox, host := splitAddress(a.Address)
+		out = append(out, imapc.Address{Name: a.Name, Mailbox: mailbox, Host: host})
+	}
+
+	return out
+}
+
+// splitAddress splits "user@host" into its parts.
+func splitAddress(addr string) (mailbox, host string) {
+	at := strings.LastIndex(addr, "@")
+	if at < 0 {
+		return addr, ""
+	}
+
+	return addr[:at], addr[at+1:]
+}
+
+// stripAngle removes surrounding angle brackets from a message identifier.
+func stripAngle(s string) string {
+	return strings.Trim(s, "<>")
+}
+
+// parseBodyStructure summarises a message's MIME tree for FETCH BODYSTRUCTURE.
+func parseBodyStructure(raw []byte) *imapc.BodyStructure {
+	msg, err := netmail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		return nil
+	}
+
+	mediaType, params, _ := mime.ParseMediaType(msg.Header.Get("Content-Type"))
+	if mediaType == "" {
+		mediaType = "text/plain"
+	}
+
+	bs := &imapc.BodyStructure{MediaType: mediaType}
+	bs.Parts = append(bs.Parts, imapc.BodyPart{MediaType: mediaType, Size: uint32(len(raw))})
+
+	if strings.HasPrefix(mediaType, "multipart/") && params["boundary"] != "" {
+		mr := multipart.NewReader(msg.Body, params["boundary"])
+
+		for i := 1; ; i++ {
+			part, err := mr.NextPart()
+			if err != nil {
+				break
+			}
+
+			partType, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
+			if partType == "" {
+				partType = "text/plain"
+			}
+
+			bs.Parts = append(bs.Parts, imapc.BodyPart{Path: []int{i}, MediaType: partType})
+		}
+	}
+
+	return bs
+}
