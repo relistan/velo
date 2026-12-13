@@ -1,0 +1,3584 @@
+[
+  {
+    "name": "plain_chain",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "message_id": "p1@fixture",
+        "subject": "Project status",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "m1",
+        "message_id": "p2@fixture",
+        "subject": "Re: Project status",
+        "date": "2026-01-05T09:10:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "p1@fixture"
+        ]
+      },
+      {
+        "name": "m2",
+        "message_id": "p3@fixture",
+        "subject": "Re: Project status",
+        "date": "2026-01-05T09:20:00Z",
+        "from": "addr-ann",
+        "to": [
+          "addr-bob"
+        ],
+        "references": [
+          "p1@fixture",
+          "p2@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "a",
+      "m2": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "p1@fixture": "a",
+      "p2@fixture": "a"
+    }
+  },
+  {
+    "name": "out_of_order_reply_first",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "reply",
+        "message_id": "r1@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "root@fixture"
+        ]
+      },
+      {
+        "name": "parent",
+        "message_id": "root@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      }
+    ],
+    "partition": {
+      "reply": "a",
+      "parent": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "root@fixture": "a",
+      "r1@fixture": "a"
+    }
+  },
+  {
+    "name": "subject_change_split",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "message_id": "s1@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "m1",
+        "message_id": "s2@fixture",
+        "subject": "Re: Different topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "s1@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "b"
+    },
+    "threads": 2,
+    "refs": {
+      "s1@fixture": "a"
+    }
+  },
+  {
+    "name": "mailing_list_tag",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "message_id": "l1@fixture",
+        "subject": "[velo-dev] Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "m1",
+        "message_id": "l2@fixture",
+        "subject": "[velo-dev] Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "l1@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "l1@fixture": "a"
+    }
+  },
+  {
+    "name": "list_tag_nested",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "message_id": "ln1@fixture",
+        "subject": "[velo-dev] Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "m1",
+        "message_id": "ln2@fixture",
+        "subject": "[velo-dev] Re: [proj] Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "ln1@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "unknown_prefix_not_stripped",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "message_id": "u1@fixture",
+        "subject": "Was: Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "m1",
+        "message_id": "u2@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T08:10:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "b"
+    },
+    "threads": 2
+  },
+  {
+    "name": "missing_message_id_distinct",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "subject": "Hello",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann",
+        "to": [
+          "addr-bob"
+        ]
+      },
+      {
+        "name": "m1",
+        "subject": "Hello",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-ann",
+        "to": [
+          "addr-bob"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "b"
+    },
+    "threads": 2
+  },
+  {
+    "name": "merge_two_refs_same_subject",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "older",
+        "message_id": "a1@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "newer",
+        "message_id": "b1@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "merge",
+        "message_id": "m1@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T10:00:00Z",
+        "from": "addr-ann",
+        "to": [
+          "addr-bob"
+        ],
+        "references": [
+          "a1@fixture",
+          "b1@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "older": "a",
+      "newer": "a",
+      "merge": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "a1@fixture": "a",
+      "b1@fixture": "a"
+    }
+  },
+  {
+    "name": "merge_two_refs_subject_mismatch",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "a",
+        "message_id": "a2@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "b",
+        "message_id": "b2@fixture",
+        "subject": "Other",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "merge",
+        "message_id": "m2@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T10:00:00Z",
+        "from": "addr-ann",
+        "to": [
+          "addr-bob"
+        ],
+        "references": [
+          "a2@fixture",
+          "b2@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "a": "a",
+      "b": "b",
+      "merge": "a"
+    },
+    "threads": 2,
+    "refs": {
+      "a2@fixture": "a",
+      "b2@fixture": "b"
+    }
+  },
+  {
+    "name": "merge_winner_is_older_by_ref_order",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "older",
+        "message_id": "c1@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "newer",
+        "message_id": "c2@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "merge",
+        "message_id": "c3@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T10:00:00Z",
+        "from": "addr-ann",
+        "to": [
+          "addr-bob"
+        ],
+        "references": [
+          "c2@fixture",
+          "c1@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "older": "a",
+      "newer": "a",
+      "merge": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "c1@fixture": "a",
+      "c2@fixture": "a"
+    }
+  },
+  {
+    "name": "duplicate_message_id_two_folders",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "inbox",
+        "message_id": "d1@fixture",
+        "subject": "Hello",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "allmail",
+        "message_id": "d1@fixture",
+        "subject": "Hello",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      }
+    ],
+    "partition": {
+      "inbox": "a",
+      "allmail": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "d1@fixture": "a"
+    }
+  },
+  {
+    "name": "rule5_no_shared_participant",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "message_id": "n1@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-ann",
+        "to": [
+          "addr-bob"
+        ]
+      },
+      {
+        "name": "m1",
+        "message_id": "n2@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:10:00Z",
+        "from": "addr-cyd",
+        "to": [
+          "addr-cyd"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "b"
+    },
+    "threads": 2
+  },
+  {
+    "name": "rule5_newest_of_two",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "message_id": "t1@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-ann",
+        "to": [
+          "addr-bob"
+        ]
+      },
+      {
+        "name": "m1",
+        "message_id": "t2@fixture",
+        "subject": "Topic",
+        "date": "2026-01-07T09:00:00Z",
+        "from": "addr-ann",
+        "to": [
+          "addr-bob"
+        ]
+      },
+      {
+        "name": "m2",
+        "message_id": "t3@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-08T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "b",
+      "m2": "b"
+    },
+    "threads": 2
+  },
+  {
+    "name": "forward_with_reference_joins",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "message_id": "fr1@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "m1",
+        "message_id": "fr2@fixture",
+        "subject": "Fwd: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "fr1@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "whitespace_and_case",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "message_id": "ws1@fixture",
+        "subject": "Project   Status",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "m1",
+        "message_id": "ws2@fixture",
+        "subject": "Re:  project status",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "ws1@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "deep_chain_with_references",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "message_id": "x0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "m1",
+        "message_id": "x1@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "references": [
+          "x0@fixture"
+        ]
+      },
+      {
+        "name": "m2",
+        "message_id": "x2@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T10:00:00Z",
+        "from": "addr-ann",
+        "to": [
+          "addr-bob"
+        ],
+        "references": [
+          "x0@fixture",
+          "x1@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "a",
+      "m2": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "x0@fixture": "a",
+      "x1@fixture": "a"
+    }
+  },
+  {
+    "name": "two_branches_one_thread",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "message_id": "br0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "m1",
+        "message_id": "br1@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "br0@fixture"
+        ]
+      },
+      {
+        "name": "m2",
+        "message_id": "br2@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:30:00Z",
+        "from": "addr-cyd",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "br0@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "a",
+      "m2": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "prefix-0-Re",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "pre0-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "pre0-1@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "pre0-0@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "pre0-0@fixture": "a"
+    }
+  },
+  {
+    "name": "prefix-1-Aw",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "pre1-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "pre1-1@fixture",
+        "subject": "Aw: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "pre1-0@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "pre1-0@fixture": "a"
+    }
+  },
+  {
+    "name": "prefix-2-Wg",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "pre2-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "pre2-1@fixture",
+        "subject": "Wg: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "pre2-0@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "pre2-0@fixture": "a"
+    }
+  },
+  {
+    "name": "prefix-3-Sv",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "pre3-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "pre3-1@fixture",
+        "subject": "Sv: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "pre3-0@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "pre3-0@fixture": "a"
+    }
+  },
+  {
+    "name": "prefix-4-Vs",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "pre4-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "pre4-1@fixture",
+        "subject": "Vs: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "pre4-0@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "pre4-0@fixture": "a"
+    }
+  },
+  {
+    "name": "prefix-5-Antw",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "pre5-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "pre5-1@fixture",
+        "subject": "Antw: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "pre5-0@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "pre5-0@fixture": "a"
+    }
+  },
+  {
+    "name": "prefix-6-Réf",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "pre6-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "pre6-1@fixture",
+        "subject": "Réf: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "pre6-0@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "pre6-0@fixture": "a"
+    }
+  },
+  {
+    "name": "prefix-7-回复",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "pre7-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "pre7-1@fixture",
+        "subject": "回复: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "pre7-0@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "pre7-0@fixture": "a"
+    }
+  },
+  {
+    "name": "prefix-8-Fwd",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "pre8-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "pre8-1@fixture",
+        "subject": "Fwd: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "pre8-0@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "pre8-0@fixture": "a"
+    }
+  },
+  {
+    "name": "prefix-9-Fw",
+    "now": "2026-01-05T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "pre9-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "pre9-1@fixture",
+        "subject": "Fw: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "pre9-0@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1,
+    "refs": {
+      "pre9-0@fixture": "a"
+    }
+  },
+  {
+    "name": "refless-0-Re",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "rl0-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "rl0-1@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "refless-1-Aw",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "rl1-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "rl1-1@fixture",
+        "subject": "Aw: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "refless-2-Wg",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "rl2-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "rl2-1@fixture",
+        "subject": "Wg: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "refless-3-Sv",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "rl3-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "rl3-1@fixture",
+        "subject": "Sv: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "refless-4-Vs",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "rl4-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "rl4-1@fixture",
+        "subject": "Vs: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "refless-5-Antw",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "rl5-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "rl5-1@fixture",
+        "subject": "Antw: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "refless-6-Réf",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "rl6-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "rl6-1@fixture",
+        "subject": "Réf: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "refless-7-回复",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "rl7-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "rl7-1@fixture",
+        "subject": "回复: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "refless-8-Fwd",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "rl8-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "rl8-1@fixture",
+        "subject": "Fwd: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "b"
+    },
+    "threads": 2
+  },
+  {
+    "name": "refless-9-Fw",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "rl9-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "rl9-1@fixture",
+        "subject": "Fw: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "b"
+    },
+    "threads": 2
+  },
+  {
+    "name": "listtag-0-Re",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "lt0-0@fixture",
+        "subject": "[list] Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "lt0-1@fixture",
+        "subject": "[list] Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "listtag-1-Aw",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "lt1-0@fixture",
+        "subject": "[list] Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "lt1-1@fixture",
+        "subject": "[list] Aw: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "listtag-2-Wg",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "lt2-0@fixture",
+        "subject": "[list] Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "lt2-1@fixture",
+        "subject": "[list] Wg: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "listtag-3-Sv",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "lt3-0@fixture",
+        "subject": "[list] Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "lt3-1@fixture",
+        "subject": "[list] Sv: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "listtag-4-Vs",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "lt4-0@fixture",
+        "subject": "[list] Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "lt4-1@fixture",
+        "subject": "[list] Vs: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "listtag-5-Antw",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "lt5-0@fixture",
+        "subject": "[list] Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "lt5-1@fixture",
+        "subject": "[list] Antw: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "listtag-6-Réf",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "lt6-0@fixture",
+        "subject": "[list] Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "lt6-1@fixture",
+        "subject": "[list] Réf: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "listtag-7-回复",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "lt7-0@fixture",
+        "subject": "[list] Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "lt7-1@fixture",
+        "subject": "[list] 回复: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "listtag-8-Fwd",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "lt8-0@fixture",
+        "subject": "[list] Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "lt8-1@fixture",
+        "subject": "[list] Fwd: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "b"
+    },
+    "threads": 2
+  },
+  {
+    "name": "listtag-9-Fw",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "lt9-0@fixture",
+        "subject": "[list] Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "lt9-1@fixture",
+        "subject": "[list] Fw: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "b"
+    },
+    "threads": 2
+  },
+  {
+    "name": "window-0",
+    "now": "2026-03-01T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "win0-0@fixture",
+        "subject": "Topic",
+        "date": "2026-03-01T12:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "win0-1@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-03-01T12:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "window-1",
+    "now": "2026-03-01T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "win1-0@fixture",
+        "subject": "Topic",
+        "date": "2026-02-28T12:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "win1-1@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-02-28T12:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "window-7",
+    "now": "2026-03-01T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "win7-0@fixture",
+        "subject": "Topic",
+        "date": "2026-02-22T12:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "win7-1@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-02-22T12:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "window-13",
+    "now": "2026-03-01T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "win13-0@fixture",
+        "subject": "Topic",
+        "date": "2026-02-16T12:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "win13-1@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-02-16T12:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "window-14",
+    "now": "2026-03-01T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "win14-0@fixture",
+        "subject": "Topic",
+        "date": "2026-02-15T12:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "win14-1@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-02-15T12:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "a"
+    },
+    "threads": 1
+  },
+  {
+    "name": "window-15",
+    "now": "2026-03-01T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "win15-0@fixture",
+        "subject": "Topic",
+        "date": "2026-02-14T12:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "win15-1@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-02-14T12:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "b"
+    },
+    "threads": 2
+  },
+  {
+    "name": "window-30",
+    "now": "2026-03-01T12:00:00Z",
+    "messages": [
+      {
+        "name": "base",
+        "message_id": "win30-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-30T12:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "reply",
+        "message_id": "win30-1@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-30T12:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "base": "a",
+      "reply": "b"
+    },
+    "threads": 2
+  },
+  {
+    "name": "chain-1",
+    "now": "2026-01-06T00:00:00Z",
+    "chain": {
+      "count": 1,
+      "subject": "Topic",
+      "from": "addr-ann",
+      "reply": true,
+      "step_minutes": 1
+    },
+    "threads": 1
+  },
+  {
+    "name": "chain-2",
+    "now": "2026-01-06T00:00:00Z",
+    "chain": {
+      "count": 2,
+      "subject": "Topic",
+      "from": "addr-ann",
+      "reply": true,
+      "step_minutes": 1
+    },
+    "threads": 1
+  },
+  {
+    "name": "chain-3",
+    "now": "2026-01-06T00:00:00Z",
+    "chain": {
+      "count": 3,
+      "subject": "Topic",
+      "from": "addr-ann",
+      "reply": true,
+      "step_minutes": 1
+    },
+    "threads": 1
+  },
+  {
+    "name": "chain-5",
+    "now": "2026-01-06T00:00:00Z",
+    "chain": {
+      "count": 5,
+      "subject": "Topic",
+      "from": "addr-ann",
+      "reply": true,
+      "step_minutes": 1
+    },
+    "threads": 1
+  },
+  {
+    "name": "chain-50",
+    "now": "2026-01-06T00:00:00Z",
+    "chain": {
+      "count": 50,
+      "subject": "Topic",
+      "from": "addr-ann",
+      "reply": true,
+      "step_minutes": 1
+    },
+    "threads": 1
+  },
+  {
+    "name": "chain-99",
+    "now": "2026-01-06T00:00:00Z",
+    "chain": {
+      "count": 99,
+      "subject": "Topic",
+      "from": "addr-ann",
+      "reply": true,
+      "step_minutes": 1
+    },
+    "threads": 1
+  },
+  {
+    "name": "chain-100",
+    "now": "2026-01-06T00:00:00Z",
+    "chain": {
+      "count": 100,
+      "subject": "Topic",
+      "from": "addr-ann",
+      "reply": true,
+      "step_minutes": 1
+    },
+    "threads": 1
+  },
+  {
+    "name": "chain-101",
+    "now": "2026-01-06T00:00:00Z",
+    "chain": {
+      "count": 101,
+      "subject": "Topic",
+      "from": "addr-ann",
+      "reply": true,
+      "step_minutes": 1
+    },
+    "threads": 2
+  },
+  {
+    "name": "chain-150",
+    "now": "2026-01-06T00:00:00Z",
+    "chain": {
+      "count": 150,
+      "subject": "Topic",
+      "from": "addr-ann",
+      "reply": true,
+      "step_minutes": 1
+    },
+    "threads": 2
+  },
+  {
+    "name": "chain-201",
+    "now": "2026-01-06T00:00:00Z",
+    "chain": {
+      "count": 201,
+      "subject": "Topic",
+      "from": "addr-ann",
+      "reply": true,
+      "step_minutes": 1
+    },
+    "threads": 3
+  },
+  {
+    "name": "subject_change_at-1",
+    "now": "2026-01-07T00:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "message_id": "sc1-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "m1",
+        "message_id": "sc1-1@fixture",
+        "subject": "Re: Renamed",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc1-0@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "b"
+    },
+    "threads": 2
+  },
+  {
+    "name": "subject_change_at-2",
+    "now": "2026-01-07T00:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "message_id": "sc2-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "m1",
+        "message_id": "sc2-1@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc2-0@fixture"
+        ]
+      },
+      {
+        "name": "m2",
+        "message_id": "sc2-2@fixture",
+        "subject": "Re: Renamed",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc2-1@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "a",
+      "m2": "b"
+    },
+    "threads": 2
+  },
+  {
+    "name": "subject_change_at-10",
+    "now": "2026-01-07T00:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "message_id": "sc10-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "m1",
+        "message_id": "sc10-1@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc10-0@fixture"
+        ]
+      },
+      {
+        "name": "m2",
+        "message_id": "sc10-2@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc10-1@fixture"
+        ]
+      },
+      {
+        "name": "m3",
+        "message_id": "sc10-3@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc10-2@fixture"
+        ]
+      },
+      {
+        "name": "m4",
+        "message_id": "sc10-4@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc10-3@fixture"
+        ]
+      },
+      {
+        "name": "m5",
+        "message_id": "sc10-5@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc10-4@fixture"
+        ]
+      },
+      {
+        "name": "m6",
+        "message_id": "sc10-6@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc10-5@fixture"
+        ]
+      },
+      {
+        "name": "m7",
+        "message_id": "sc10-7@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc10-6@fixture"
+        ]
+      },
+      {
+        "name": "m8",
+        "message_id": "sc10-8@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc10-7@fixture"
+        ]
+      },
+      {
+        "name": "m9",
+        "message_id": "sc10-9@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc10-8@fixture"
+        ]
+      },
+      {
+        "name": "m10",
+        "message_id": "sc10-10@fixture",
+        "subject": "Re: Renamed",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc10-9@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "a",
+      "m2": "a",
+      "m3": "a",
+      "m4": "a",
+      "m5": "a",
+      "m6": "a",
+      "m7": "a",
+      "m8": "a",
+      "m9": "a",
+      "m10": "b"
+    },
+    "threads": 2
+  },
+  {
+    "name": "subject_change_at-99",
+    "now": "2026-01-07T00:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "message_id": "sc99-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T08:00:00Z",
+        "from": "addr-ann"
+      },
+      {
+        "name": "m1",
+        "message_id": "sc99-1@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-0@fixture"
+        ]
+      },
+      {
+        "name": "m2",
+        "message_id": "sc99-2@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-1@fixture"
+        ]
+      },
+      {
+        "name": "m3",
+        "message_id": "sc99-3@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-2@fixture"
+        ]
+      },
+      {
+        "name": "m4",
+        "message_id": "sc99-4@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-3@fixture"
+        ]
+      },
+      {
+        "name": "m5",
+        "message_id": "sc99-5@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-4@fixture"
+        ]
+      },
+      {
+        "name": "m6",
+        "message_id": "sc99-6@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-5@fixture"
+        ]
+      },
+      {
+        "name": "m7",
+        "message_id": "sc99-7@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-6@fixture"
+        ]
+      },
+      {
+        "name": "m8",
+        "message_id": "sc99-8@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-7@fixture"
+        ]
+      },
+      {
+        "name": "m9",
+        "message_id": "sc99-9@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-8@fixture"
+        ]
+      },
+      {
+        "name": "m10",
+        "message_id": "sc99-10@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-9@fixture"
+        ]
+      },
+      {
+        "name": "m11",
+        "message_id": "sc99-11@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-10@fixture"
+        ]
+      },
+      {
+        "name": "m12",
+        "message_id": "sc99-12@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-11@fixture"
+        ]
+      },
+      {
+        "name": "m13",
+        "message_id": "sc99-13@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-12@fixture"
+        ]
+      },
+      {
+        "name": "m14",
+        "message_id": "sc99-14@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-13@fixture"
+        ]
+      },
+      {
+        "name": "m15",
+        "message_id": "sc99-15@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-14@fixture"
+        ]
+      },
+      {
+        "name": "m16",
+        "message_id": "sc99-16@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-15@fixture"
+        ]
+      },
+      {
+        "name": "m17",
+        "message_id": "sc99-17@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-16@fixture"
+        ]
+      },
+      {
+        "name": "m18",
+        "message_id": "sc99-18@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-17@fixture"
+        ]
+      },
+      {
+        "name": "m19",
+        "message_id": "sc99-19@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-18@fixture"
+        ]
+      },
+      {
+        "name": "m20",
+        "message_id": "sc99-20@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-19@fixture"
+        ]
+      },
+      {
+        "name": "m21",
+        "message_id": "sc99-21@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-20@fixture"
+        ]
+      },
+      {
+        "name": "m22",
+        "message_id": "sc99-22@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-21@fixture"
+        ]
+      },
+      {
+        "name": "m23",
+        "message_id": "sc99-23@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-22@fixture"
+        ]
+      },
+      {
+        "name": "m24",
+        "message_id": "sc99-24@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-23@fixture"
+        ]
+      },
+      {
+        "name": "m25",
+        "message_id": "sc99-25@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-24@fixture"
+        ]
+      },
+      {
+        "name": "m26",
+        "message_id": "sc99-26@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-25@fixture"
+        ]
+      },
+      {
+        "name": "m27",
+        "message_id": "sc99-27@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-26@fixture"
+        ]
+      },
+      {
+        "name": "m28",
+        "message_id": "sc99-28@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-27@fixture"
+        ]
+      },
+      {
+        "name": "m29",
+        "message_id": "sc99-29@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-28@fixture"
+        ]
+      },
+      {
+        "name": "m30",
+        "message_id": "sc99-30@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-29@fixture"
+        ]
+      },
+      {
+        "name": "m31",
+        "message_id": "sc99-31@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-30@fixture"
+        ]
+      },
+      {
+        "name": "m32",
+        "message_id": "sc99-32@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-31@fixture"
+        ]
+      },
+      {
+        "name": "m33",
+        "message_id": "sc99-33@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-32@fixture"
+        ]
+      },
+      {
+        "name": "m34",
+        "message_id": "sc99-34@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-33@fixture"
+        ]
+      },
+      {
+        "name": "m35",
+        "message_id": "sc99-35@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-34@fixture"
+        ]
+      },
+      {
+        "name": "m36",
+        "message_id": "sc99-36@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-35@fixture"
+        ]
+      },
+      {
+        "name": "m37",
+        "message_id": "sc99-37@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-36@fixture"
+        ]
+      },
+      {
+        "name": "m38",
+        "message_id": "sc99-38@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-37@fixture"
+        ]
+      },
+      {
+        "name": "m39",
+        "message_id": "sc99-39@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-38@fixture"
+        ]
+      },
+      {
+        "name": "m40",
+        "message_id": "sc99-40@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-39@fixture"
+        ]
+      },
+      {
+        "name": "m41",
+        "message_id": "sc99-41@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-40@fixture"
+        ]
+      },
+      {
+        "name": "m42",
+        "message_id": "sc99-42@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-41@fixture"
+        ]
+      },
+      {
+        "name": "m43",
+        "message_id": "sc99-43@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-42@fixture"
+        ]
+      },
+      {
+        "name": "m44",
+        "message_id": "sc99-44@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-43@fixture"
+        ]
+      },
+      {
+        "name": "m45",
+        "message_id": "sc99-45@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-44@fixture"
+        ]
+      },
+      {
+        "name": "m46",
+        "message_id": "sc99-46@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-45@fixture"
+        ]
+      },
+      {
+        "name": "m47",
+        "message_id": "sc99-47@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-46@fixture"
+        ]
+      },
+      {
+        "name": "m48",
+        "message_id": "sc99-48@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-47@fixture"
+        ]
+      },
+      {
+        "name": "m49",
+        "message_id": "sc99-49@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-48@fixture"
+        ]
+      },
+      {
+        "name": "m50",
+        "message_id": "sc99-50@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-49@fixture"
+        ]
+      },
+      {
+        "name": "m51",
+        "message_id": "sc99-51@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-50@fixture"
+        ]
+      },
+      {
+        "name": "m52",
+        "message_id": "sc99-52@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-51@fixture"
+        ]
+      },
+      {
+        "name": "m53",
+        "message_id": "sc99-53@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-52@fixture"
+        ]
+      },
+      {
+        "name": "m54",
+        "message_id": "sc99-54@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-53@fixture"
+        ]
+      },
+      {
+        "name": "m55",
+        "message_id": "sc99-55@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-54@fixture"
+        ]
+      },
+      {
+        "name": "m56",
+        "message_id": "sc99-56@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-55@fixture"
+        ]
+      },
+      {
+        "name": "m57",
+        "message_id": "sc99-57@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-56@fixture"
+        ]
+      },
+      {
+        "name": "m58",
+        "message_id": "sc99-58@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-57@fixture"
+        ]
+      },
+      {
+        "name": "m59",
+        "message_id": "sc99-59@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-58@fixture"
+        ]
+      },
+      {
+        "name": "m60",
+        "message_id": "sc99-60@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-59@fixture"
+        ]
+      },
+      {
+        "name": "m61",
+        "message_id": "sc99-61@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-60@fixture"
+        ]
+      },
+      {
+        "name": "m62",
+        "message_id": "sc99-62@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-61@fixture"
+        ]
+      },
+      {
+        "name": "m63",
+        "message_id": "sc99-63@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-62@fixture"
+        ]
+      },
+      {
+        "name": "m64",
+        "message_id": "sc99-64@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-63@fixture"
+        ]
+      },
+      {
+        "name": "m65",
+        "message_id": "sc99-65@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-64@fixture"
+        ]
+      },
+      {
+        "name": "m66",
+        "message_id": "sc99-66@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-65@fixture"
+        ]
+      },
+      {
+        "name": "m67",
+        "message_id": "sc99-67@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-66@fixture"
+        ]
+      },
+      {
+        "name": "m68",
+        "message_id": "sc99-68@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-67@fixture"
+        ]
+      },
+      {
+        "name": "m69",
+        "message_id": "sc99-69@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-68@fixture"
+        ]
+      },
+      {
+        "name": "m70",
+        "message_id": "sc99-70@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-69@fixture"
+        ]
+      },
+      {
+        "name": "m71",
+        "message_id": "sc99-71@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-70@fixture"
+        ]
+      },
+      {
+        "name": "m72",
+        "message_id": "sc99-72@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-71@fixture"
+        ]
+      },
+      {
+        "name": "m73",
+        "message_id": "sc99-73@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-72@fixture"
+        ]
+      },
+      {
+        "name": "m74",
+        "message_id": "sc99-74@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-73@fixture"
+        ]
+      },
+      {
+        "name": "m75",
+        "message_id": "sc99-75@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-74@fixture"
+        ]
+      },
+      {
+        "name": "m76",
+        "message_id": "sc99-76@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-75@fixture"
+        ]
+      },
+      {
+        "name": "m77",
+        "message_id": "sc99-77@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-76@fixture"
+        ]
+      },
+      {
+        "name": "m78",
+        "message_id": "sc99-78@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-77@fixture"
+        ]
+      },
+      {
+        "name": "m79",
+        "message_id": "sc99-79@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-78@fixture"
+        ]
+      },
+      {
+        "name": "m80",
+        "message_id": "sc99-80@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-79@fixture"
+        ]
+      },
+      {
+        "name": "m81",
+        "message_id": "sc99-81@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-80@fixture"
+        ]
+      },
+      {
+        "name": "m82",
+        "message_id": "sc99-82@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-81@fixture"
+        ]
+      },
+      {
+        "name": "m83",
+        "message_id": "sc99-83@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-82@fixture"
+        ]
+      },
+      {
+        "name": "m84",
+        "message_id": "sc99-84@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-83@fixture"
+        ]
+      },
+      {
+        "name": "m85",
+        "message_id": "sc99-85@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-84@fixture"
+        ]
+      },
+      {
+        "name": "m86",
+        "message_id": "sc99-86@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-85@fixture"
+        ]
+      },
+      {
+        "name": "m87",
+        "message_id": "sc99-87@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-86@fixture"
+        ]
+      },
+      {
+        "name": "m88",
+        "message_id": "sc99-88@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-87@fixture"
+        ]
+      },
+      {
+        "name": "m89",
+        "message_id": "sc99-89@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-88@fixture"
+        ]
+      },
+      {
+        "name": "m90",
+        "message_id": "sc99-90@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-89@fixture"
+        ]
+      },
+      {
+        "name": "m91",
+        "message_id": "sc99-91@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-90@fixture"
+        ]
+      },
+      {
+        "name": "m92",
+        "message_id": "sc99-92@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-91@fixture"
+        ]
+      },
+      {
+        "name": "m93",
+        "message_id": "sc99-93@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-92@fixture"
+        ]
+      },
+      {
+        "name": "m94",
+        "message_id": "sc99-94@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-93@fixture"
+        ]
+      },
+      {
+        "name": "m95",
+        "message_id": "sc99-95@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-94@fixture"
+        ]
+      },
+      {
+        "name": "m96",
+        "message_id": "sc99-96@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-95@fixture"
+        ]
+      },
+      {
+        "name": "m97",
+        "message_id": "sc99-97@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-96@fixture"
+        ]
+      },
+      {
+        "name": "m98",
+        "message_id": "sc99-98@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-97@fixture"
+        ]
+      },
+      {
+        "name": "m99",
+        "message_id": "sc99-99@fixture",
+        "subject": "Re: Renamed",
+        "date": "2026-01-06T09:00:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ],
+        "in_reply_to": [
+          "sc99-98@fixture"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "a",
+      "m2": "a",
+      "m3": "a",
+      "m4": "a",
+      "m5": "a",
+      "m6": "a",
+      "m7": "a",
+      "m8": "a",
+      "m9": "a",
+      "m10": "a",
+      "m11": "a",
+      "m12": "a",
+      "m13": "a",
+      "m14": "a",
+      "m15": "a",
+      "m16": "a",
+      "m17": "a",
+      "m18": "a",
+      "m19": "a",
+      "m20": "a",
+      "m21": "a",
+      "m22": "a",
+      "m23": "a",
+      "m24": "a",
+      "m25": "a",
+      "m26": "a",
+      "m27": "a",
+      "m28": "a",
+      "m29": "a",
+      "m30": "a",
+      "m31": "a",
+      "m32": "a",
+      "m33": "a",
+      "m34": "a",
+      "m35": "a",
+      "m36": "a",
+      "m37": "a",
+      "m38": "a",
+      "m39": "a",
+      "m40": "a",
+      "m41": "a",
+      "m42": "a",
+      "m43": "a",
+      "m44": "a",
+      "m45": "a",
+      "m46": "a",
+      "m47": "a",
+      "m48": "a",
+      "m49": "a",
+      "m50": "a",
+      "m51": "a",
+      "m52": "a",
+      "m53": "a",
+      "m54": "a",
+      "m55": "a",
+      "m56": "a",
+      "m57": "a",
+      "m58": "a",
+      "m59": "a",
+      "m60": "a",
+      "m61": "a",
+      "m62": "a",
+      "m63": "a",
+      "m64": "a",
+      "m65": "a",
+      "m66": "a",
+      "m67": "a",
+      "m68": "a",
+      "m69": "a",
+      "m70": "a",
+      "m71": "a",
+      "m72": "a",
+      "m73": "a",
+      "m74": "a",
+      "m75": "a",
+      "m76": "a",
+      "m77": "a",
+      "m78": "a",
+      "m79": "a",
+      "m80": "a",
+      "m81": "a",
+      "m82": "a",
+      "m83": "a",
+      "m84": "a",
+      "m85": "a",
+      "m86": "a",
+      "m87": "a",
+      "m88": "a",
+      "m89": "a",
+      "m90": "a",
+      "m91": "a",
+      "m92": "a",
+      "m93": "a",
+      "m94": "a",
+      "m95": "a",
+      "m96": "a",
+      "m97": "a",
+      "m98": "a",
+      "m99": "b"
+    },
+    "threads": 2
+  },
+  {
+    "name": "duplicate_root_copy_at_cap",
+    "now": "2026-01-06T00:00:00Z",
+    "chain": {
+      "count": 100,
+      "subject": "Topic",
+      "from": "addr-ann",
+      "reply": true,
+      "step_minutes": 1
+    },
+    "post_messages": [
+      {
+        "name": "rootcopy",
+        "message_id": "chain-0@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-ann"
+      }
+    ],
+    "partition": {
+      "rootcopy": "g0"
+    },
+    "threads": 1,
+    "refs": {
+      "chain-0@fixture": "g0"
+    }
+  },
+  {
+    "name": "duplicate_midthread_copy_at_cap",
+    "now": "2026-01-06T00:00:00Z",
+    "chain": {
+      "count": 100,
+      "subject": "Topic",
+      "from": "addr-ann",
+      "reply": true,
+      "step_minutes": 1
+    },
+    "post_messages": [
+      {
+        "name": "midcopy",
+        "message_id": "chain-50@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:50:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "midcopy": "g0"
+    },
+    "threads": 1,
+    "refs": {
+      "chain-50@fixture": "g0"
+    }
+  },
+  {
+    "name": "rule5_tie_break_larger_id",
+    "now": "2026-01-10T12:00:00Z",
+    "messages": [
+      {
+        "name": "m0",
+        "message_id": "tb-1@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-ann",
+        "to": [
+          "addr-bob"
+        ]
+      },
+      {
+        "name": "m1",
+        "message_id": "tb-2@fixture",
+        "subject": "Topic",
+        "date": "2026-01-05T09:00:00Z",
+        "from": "addr-ann",
+        "to": [
+          "addr-bob"
+        ]
+      },
+      {
+        "name": "m2",
+        "message_id": "tb-3@fixture",
+        "subject": "Re: Topic",
+        "date": "2026-01-05T09:30:00Z",
+        "from": "addr-bob",
+        "to": [
+          "addr-ann"
+        ]
+      }
+    ],
+    "partition": {
+      "m0": "a",
+      "m1": "b",
+      "m2": "b"
+    },
+    "threads": 2
+  }
+]
