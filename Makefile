@@ -95,6 +95,7 @@ lint:
 			( cd web && $(NPM) ci ); \
 		fi; \
 		cd web && $(NPM) run lint && npx tsc --noEmit && npx vite build; \
+		touch dist/.gitkeep; \
 	else \
 		echo "make lint: skipped web lint, web/package.json does not exist yet" >&2; \
 	fi
@@ -108,6 +109,7 @@ fmt:
 web:
 	@if [ -f web/package.json ]; then \
 		cd web && $(NPM) ci && npx vite build; \
+		touch dist/.gitkeep; \
 	else \
 		echo "make web: skipped, web/package.json does not exist yet" >&2; \
 	fi
@@ -136,6 +138,6 @@ e2e:
 		echo "make e2e: skipped, e2e/ does not exist yet" >&2; \
 	fi
 
-## clean removes build output.
+## clean removes build output (the web/dist/* glob spares the committed .gitkeep).
 clean:
-	rm -rf bin web/dist
+	rm -rf bin web/dist/*

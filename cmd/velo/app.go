@@ -1,0 +1,164 @@
+package main
+
+import (
+	"context"
+	"crypto/x509"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/netip"
+	"time"
+
+	"github.com/jonboulle/clockwork"
+
+	"velo/internal/api"
+	"velo/internal/auth"
+	"velo/internal/config"
+	"velo/internal/discover"
+	"velo/internal/imapc"
+	"velo/internal/netguard"
+	"velo/internal/random"
+	"velo/internal/signin"
+	"velo/internal/store"
+	"velo/web"
+)
+
+// signInTimeout is the connect+secure+login budget (SPEC §5.1.3).
+const signInTimeout = 15 * time.Second
+
+// app holds the wired services plus the clock the sweep reads.
+type app struct {
+	cfg     *config.Config
+	store   *store.Velo
+	clock   clockwork.Clock
+	limiter *auth.Limiter
+	signIn  *signin.Service
+	disc    *discover.Service
+	trusted []netip.Prefix
+}
+
+// newApp builds every service dependency from the loaded config. All
+// environment/clock/random/system-resolver reads happen here, in cmd/velo
+// (TESTING.md §4.5).
+func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, error) {
+	trusted, err := auth.ParseTrustedProxies(cfg.HTTP.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
+
+	// The mail-server trust pool: system roots plus the operator's extra CA
+	// bundle (SPEC §6.2). This is cmd/velo's one system-pool read.
+	base, err := x509.SystemCertPool()
+	if err != nil {
+		return nil, fmt.Errorf("load system roots: %w", err)
+	}
+
+	pool, err := netguard.NewTrust(base, cfg.TLSTrust.CAFile)
+	if err != nil {
+		return nil, err
+	}
+
+	// The system resolver is lint-legal only here (TESTING.md §11.5); it drives
+	// both the network guard's dialing and the pre-auth SRV discovery.
+	conn := netguard.New(netguard.Config{
+		Resolver: net.DefaultResolver,
+		Dialer:   netguard.DefaultDialer(),
+		RootCAs:  pool,
+		Policy: netguard.Policy{
+			AllowedHosts:         cfg.CustomServers.AllowedHosts,
+			AllowedPorts:         cfg.CustomServers.AllowedPorts,
+			AllowPrivateNetworks: cfg.CustomServers.AllowPrivateNetworks,
+		},
+	})
+
+	factory := imapc.NewFactory(conn)
+
+	limiter := auth.NewLimiter(clock, auth.DefaultLimits())
+
+	manager := auth.NewManager(st, clock, random.Reader(), auth.Config{
+		SessionDays:      cfg.Limits.SessionDays,
+		SessionIdleHours: cfg.Limits.SessionIdleHours,
+		SecureCookie:     cfg.CookiesSecure(),
+	})
+
+	signIn := signin.New(st, manager, limiter, factory, clock, signin.Config{
+		IMAP: signin.Endpoint{
+			Host:     cfg.IMAP.Host,
+			Port:     cfg.IMAP.Port,
+			Security: imapc.Security(cfg.IMAP.Security),
+		},
+		SMTP: signin.Endpoint{
+			Host:     cfg.SMTP.Host,
+			Port:     cfg.SMTP.Port,
+			Security: imapc.Security(cfg.SMTP.Security),
+		},
+		AllowCustomServers: cfg.CustomServers.Allow,
+		Timeout:            signInTimeout,
+	})
+
+	return &app{
+		cfg:     cfg,
+		store:   st,
+		clock:   clock,
+		limiter: limiter,
+		signIn:  signIn,
+		disc:    discover.New(net.DefaultResolver),
+		trusted: trusted,
+	}, nil
+}
+
+// edgePolicy is the pure config→edge mapping: the Origin header compared
+// against requests' Origin (§5.3), whether HSTS applies (§16), and the SPA's
+// pre-auth custom-servers flag (plan §2.4). It is a function, not methods on the
+// live wiring, so it is unit-tested without sockets or a store.
+func edgePolicy(cfg *config.Config) (origin string, secure, allowCustomServers bool) {
+	return cfg.PublicURL, cfg.CookiesSecure(), cfg.CustomServers.Allow
+}
+
+// edgeDeps assembles the api.Deps the HTTP edge needs (plan §2.1).
+func (a *app) edgeDeps(clock api.Clock, logger *slog.Logger) api.Deps {
+	origin, secure, allowCustom := edgePolicy(a.cfg)
+
+	return api.Deps{
+		SignIn:             api.NewSignInHandler(a.signIn, a.trusted, logger),
+		Discover:           api.NewDiscoverHandler(a.disc, a.limiter, a.trusted, logger),
+		Origin:             origin,
+		Secure:             secure,
+		Assets:             web.FS(),
+		Clock:              clock,
+		Logger:             logger,
+		AllowCustomServers: allowCustom,
+	}
+}
+
+// startSweep runs the limiter sweep on a clockwork ticker until ctx is done,
+// and returns a channel closed when the goroutine has joined (plan §2.5).
+func (a *app) startSweep(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+
+	ticker := a.clock.NewTicker(sweepInterval)
+
+	go func() {
+		defer close(done)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.Chan():
+				a.limiter.Sweep(a.clock.Now())
+			}
+		}
+	}()
+
+	return done
+}
+
+// stopStreams is the 020 hook: closing event streams so their writers return.
+// It is a no-op until then (plan §2.5).
+func stopStreams(context.Context) {}
+
+// flushPendingSends is the 025 hook: submit pending sends before exit. It is a
+// no-op until then (plan §2.5).
+func flushPendingSends(context.Context) {}

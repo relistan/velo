@@ -1,5 +1,6 @@
 import { render } from "preact";
 import { App } from "./app/App";
+import { readBootstrap } from "./app/bootstrap";
 import { realClock } from "./app/clock";
 import { HttpApiClient } from "./app/api/http";
 import "./design/base.css";
@@ -10,13 +11,17 @@ import "./design/base.css";
 // the server can hand back the authenticated shell.
 const root = document.getElementById("app");
 if (root !== null) {
+  // The server injects the operator's custom-servers policy into the shell; the
+  // reader defaults to true when absent (vite dev), so the page still renders
+  // (plan §2.4).
+  const bootstrap = readBootstrap(document);
+
   render(
     <App
       deps={{
         api: new HttpApiClient(),
         clock: realClock,
-        // 007 replaces this with the operator's custom_servers.allow policy.
-        allowCustomServers: true,
+        allowCustomServers: bootstrap.allowCustomServers,
       }}
       onSignedIn={() => {
         window.location.reload();

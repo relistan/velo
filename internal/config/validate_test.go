@@ -24,8 +24,14 @@ func TestValidateTable(t *testing.T) {
 			want:   "listen",
 		},
 		{
-			name:   "listen port zero",
+			// Port 0 means "pick a free port" (plan §2.5), so it validates.
+			name:   "listen port zero passes",
 			mutate: func(c *Config) { c.Listen = "127.0.0.1:0" },
+			want:   "",
+		},
+		{
+			name:   "listen port negative",
+			mutate: func(c *Config) { c.Listen = "127.0.0.1:-1" },
 			want:   "listen",
 		},
 		{
@@ -86,6 +92,17 @@ func TestValidateTable(t *testing.T) {
 				c.TLS = TLS{ACMEDomain: "m.example.com"}
 				c.PublicURL = "https://m.example.com"
 				c.Listen = ":443"
+			},
+			want: "",
+		},
+		{
+			// A port-0 listen cannot be compared to public_url's port, so the
+			// equality check is skipped for it (plan §2.5).
+			name: "tls with port zero listen passes",
+			mutate: func(c *Config) {
+				c.TLS = TLS{ACMEDomain: "m.example.com"}
+				c.PublicURL = "https://m.example.com"
+				c.Listen = "127.0.0.1:0"
 			},
 			want: "",
 		},

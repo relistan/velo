@@ -39,8 +39,10 @@ func (c Config) validateListen() error {
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	if port < 1 || port > 65535 {
-		return fmt.Errorf("listen: port %d out of range 1-65535", port)
+	// Port 0 means "pick a free port" (integration tests and ephemeral
+	// deployments); any other port must be in range (plan §2.5).
+	if port < 0 || port > 65535 {
+		return fmt.Errorf("listen: port %d out of range 0-65535", port)
 	}
 
 	return nil
@@ -105,7 +107,10 @@ func (c Config) validateTLS() error {
 		}
 
 		_, listenPort, splitErr := splitHostPort(c.Listen)
-		if splitErr == nil && listenPort != publicPort {
+		// A listen port of 0 means "pick a free port", so it cannot be
+		// compared against public_url's port at startup (plan §2.5). §4.1's
+		// equality still holds for every real deployment.
+		if splitErr == nil && listenPort != 0 && listenPort != publicPort {
 			errs = append(errs, fmt.Errorf(
 				"tls: listen port %d must equal public_url port %d", listenPort, publicPort))
 		}

@@ -1,8 +1,9 @@
 // Package api is the HTTP edge of Velo (SPEC.md §14): it decodes requests,
 // resolves the client IP, calls the domain services and writes the JSON
 // envelope. Policy lives in the service packages; this package only translates
-// (plan §2.1). 005 adds the sign-in handler; 007 wires it into the router with
-// the rest of the surface.
+// (plan §2.1). 005 added the sign-in handler and 006 the discover handler; 007
+// adds the router that wires them, the embedded SPA, /healthz, the §16 security
+// headers and the §16 body cap (router.go, middleware.go).
 package api
 
 import (

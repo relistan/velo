@@ -49,3 +49,14 @@ implements the capability; `—` means not yet implemented.
 | App-shell JavaScript within the §15.10 budget | §15.10 | `measure`, `formatSize` (vitest), the build-time `velo:bundle-size` hook |
 | Web unit tier runs under a speed budget | §7, §12.3 | `summarize`, `formatReport` (vitest), `TestBudgetReporter` |
 | Tests never reach the network | §10 | `network guard` (vitest) |
+| Operator runs one binary: config, store, edge, graceful shutdown | §17, §20 | `TestNewServerTLSOff`, `TestNewServerTLSCertPair`, `TestNewServerTLSMissingFile`, `TestNewServerTLSACME`, `TestEdgePolicy`, `TestServeWholeProcess`, `TestServeSIGTERM` |
+| Effective config logged once start-up, env read only in main | §4, §17 | `TestLogStartupMasksSecrets`, `TestServeWholeProcess` (child logs to stdout) |
+| HTTP responses carry the §16 security headers; HSTS only under HTTPS | §16 | `TestSecurityHeaders` |
+| State-changing API needs `X-Velo` and a matching `Origin`; GET/HEAD exempt | §5.3 | `TestCSRFMatrix`, `TestServeWholeProcess/csrf_refusal` |
+| API bodies capped at 1 MiB → `413 request_too_large` | §16 | `TestBodyCap` |
+| Unknown `/api/` is a JSON 404; wrong method a JSON 405 | §14.1 | `TestRoutes`, `TestUnknownAPIEnvelopeIsJSON` |
+| Every other path serves the SPA shell, with the bootstrap injected | §14.1 | `TestShellFallback`, `TestShellEscapedBootstrap`, `TestServeWholeProcess/spa_shell_fallback`, `readBootstrap` (vitest) |
+| Unbuilt assets are a 503, never a panic | §14.1 | `TestMissingShellIs503`, `TestFSIsReadable` |
+| Hashed assets are long-lived and immutable; a missing asset is 404 | §15.10 | `TestAssets`, `TestServeWholeProcess/asset_caching` |
+| The request log never records the query string | §16 | `TestRequestLogOmitsQuery` |
+| `listen` port 0 picks a free port; TLS port equality applies only to real ports | §4.1 | `TestValidateTable` (`listen port zero passes`, `tls with port zero listen passes`) |

@@ -1,0 +1,347 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/vearutop/statigz"
+)
+
+// Clock is the slice of time the edge needs: the request log times itself with
+// it (time.Since is lint-forbidden, TESTING §11.5). clockwork.Clock satisfies
+// it.
+type Clock interface {
+	Now() time.Time
+}
+
+// Deps are the api package's dependencies, filled by cmd/velo (plan §2.1). The
+// handlers and the assets are injected, so the edge has no globals and the unit
+// tier can drive it with fakes and fstest.MapFS.
+type Deps struct {
+	// SignIn serves POST /api/session (005).
+	SignIn http.Handler
+	// Discover serves GET /api/discover (006).
+	Discover http.Handler
+	// Origin is the normalized public_url, compared exactly against a
+	// request's Origin header (SPEC §5.3).
+	Origin string
+	// Secure is true when public_url is HTTPS; it gates the HSTS header.
+	Secure bool
+	// Assets is the built SPA, rooted at web/dist.
+	Assets fs.ReadDirFS
+	// Clock times the request log; required.
+	Clock Clock
+	// Logger receives the request log and handler errors; nil discards.
+	Logger *slog.Logger
+	// AllowCustomServers is the operator's custom_servers.allow policy, injected
+	// into the SPA bootstrap (plan §2.4). It is a display hint only; the server
+	// enforces the policy.
+	AllowCustomServers bool
+}
+
+// server is the assembled HTTP edge.
+type server struct {
+	deps Deps
+
+	assets    *statigz.Server
+	shell     []byte
+	shellOK   bool
+	bootstrap [2]string // 0 = false, 1 = true, HTML-escaped JSON
+}
+
+// bootstrapPlaceholder is the one token web/index.html carries; the handler
+// substitutes the escaped bootstrap JSON for it (plan §2.4).
+const bootstrapPlaceholder = "__VELO_BOOTSTRAP__"
+
+// maxBodyBytes is the §16 request-body cap for the JSON API: 1 MiB. Uploads
+// (024) register their own cap.
+const maxBodyBytes = 1 << 20
+
+// New builds the HTTP handler: the mux wrapped by the security-header and
+// request-log middleware, outer to inner (plan §2.3). It never panics on unbuilt
+// assets; a missing index.html is a per-request 503.
+func New(deps Deps) http.Handler {
+	if deps.Logger == nil {
+		deps.Logger = slog.New(slog.DiscardHandler)
+	}
+
+	s := &server{deps: deps}
+
+	if deps.Assets != nil {
+		s.assets = statigz.FileServer(deps.Assets)
+		if index, err := fs.ReadFile(deps.Assets, "index.html"); err == nil {
+			s.shell = index
+			s.shellOK = true
+		}
+	}
+
+	s.bootstrap[bootstrapIndex(false)] = escapeBootstrap(false)
+	s.bootstrap[bootstrapIndex(true)] = escapeBootstrap(true)
+
+	return requestLog(deps.Logger, deps.Clock, securityHeaders(deps.Secure, s))
+}
+
+// bootstrapIndex maps a flag to its array slot.
+func bootstrapIndex(allow bool) int {
+	if allow {
+		return 1
+	}
+
+	return 0
+}
+
+// escapeBootstrap renders the bootstrap JSON with the value supplied and
+// HTML-escapes it, so a future non-boolean value cannot break out of the
+// attribute (plan §3).
+func escapeBootstrap(allow bool) string {
+	body, err := json.Marshal(bootstrap{AllowCustomServers: allow})
+	if err != nil {
+		// Marshalling two fixed booleans cannot fail.
+		panic("api: marshal bootstrap: " + err.Error())
+	}
+
+	// json.Marshal already escapes '<', '>' and '&'; escaping '"' as well keeps
+	// the value safe inside a double-quoted HTML attribute.
+	return strings.ReplaceAll(string(body), `"`, "&quot;")
+}
+
+// bootstrap is the pre-auth payload injected into the SPA shell (plan §2.4).
+type bootstrap struct {
+	AllowCustomServers bool `json:"allowCustomServers"`
+}
+
+// ServeHTTP dispatches by path family. Routing is by registration, not path
+// sniffing, so CSRF and the body cap cannot be forgotten on a future POST and
+// GET/HEAD stay exempt by construction (plan §2.3).
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.URL.Path == "/healthz":
+		s.serveHealthz(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/"):
+		s.serveAPI(w, r)
+	case strings.HasPrefix(r.URL.Path, "/assets/"):
+		s.serveAsset(w, r)
+	default:
+		s.serveShell(w, r)
+	}
+}
+
+// serveHealthz answers a liveness probe: 200 text/plain, no store or session
+// probe (plan §2.3).
+func (s *server) serveHealthz(w http.ResponseWriter, r *http.Request) {
+	if !methodAllowed(r, http.MethodGet, http.MethodHead) {
+		s.writeMethodNotAllowed(w, r, http.MethodGet, http.MethodHead)
+
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+
+	if r.Method != http.MethodHead {
+		_, _ = io.WriteString(w, "ok\n")
+	}
+}
+
+// serveAPI dispatches the known API endpoints and answers everything else with
+// the JSON envelope, including the wrong method (405) and an unknown path
+// (404) — never ServeMux's plain-text variants (plan §2.3).
+func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/api/session":
+		if !methodAllowed(r, http.MethodPost) {
+			s.writeMethodNotAllowed(w, r, http.MethodPost)
+
+			return
+		}
+
+		s.serveProtected(w, r, s.deps.SignIn)
+	case "/api/discover":
+		if !methodAllowed(r, http.MethodGet, http.MethodHead) {
+			s.writeMethodNotAllowed(w, r, http.MethodGet, http.MethodHead)
+
+			return
+		}
+
+		s.deps.Discover.ServeHTTP(w, r)
+	default:
+		writeFailure(w, s.deps.Logger, Failure{
+			Status: http.StatusNotFound, Code: "not_found", Message: "That endpoint does not exist.",
+		})
+	}
+}
+
+// serveProtected wraps a state-changing API handler with the §5.3 CSRF check
+// and the §16 body cap. The CSRF refusal never reaches the service.
+func (s *server) serveProtected(w http.ResponseWriter, r *http.Request, h http.Handler) {
+	if !s.csrfOK(w, r) {
+		return
+	}
+
+	body, ok := s.readCapped(w, r)
+	if !ok {
+		return
+	}
+
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	h.ServeHTTP(w, r)
+}
+
+// csrfOK enforces the §5.3 rule: a non-GET/HEAD request must carry X-Velo: 1
+// and an Origin exactly equal to public_url. Every failure is one opaque 403.
+func (s *server) csrfOK(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return true
+	}
+
+	refuse := func() bool {
+		writeFailure(w, s.deps.Logger, Failure{
+			Status: http.StatusForbidden, Code: "request_refused",
+			Message: "This request was refused.",
+		})
+
+		return false
+	}
+
+	if r.Header.Get("X-Velo") != "1" {
+		return refuse()
+	}
+
+	origin := r.Header.Get("Origin")
+	if origin == "" || origin != s.deps.Origin {
+		return refuse()
+	}
+
+	return true
+}
+
+// readCapped reads the request body up to maxBodyBytes. An over-cap body is a
+// 413 request_too_large and never reaches the service; a read failure is a 400
+// (plan §2.3).
+func (s *server) readCapped(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	if r.Body == nil {
+		return nil, true
+	}
+
+	limited := http.MaxBytesReader(w, r.Body, maxBodyBytes)
+
+	body, err := io.ReadAll(limited)
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeFailure(w, s.deps.Logger, Failure{
+				Status: http.StatusRequestEntityTooLarge, Code: "request_too_large",
+				Message: "That request is too large.",
+			})
+
+			return nil, false
+		}
+
+		writeFailure(w, s.deps.Logger, Failure{
+			Status: http.StatusBadRequest, Code: "invalid_request",
+			Message: "The request couldn't be read.",
+		})
+
+		return nil, false
+	}
+
+	return body, true
+}
+
+// serveAsset serves a hashed build asset from the embedded FS with long-lived
+// immutable caching. A missing asset is a 404, never the shell; a traversal
+// attempt serves nothing (plan §2.3).
+func (s *server) serveAsset(w http.ResponseWriter, r *http.Request) {
+	if !methodAllowed(r, http.MethodGet, http.MethodHead) {
+		s.writeMethodNotAllowed(w, r, http.MethodGet, http.MethodHead)
+
+		return
+	}
+
+	if hasDotDot(r.URL.Path) {
+		http.NotFound(w, r)
+
+		return
+	}
+
+	if s.assets == nil || !s.assets.Found(r) {
+		http.NotFound(w, r)
+
+		return
+	}
+
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	s.assets.ServeHTTP(w, r)
+}
+
+// serveShell serves index.html with the bootstrap JSON substituted for every
+// page path (SPEC §14.1). index.html is revalidated so a policy change reaches
+// browsers; a missing build is a 503, not a panic.
+func (s *server) serveShell(w http.ResponseWriter, r *http.Request) {
+	if !methodAllowed(r, http.MethodGet, http.MethodHead) {
+		s.writeMethodNotAllowed(w, r, http.MethodGet, http.MethodHead)
+
+		return
+	}
+
+	if !s.shellOK {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, "web assets are not built; run `make web`\n")
+
+		return
+	}
+
+	// A shell without the token is served as-is (a token-less build), which is
+	// what bytes.Replace leaves unchanged.
+	page := bytes.Replace(s.shell, []byte(bootstrapPlaceholder),
+		[]byte(s.bootstrap[bootstrapIndex(s.deps.AllowCustomServers)]), 1)
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(page)
+	}
+}
+
+// writeMethodNotAllowed writes the JSON 405 envelope and the Allow header.
+func (s *server) writeMethodNotAllowed(w http.ResponseWriter, r *http.Request, allow ...string) {
+	w.Header().Set("Allow", strings.Join(allow, ", "))
+	writeFailure(w, s.deps.Logger, Failure{
+		Status: http.StatusMethodNotAllowed, Code: "method_not_allowed",
+		Message: "That method isn't allowed here.",
+	})
+}
+
+// methodAllowed reports whether r's method (or HEAD, which every GET route
+// tolerates) is in the allowed set.
+func methodAllowed(r *http.Request, allowed ...string) bool {
+	for _, m := range allowed {
+		if r.Method == m {
+			return true
+		}
+	}
+
+	return false
+}
+
+// hasDotDot reports whether any path segment is "..".
+func hasDotDot(p string) bool {
+	for _, seg := range strings.Split(path.Clean(p), "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+
+	return false
+}
