@@ -417,3 +417,140 @@ func TestSyncOnceCheckpointDrainsFetchBodyMidBackfill(t *testing.T) {
 		}
 	})
 }
+
+// largeMultipartMessage builds a multipart message whose attachment pushes it
+// over the 2 MiB raw cap while the text part stays tiny (017, plan §2.4).
+func largeMultipartMessage(messageID string) []byte {
+	var b strings.Builder
+
+	b.WriteString("From: Ann Lee <[REDACTED_EMAIL]>\r\n")
+	b.WriteString("To: Bob Stone <[REDACTED_EMAIL]>\r\n")
+	b.WriteString("Subject: Big\r\n")
+	b.WriteString("Date: Mon, 01 Jan 2024 10:00:00 +0000\r\n")
+	b.WriteString("Message-ID: " + messageID + "\r\n")
+	b.WriteString("MIME-Version: 1.0\r\n")
+	b.WriteString("Content-Type: multipart/mixed; boundary=BIG\r\n\r\n")
+	b.WriteString("--BIG\r\nContent-Type: text/html; charset=utf-8\r\n\r\n")
+	b.WriteString("<p>Hello big</p>\r\n")
+	b.WriteString("--BIG\r\nContent-Type: application/octet-stream; name=\"blob.bin\"\r\n")
+	b.WriteString("Content-Disposition: attachment; filename=\"blob.bin\"\r\n")
+	b.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+	b.WriteString(strings.Repeat("QUJDRA==\r\n", 300000)) // ~2.4 MiB
+	b.WriteString("--BIG--\r\n")
+
+	return []byte(b.String())
+}
+
+// TestFetchBodyLargeStoresReducedText proves opening a >2 MiB message fetches
+// only its text part, stores body_state text, and renders from cache on a second
+// open (017, SPEC §9.4).
+func TestFetchBodyLargeStoresReducedText(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX")
+	h.mail.Append("INBOX", largeMultipartMessage("<big@test>"))
+	h.start()
+
+	msgs := h.cacheMessages("INBOX")
+	if len(msgs) != 1 {
+		t.Fatalf("cached %d messages, want 1", len(msgs))
+	}
+
+	if msgs[0].Size <= 2<<20 {
+		t.Fatalf("seeded message size = %d, want above 2 MiB", msgs[0].Size)
+	}
+
+	res, err := h.mgr.Submit(context.Background(), h.userID, NewFetchBodyJob(msgs[0].ID), func(ctx context.Context) error {
+		return h.mgr.Ensure(ctx, h.params())
+	})
+	if err != nil || res.Err != nil {
+		t.Fatalf("fetch body = %v / %v", res.Err, err)
+	}
+
+	h.readCache(func(c *store.Cache) {
+		m, merr := c.Message(context.Background(), msgs[0].ID)
+		if merr != nil {
+			t.Fatalf("Message: %v", merr)
+		}
+
+		if m.BodyState != store.BodyStateText {
+			t.Errorf("body_state = %q, want text", m.BodyState)
+		}
+
+		raw, ok, rerr := c.RawMessage(context.Background(), msgs[0].ID)
+		if rerr != nil || !ok {
+			t.Fatalf("RawMessage = ok %v err %v", ok, rerr)
+		}
+
+		if len(raw) > 2<<20 {
+			t.Errorf("reduced body = %d bytes, want under 2 MiB", len(raw))
+		}
+
+		if !strings.Contains(string(raw), "Hello big") {
+			t.Errorf("reduced body missing the text part: %q", raw)
+		}
+
+		if strings.Contains(string(raw), "blob.bin") {
+			t.Errorf("reduced body should not carry the attachment")
+		}
+	})
+}
+
+// TestFetchPartJobReturnsBytes proves JobFetchPart returns whole-message and part
+// bytes, and an over-cap part maps to ErrAttachmentTooLarge (017, plan §5).
+func TestFetchPartJobReturnsBytes(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX")
+	h.mail.Append("INBOX", rawWithAttachment("<att@test>", "Attachment"))
+	h.start()
+
+	msgs := h.cacheMessages("INBOX")
+	if len(msgs) != 1 {
+		t.Fatalf("cached %d messages, want 1", len(msgs))
+	}
+
+	whole, err := h.mgr.Submit(context.Background(), h.userID, NewFetchPartJob(msgs[0].ID, ""), func(ctx context.Context) error {
+		return h.mgr.Ensure(ctx, h.params())
+	})
+	if err != nil || whole.Err != nil {
+		t.Fatalf("whole fetch = %v / %v", whole.Err, err)
+	}
+
+	if !strings.Contains(string(whole.Bytes), "Hello with attachment") {
+		t.Errorf("whole bytes missing body: %q", whole.Bytes)
+	}
+
+	part, err := h.mgr.Submit(context.Background(), h.userID, NewFetchPartJob(msgs[0].ID, "2"), func(ctx context.Context) error {
+		return h.mgr.Ensure(ctx, h.params())
+	})
+	if err != nil || part.Err != nil {
+		t.Fatalf("part fetch = %v / %v", part.Err, err)
+	}
+
+	if !strings.HasPrefix(string(part.Bytes), "%PDF-1.4") {
+		t.Errorf("part bytes = %q, want the decoded PDF header", part.Bytes)
+	}
+
+	// A tiny cap maps the same fetch to ErrAttachmentTooLarge.
+	w := mustWorker(t, h)
+	w.cfg.AttachmentMaxBytes = 2
+	w.pool = imapc.NewPool(h.mail, h.params().IMAP, "[REDACTED_EMAIL]", "canary-password")
+	over := w.executeJob(context.Background(), NewFetchPartJob(msgs[0].ID, "2"))
+	if !errors.Is(over.Err, ErrAttachmentTooLarge) {
+		t.Errorf("over-cap error = %v, want ErrAttachmentTooLarge", over.Err)
+	}
+}
+
+// TestFetchPartJobKeepsFieldsOnRetry proves cloneJob copies MessageID and Part
+// so a retried part fetch targets the same message and part (017).
+func TestFetchPartJobKeepsFieldsOnRetry(t *testing.T) {
+	t.Parallel()
+
+	clone := cloneJob(NewFetchPartJob(99, "1.2"))
+	if clone.MessageID != 99 || clone.Part != "1.2" || clone.Kind != JobFetchPart {
+		t.Errorf("clone = %+v, want FetchPart(99, 1.2)", clone)
+	}
+}

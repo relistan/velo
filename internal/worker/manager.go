@@ -49,6 +49,9 @@ type Config struct {
 	Logger *slog.Logger
 	// IdleStop overrides the ten-minute idle window; zero uses the default.
 	IdleStop time.Duration
+	// AttachmentMaxBytes caps a part/whole-message fetch for downloads (017,
+	// SPEC §9.4); it comes from limits.attachment_mb. Zero uses a safe default.
+	AttachmentMaxBytes int64
 	// OnAuthFailure is called once when a worker's credentials are refused
 	// (§5.5). cmd/velo uses it to delete the user's sessions. It runs on the
 	// worker goroutine and must not block.
@@ -309,6 +312,7 @@ func cloneJob(j *Job) *Job {
 	clone.Parent = j.Parent
 	clone.Force = j.Force
 	clone.MessageID = j.MessageID
+	clone.Part = j.Part
 
 	return clone
 }

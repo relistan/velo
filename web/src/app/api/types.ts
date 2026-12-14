@@ -89,6 +89,10 @@ export interface ApiClient {
   addSenderImages(addr: string): Promise<void>;
   /** Stop always displaying remote images from this sender (SPEC.md §13.3). */
   removeSenderImages(addr: string): Promise<void>;
+  /** The attachment part URL for one cached part (017, SPEC.md §13.5). */
+  partURL(messageId: number, part: string): string;
+  /** The raw-message URL, with ?download=1 for the .eml (017). */
+  rawURL(messageId: number, download: boolean): string;
 }
 
 /** One cached folder (SPEC.md §14.2, 013). */

@@ -34,8 +34,11 @@ var (
 	// server between the cache lookup and the fetch (016).
 	ErrMessageGone = errors.New("worker: message is no longer on the server")
 	// ErrBodyTooLarge reports a raw message above the 2 MiB store cap (016,
-	// SPEC §9.4).
+	// SPEC §9.4) that also has no text part to reduce to.
 	ErrBodyTooLarge = errors.New("worker: message is too large to cache")
+	// ErrAttachmentTooLarge reports a part or whole-message fetch above the
+	// configured attachment cap (017).
+	ErrAttachmentTooLarge = errors.New("worker: attachment is too large")
 )
 
 // JobKind is the kind of folder mutation a job carries (013, plan §2.4).
@@ -52,6 +55,9 @@ const (
 	// JobFetchBody fetches MessageID's raw message on the foreground lane and
 	// stores it deflated (016, SPEC §9.4).
 	JobFetchBody
+	// JobFetchPart fetches one MIME part's bytes (or the whole message when Part
+	// is empty) and returns them on the reply (017).
+	JobFetchPart
 )
 
 // Job is one state-changing folder command routed to a user's worker (013, plan
@@ -72,6 +78,9 @@ type Job struct {
 	Force bool
 	// MessageID is the cache row id an on-open body fetch targets (016).
 	MessageID int64
+	// Part is the IMAP part path JobFetchPart targets ("1.2"); empty means the
+	// whole raw message (017).
+	Part string
 
 	result chan JobResult
 }
@@ -80,7 +89,9 @@ type Job struct {
 // the classified error, if any.
 type JobResult struct {
 	Folder store.CachedFolder
-	Err    error
+	// Bytes is the part or whole-message payload JobFetchPart returned (017).
+	Bytes []byte
+	Err   error
 }
 
 // newJob builds a job with its reply channel.
@@ -97,6 +108,16 @@ func NewJob(kind JobKind) *Job { return newJob(kind) }
 func NewFetchBodyJob(messageID int64) *Job {
 	j := newJob(JobFetchBody)
 	j.MessageID = messageID
+
+	return j
+}
+
+// NewFetchPartJob builds a part-bytes job for messageID. An empty part means
+// the whole raw message (017).
+func NewFetchPartJob(messageID int64, part string) *Job {
+	j := newJob(JobFetchPart)
+	j.MessageID = messageID
+	j.Part = part
 
 	return j
 }
@@ -131,6 +152,8 @@ func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
 		return w.deleteFolder(ctx, j)
 	case JobFetchBody:
 		return w.fetchBody(ctx, j.MessageID)
+	case JobFetchPart:
+		return w.fetchPart(ctx, j.MessageID, j.Part)
 	default:
 		return JobResult{Err: fmt.Errorf("worker: unknown job kind %d", j.Kind)}
 	}

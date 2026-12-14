@@ -35,7 +35,9 @@ export type RecordedCall =
   | { readonly kind: "renameFolder"; readonly id: number; readonly request: FolderRenameRequest }
   | { readonly kind: "deleteFolder"; readonly id: number; readonly force: boolean }
   | { readonly kind: "addSenderImages"; readonly addr: string }
-  | { readonly kind: "removeSenderImages"; readonly addr: string };
+  | { readonly kind: "removeSenderImages"; readonly addr: string }
+  | { readonly kind: "partURL"; readonly messageId: number; readonly part: string }
+  | { readonly kind: "rawURL"; readonly messageId: number; readonly download: boolean };
 
 // Literal strings the server sends, copied from SPEC.md §5.1 / §14.1 so a test
 // asserting them is asserting the contract, not the fake's convenience.
@@ -273,6 +275,17 @@ export class FakeApi implements ApiClient {
 
   async removeSenderImages(addr: string): Promise<void> {
     this.calls.push({ kind: "removeSenderImages", addr });
+  }
+
+  partURL(messageId: number, part: string): string {
+    this.calls.push({ kind: "partURL", messageId, part });
+    return `/api/messages/${encodeURIComponent(String(messageId))}/parts/${encodeURIComponent(part)}`;
+  }
+
+  rawURL(messageId: number, download: boolean): string {
+    this.calls.push({ kind: "rawURL", messageId, download });
+    const base = `/api/messages/${encodeURIComponent(String(messageId))}/raw`;
+    return download ? `${base}?download=1` : base;
   }
 
   /** senderCalls returns the recorded sender-allowlist calls. */

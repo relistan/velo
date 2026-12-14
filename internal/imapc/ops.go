@@ -132,8 +132,10 @@ func (c *conn) Fetch(ctx context.Context, uids UIDSet, opts *FetchOptions) ([]Me
 	fetchOpts := &imap.FetchOptions{UID: true}
 
 	var (
-		bodySection *imap.FetchItemBodySection
-		refsSection *imap.FetchItemBodySection
+		bodySection   *imap.FetchItemBodySection
+		partSection   *imap.FetchItemBodySection
+		refsSection   *imap.FetchItemBodySection
+		headerSection *imap.FetchItemBodySection
 	)
 
 	if opts != nil {
@@ -150,6 +152,20 @@ func (c *conn) Fetch(ctx context.Context, uids UIDSet, opts *FetchOptions) ([]Me
 			fetchOpts.BodySection = append(fetchOpts.BodySection, bodySection)
 		}
 
+		if len(opts.Part) > 0 {
+			partSection = &imap.FetchItemBodySection{
+				Part:      append([]int(nil), opts.Part...),
+				Specifier: imap.PartSpecifierMIME,
+				Peek:      true,
+			}
+			fetchOpts.BodySection = append(fetchOpts.BodySection, partSection)
+		}
+
+		if opts.Header {
+			headerSection = &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, Peek: true}
+			fetchOpts.BodySection = append(fetchOpts.BodySection, headerSection)
+		}
+
 		if opts.References {
 			refsSection = referencesSection()
 			fetchOpts.BodySection = append(fetchOpts.BodySection, refsSection)
@@ -163,7 +179,7 @@ func (c *conn) Fetch(ctx context.Context, uids UIDSet, opts *FetchOptions) ([]Me
 
 	msgs := make([]Message, 0, len(bufs))
 	for _, buf := range bufs {
-		msgs = append(msgs, toMessage(buf, bodySection, refsSection))
+		msgs = append(msgs, toMessage(buf, bodySection, partSection, refsSection, headerSection))
 	}
 
 	return msgs, nil

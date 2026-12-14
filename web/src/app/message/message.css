@@ -48,3 +48,101 @@
   border: 0;
   background: #ffffff;
 }
+
+/* Lightbox (017, SPEC §13.5): a full-screen image overlay. The image is the
+ * part endpoint, never a sender URL; the backdrop closes it. */
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+}
+
+.lightbox__backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  background: rgba(0, 0, 0, 0.72);
+  cursor: pointer;
+}
+
+.lightbox__figure {
+  position: relative;
+  margin: 0;
+  max-width: 92vw;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.lightbox__image {
+  max-width: 92vw;
+  max-height: 80vh;
+  object-fit: contain;
+  background: #ffffff;
+}
+
+.lightbox__caption {
+  color: #ffffff;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.lightbox__close {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  border-radius: 6px;
+  background: transparent;
+  color: #ffffff;
+  font: inherit;
+  padding: var(--space-2) var(--space-3);
+  cursor: pointer;
+}
+
+/* Attachments (017): the part list and download affordance. */
+.attachments {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.attachments__heading {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.attachments__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.attachments__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.attachments__name {
+  overflow-wrap: anywhere;
+}
+
+.attachments__action {
+  border: none;
+  background: transparent;
+  color: var(--color-link, #1a53ff);
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+}

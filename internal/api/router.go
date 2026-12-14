@@ -58,6 +58,9 @@ type Deps struct {
 	// ImageProxy signs /api/img URLs the body frame renders (016, SPEC §13.3,
 	// plan §2.3). 017 serves them; nil hides every remote image.
 	ImageProxy *imgproxy.Signer
+	// ImageFetch is the guarded remote-image fetch seam (017). The production
+	// implementation lives in internal/imgfetch; nil refuses every proxy request.
+	ImageFetch ImageFetch
 }
 
 // server is the assembled HTTP edge.
@@ -198,6 +201,12 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.serveThreadsRoute(w, r)
 	case isMessageHTMLPath(r.URL.Path):
 		s.serveMessageHTML(w, r)
+	case isMessagePartPath(r.URL.Path):
+		s.serveMessagePart(w, r)
+	case isMessageRawPath(r.URL.Path):
+		s.serveMessageRaw(w, r)
+	case r.URL.Path == "/api/img":
+		s.serveImageProxy(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/senders/"):
 		s.serveSendersRoute(w, r)
 	default:

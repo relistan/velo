@@ -221,6 +221,15 @@ type Message struct {
 	References []string
 	// BodyBytes is the raw RFC 5322 message when FetchOptions.Body was set.
 	BodyBytes []byte
+	// PartMIME is one MIME part's full entity (its headers and body) when
+	// FetchOptions.Part was set (017).
+	PartMIME []byte
+	// PartBytes is that part's body decoded from its Content-Transfer-Encoding
+	// (017), which is what a download serves.
+	PartBytes []byte
+	// HeaderBytes is the raw message header block when FetchOptions.Header was
+	// set (017).
+	HeaderBytes []byte
 }
 
 // Folder is one mailbox from LIST. Attributes are the raw IMAP attributes

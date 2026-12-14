@@ -172,3 +172,55 @@ func TestSetMessageBodyState(t *testing.T) {
 		t.Error("SetMessageBodyState(unknown) = nil error, want ErrNotFound")
 	}
 }
+
+// TestPutTextBodyRoundTrip proves PutTextBody deflates a reduced message, sets
+// body_state text, preserves bodies.text and round-trips through RawMessage
+// (017, plan §2.4, §5).
+func TestPutTextBodyRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	c := openTestCache(t)
+
+	id := seedBodyMessage(t, c)
+	ctx := context.Background()
+
+	if err := c.PutBody(ctx, id, Body{Text: "searchable words"}); err != nil {
+		t.Fatalf("PutBody: %v", err)
+	}
+
+	raw := []byte("Subject: Hi\r\n\r\n" + strings.Repeat("reduced text ", 100))
+	if err := c.PutTextBody(ctx, id, raw); err != nil {
+		t.Fatalf("PutTextBody: %v", err)
+	}
+
+	got, ok, err := c.RawMessage(ctx, id)
+	if err != nil || !ok || string(got) != string(raw) {
+		t.Errorf("RawMessage = (%q, %v, %v), want the reduced bytes", got, ok, err)
+	}
+
+	msg, err := c.Message(ctx, id)
+	if err != nil {
+		t.Fatalf("Message: %v", err)
+	}
+
+	if msg.BodyState != BodyStateText {
+		t.Errorf("body_state = %q, want text", msg.BodyState)
+	}
+
+	b, ok, err := c.Body(ctx, id)
+	if err != nil || !ok {
+		t.Fatalf("Body = %v, ok %v", err, ok)
+	}
+
+	if b.Text != "searchable words" {
+		t.Errorf("bodies.text = %q, want preserved", b.Text)
+	}
+
+	if len(b.Mime) >= len(raw) {
+		t.Errorf("stored mime %d bytes, want deflated below %d", len(b.Mime), len(raw))
+	}
+
+	if err := c.PutTextBody(ctx, 9999, raw); err == nil {
+		t.Error("PutTextBody(unknown) = nil, want ErrNotFound")
+	}
+}

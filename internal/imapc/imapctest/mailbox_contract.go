@@ -262,6 +262,60 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 		}
 	})
 
+	t.Run("fetch part returns exactly that part", func(t *testing.T) {
+		t.Parallel()
+
+		srv := newServer()
+		srv.SeedFolder(folder)
+		raw := []byte("From: Sender <[REDACTED_EMAIL]>\r\n" +
+			"To: Reader <[REDACTED_EMAIL]>\r\n" +
+			"Subject: two parts\r\n" +
+			"Date: Mon, 01 Jan 2024 10:00:00 +0000\r\n" +
+			"Message-ID: <part@test>\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: multipart/mixed; boundary=B\r\n" +
+			"\r\n" +
+			"--B\r\n" +
+			"Content-Type: text/plain; charset=utf-8\r\n" +
+			"\r\n" +
+			"body text\r\n" +
+			"--B\r\n" +
+			"Content-Type: application/octet-stream; name=\"a.bin\"\r\n" +
+			"Content-Disposition: attachment; filename=\"a.bin\"\r\n" +
+			"Content-Transfer-Encoding: base64\r\n" +
+			"\r\n" +
+			"aGVsbG8=\r\n" +
+			"--B--\r\n")
+		uid := srv.Append(folder, raw)
+		sess := open(t, srv)
+
+		if _, err := sess.Select(context.Background(), folder, nil); err != nil {
+			t.Fatalf("Select: %v", err)
+		}
+
+		msgs, err := sess.Fetch(context.Background(), imapc.UIDs(uid), &imapc.FetchOptions{Part: []int{2}})
+		if err != nil {
+			t.Fatalf("Fetch(part): %v", err)
+		}
+
+		if len(msgs) != 1 {
+			t.Fatalf("Fetch(part) = %d messages, want 1", len(msgs))
+		}
+
+		if !bytes.Contains(msgs[0].PartMIME, []byte("Content-Disposition: attachment")) {
+			t.Fatalf("part MIME = %q, want the attachment entity", msgs[0].PartMIME)
+		}
+
+		if string(msgs[0].PartBytes) != "hello" {
+			t.Fatalf("part bytes = %q, want decoded hello", msgs[0].PartBytes)
+		}
+
+		head, err := sess.Fetch(context.Background(), imapc.UIDs(uid), &imapc.FetchOptions{Header: true})
+		if err != nil || len(head) != 1 || !bytes.Contains(head[0].HeaderBytes, []byte("Subject: two parts")) {
+			t.Fatalf("Fetch(header) = %v / %v, want the header block", err, head)
+		}
+	})
+
 	t.Run("fetch body returns raw bytes", func(t *testing.T) {
 		t.Parallel()
 

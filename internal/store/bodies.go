@@ -104,6 +104,50 @@ func (c *Cache) RawMessage(ctx context.Context, messageRowID int64) ([]byte, boo
 	return raw, true, nil
 }
 
+// PutTextBody stores a reduced (text-only) RFC 5322 message for a cached
+// message, deflated, and marks body_state text in one transaction (017,
+// SPEC §9.4). Unlike PutRawMessage it preserves an existing bodies.text, so a
+// later open of an over-cap message never clobbers 029's searchable text. The
+// message row must exist.
+func (c *Cache) PutTextBody(ctx context.Context, messageRowID int64, raw []byte) error {
+	deflated, err := deflateBody(raw)
+	if err != nil {
+		return err
+	}
+
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: put text body: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO bodies (message_rowid, text, mime) VALUES (?, '', ?)
+		ON CONFLICT(message_rowid) DO UPDATE SET mime = excluded.mime`,
+		messageRowID, deflated); err != nil {
+		return fmt.Errorf("store: put text body: %w", err)
+	}
+
+	res, err := tx.ExecContext(ctx,
+		`UPDATE messages SET body_state = ? WHERE id = ?`, BodyStateText, messageRowID)
+	if err != nil {
+		return fmt.Errorf("store: put text body: %w", err)
+	}
+
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("store: put text body %d: %w", messageRowID, ErrNotFound)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: put text body: %w", err)
+	}
+
+	c.log.Info("store: cache text body saved", "user_hash", c.hash.prefix())
+
+	return nil
+}
+
 // SetMessageBodyState records the body state of a cached message.
 func (c *Cache) SetMessageBodyState(ctx context.Context, messageRowID int64, state string) error {
 	res, err := c.db.ExecContext(ctx,

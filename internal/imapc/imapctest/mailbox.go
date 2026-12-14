@@ -8,10 +8,12 @@ package imapctest
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
+	"mime/quotedprintable"
 	netmail "net/mail"
 	"sort"
 	"strings"
@@ -510,6 +512,15 @@ func buildMessage(snap *fakeMessage, opts *imapc.FetchOptions) imapc.Message {
 			msg.BodyBytes = append([]byte(nil), snap.raw...)
 		}
 
+		if len(opts.Part) > 0 {
+			msg.PartMIME = partEntity(snap.raw, opts.Part)
+			msg.PartBytes = decodePartEntity(msg.PartMIME)
+		}
+
+		if opts.Header {
+			msg.HeaderBytes = headerBlock(snap.raw)
+		}
+
 		if opts.References {
 			msg.References = parseReferences(snap.raw)
 		}
@@ -741,6 +752,125 @@ func matchesCriteria(msg *fakeMessage, c *imapc.SearchCriteria) bool {
 	}
 
 	return true
+}
+
+// partEntity returns a MIME part's headers plus its raw body, mirroring
+// BODY[part.MIME] (017). A [1] path on a non-multipart message is the whole
+// message entity.
+func partEntity(raw []byte, path []int) []byte {
+	msg, err := netmail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		return nil
+	}
+
+	body, _ := io.ReadAll(msg.Body)
+
+	return walkEntity(body, msg.Header, path)
+}
+
+// walkEntity descends a multipart tree to path, returning the target part's
+// full entity (its headers and body), mirroring BODY[part.MIME].
+func walkEntity(body []byte, h netmail.Header, path []int) []byte {
+	if len(path) == 0 {
+		return nil
+	}
+
+	mediaType, params, _ := mime.ParseMediaType(h.Get("Content-Type"))
+	if !strings.HasPrefix(mediaType, "multipart/") || params["boundary"] == "" {
+		if path[0] == 1 && len(path) == 1 {
+			return entityBytes(h, body)
+		}
+
+		return nil
+	}
+
+	mr := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+
+	for i := 1; ; i++ {
+		part, err := mr.NextPart()
+		if err != nil {
+			return nil
+		}
+
+		partBody, _ := io.ReadAll(part)
+
+		if i != path[0] {
+			continue
+		}
+
+		if len(path) == 1 {
+			return entityBytes(netmail.Header(part.Header), partBody)
+		}
+
+		return walkEntity(partBody, netmail.Header(part.Header), path[1:])
+	}
+}
+
+// entityBytes renders headers plus a blank line plus body.
+func entityBytes(h netmail.Header, body []byte) []byte {
+	var b strings.Builder
+	for k, vals := range h {
+		for _, v := range vals {
+			b.WriteString(k + ": " + v + "\r\n")
+		}
+	}
+	b.WriteString("\r\n")
+	b.Write(body)
+
+	return []byte(b.String())
+}
+
+// decodePartEntity decodes a MIME entity's body for PartBytes.
+func decodePartEntity(entity []byte) []byte {
+	msg, err := netmail.ReadMessage(bytes.NewReader(entity))
+	if err != nil {
+		return entity
+	}
+
+	body, err := io.ReadAll(msg.Body)
+	if err != nil {
+		return nil
+	}
+
+	switch strings.ToLower(strings.TrimSpace(msg.Header.Get("Content-Transfer-Encoding"))) {
+	case "base64":
+		clean := make([]byte, 0, len(body))
+		for _, b := range body {
+			if b != '\r' && b != '\n' && b != ' ' && b != '\t' {
+				clean = append(clean, b)
+			}
+		}
+
+		out, derr := base64.StdEncoding.DecodeString(string(clean))
+		if derr != nil {
+			return body
+		}
+
+		return out
+	case "quoted-printable":
+		out, derr := io.ReadAll(quotedprintable.NewReader(bytes.NewReader(body)))
+		if derr != nil {
+			return body
+		}
+
+		return out
+	default:
+		return body
+	}
+}
+
+// headerBlock returns the raw header block of a message (through the blank
+// line), mirroring BODY.PEEK[HEADER].
+func headerBlock(raw []byte) []byte {
+	if idx := bytes.Index(raw, []byte("\r\n\r\n")); idx >= 0 {
+		return append([]byte(nil), raw[:idx+4]...)
+	}
+
+	if idx := bytes.Index(raw, []byte("\n\n")); idx >= 0 {
+		return append([]byte(nil), raw[:idx+2]...)
+	}
+
+	return append([]byte(nil), raw...)
 }
 
 // parseEnvelope builds an imapc.Envelope from raw message bytes.

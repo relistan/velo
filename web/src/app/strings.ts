@@ -40,6 +40,13 @@ export const strings = {
     displayImages: "Display images below",
     alwaysFrom: "Always display images from",
     showImagesError: "Couldn't load this message.",
+    attachmentsHeading: "Attachments",
+    openImage: "Preview image",
+    downloadAttachment: "Download",
+    showOriginal: "Show original",
+    downloadMessage: "Download message",
+    closeLightbox: "Close preview",
+    lightboxLabel: "Image preview",
   },
 
   signIn: {

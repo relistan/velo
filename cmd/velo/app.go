@@ -17,6 +17,7 @@ import (
 	"velo/internal/config"
 	"velo/internal/discover"
 	"velo/internal/imapc"
+	"velo/internal/imgfetch"
 	"velo/internal/imgproxy"
 	"velo/internal/netguard"
 	"velo/internal/random"
@@ -40,6 +41,7 @@ type app struct {
 	disc       *discover.Service
 	workers    *worker.Manager
 	imageProxy *imgproxy.Signer
+	imgFetch   api.ImageFetch
 	trusted    []netip.Prefix
 }
 
@@ -80,11 +82,12 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 	factory := imapc.NewFactory(conn)
 
 	workers := worker.New(worker.Config{
-		Paths:  st.Paths(),
-		Roles:  st,
-		Opener: factory,
-		Clock:  clock,
-		Logger: slog.Default(),
+		Paths:              st.Paths(),
+		Roles:              st,
+		Opener:             factory,
+		Clock:              clock,
+		Logger:             slog.Default(),
+		AttachmentMaxBytes: int64(cfg.Limits.AttachmentMB) << 20,
 		OnAuthFailure: func(ctx context.Context, userID int64) {
 			// SPEC §5.5: a refused password ends every session for the user. The
 			// worker stops; cookie auth then fails naturally on the next request.
@@ -123,6 +126,10 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 	// secret yields a signer that declines every URL rather than a weak one.
 	imgProxy := newImageProxySigner(context.Background(), st)
 
+	// The fetcher enforces the guard's address rules, the clock-driven 10 s
+	// deadline and the 10 MiB cap for /api/img (017).
+	imgFetch := imgfetch.New(conn, clock).Fetch
+
 	// Sign-in is the only authenticated moment today, so it is the worker's
 	// start hook (SPEC §7; 013 adds first-request start). The plaintext password
 	// reaches the worker only through the event (SPEC §5.2).
@@ -142,6 +149,7 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 		disc:       discover.New(net.DefaultResolver),
 		workers:    workers,
 		imageProxy: imgProxy,
+		imgFetch:   imgFetch,
 		trusted:    trusted,
 	}, nil
 }
@@ -245,6 +253,7 @@ func (a *app) edgeDeps(clock api.Clock, logger *slog.Logger) api.Deps {
 		Logger:             logger,
 		AllowCustomServers: allowCustom,
 		ImageProxy:         a.imageProxy,
+		ImageFetch:         a.imgFetch,
 	}
 }
 

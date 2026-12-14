@@ -169,8 +169,10 @@ func (s *server) serveMessageHTML(w http.ResponseWriter, r *http.Request) {
 }
 
 // loadRawMessage returns the cached raw message, fetching it on the worker's
-// foreground lane when it is absent or not full (SPEC §9.4). It writes the
-// matching error document and reports false when the body cannot be produced.
+// foreground lane when it is absent or not renderable (SPEC §9.4). A full or
+// text-only body is renderable; only too-large is not (017, plan §2.4). It
+// writes the matching error document and reports false when the body cannot be
+// produced.
 func (s *server) loadRawMessage(
 	w http.ResponseWriter, r *http.Request, user store.User, authed auth.Authenticated, id int64,
 ) ([]byte, store.CachedMessage, bool) {
@@ -179,7 +181,7 @@ func (s *server) loadRawMessage(
 		return nil, store.CachedMessage{}, false
 	}
 
-	if msg.BodyState == store.BodyStateFull {
+	if msg.BodyState == store.BodyStateFull || msg.BodyState == store.BodyStateText {
 		if raw, have, err := s.readRaw(w, r, user, id); err == nil && have {
 			return raw, msg, true
 		}

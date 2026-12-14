@@ -109,6 +109,15 @@ export class HttpApiClient implements ApiClient {
     await this.readBody(response);
   }
 
+  partURL(messageId: number, part: string): string {
+    return `/api/messages/${encodeURIComponent(String(messageId))}/parts/${encodeURIComponent(part)}`;
+  }
+
+  rawURL(messageId: number, download: boolean): string {
+    const base = `/api/messages/${encodeURIComponent(String(messageId))}/raw`;
+    return download ? `${base}?download=1` : base;
+  }
+
   async addSenderImages(addr: string): Promise<void> {
     const response = await this.request(`/api/senders/${encodeURIComponent(addr)}/images`, {
       method: "POST",

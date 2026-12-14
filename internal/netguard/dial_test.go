@@ -269,3 +269,62 @@ func TestDialTLSClassification(t *testing.T) {
 		}
 	})
 }
+
+// TestDialFetchAddressRules proves the image-proxy dial applies only the guard's
+// address rules: a private or mixed answer is refused even with
+// AllowPrivateNetworks and AllowedHosts set, and a global answer is dialed by
+// address (017, plan §2.3, §5).
+func TestDialFetchAddressRules(t *testing.T) {
+	t.Parallel()
+
+	policy := Policy{
+		AllowedHosts:         []string{"*"},
+		AllowedPorts:         []int{80, 443},
+		AllowPrivateNetworks: true,
+	}
+
+	t.Run("private answer refused", func(t *testing.T) {
+		t.Parallel()
+
+		resolver := netguardtest.NewFakeResolver().Set("img.example.test", netip.MustParseAddr("10.0.0.1"))
+		dialer := netguardtest.NewFakeDialer()
+		c := New(Config{Resolver: resolver, Dialer: dialer, Policy: policy})
+
+		if _, err := c.DialFetchPlain(context.Background(), "img.example.test", 80); !errors.Is(err, ErrRefused) {
+			t.Fatalf("DialFetchPlain(private) = %v, want ErrRefused", err)
+		}
+
+		if len(dialer.Dialed()) != 0 {
+			t.Errorf("dialed %v, want no dial", dialer.Dialed())
+		}
+	})
+
+	t.Run("mixed answer refused", func(t *testing.T) {
+		t.Parallel()
+
+		resolver := netguardtest.NewFakeResolver().Set("img.example.test",
+			netip.MustParseAddr("93.184.216.34"), netip.MustParseAddr("192.168.1.1"))
+		dialer := netguardtest.NewFakeDialer()
+		c := New(Config{Resolver: resolver, Dialer: dialer, Policy: policy})
+
+		if _, err := c.DialFetchPlain(context.Background(), "img.example.test", 80); !errors.Is(err, ErrRefused) {
+			t.Fatalf("DialFetchPlain(mixed) = %v, want ErrRefused", err)
+		}
+	})
+
+	t.Run("global answer dialed by address", func(t *testing.T) {
+		t.Parallel()
+
+		resolver := netguardtest.NewFakeResolver().Set("img.example.test", netip.MustParseAddr("93.184.216.34"))
+		dialer := netguardtest.NewFakeDialer()
+		c := New(Config{Resolver: resolver, Dialer: dialer, Policy: policy})
+
+		if _, err := c.DialFetchPlain(context.Background(), "img.example.test", 80); err != nil {
+			t.Fatalf("DialFetchPlain(global) = %v", err)
+		}
+
+		if got := dialer.Dialed(); len(got) != 1 || got[0] != "93.184.216.34:80" {
+			t.Errorf("dialed %v, want 93.184.216.34:80", got)
+		}
+	})
+}

@@ -103,6 +103,14 @@ type FetchOptions struct {
 	ModSeq        bool
 	// Body requests the raw RFC 5322 message bytes.
 	Body bool
+	// Part selects one MIME part by its IMAP path (017). When non-empty the
+	// fetch returns that part's decoded body in Message.PartBytes instead of
+	// the whole message.
+	Part []int
+	// Header requests only the message header block (BODY.PEEK[HEADER]) in
+	// Message.HeaderBytes, so a >2 MiB open can build a reduced body without
+	// fetching the whole message (017).
+	Header bool
 	// References requests the References header (never a failure when absent).
 	References bool
 	// ChangedSince limits the fetch to messages with a higher MODSEQ

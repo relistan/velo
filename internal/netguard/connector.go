@@ -181,3 +181,58 @@ func (c *Connector) vet(ctx context.Context, host string, port int, trusted bool
 
 	return netip.AddrPortFrom(addrs[0].Unmap(), uint16(port)), nil
 }
+
+// DialFetch connects to host:port for the image proxy (017, SPEC §13.3). It
+// applies the guard's **address** rules only: it ignores AllowedHosts,
+// AllowedPorts and AllowPrivateNetworks, because those are mail-server policy
+// (§6.3), not image-proxy policy. It resolves the host once, refuses any
+// non-global answer unconditionally, dials the vetted address and completes a
+// certificate-verified TLS handshake against the operator's trust pool. The
+// caller supplies the scheme's default port (80/443).
+func (c *Connector) DialFetch(ctx context.Context, host string, port int) (net.Conn, error) {
+	addrs, err := c.resolver.LookupNetIP(ctx, "ip", host)
+	if err != nil || len(addrs) == 0 {
+		return nil, ErrRefused
+	}
+
+	for _, addr := range addrs {
+		if !isGlobal(addr) {
+			return nil, ErrRefused
+		}
+	}
+
+	addrport := netip.AddrPortFrom(addrs[0].Unmap(), uint16(port))
+
+	conn, err := c.dialer.DialContext(ctx, "tcp", addrport.String())
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrDial, err)
+	}
+
+	return c.handshake(ctx, conn, host)
+}
+
+// DialFetchPlain connects to host:port for an http (not https) image-proxy
+// fetch. Like DialFetch it applies only the guard's address rules, resolves
+// once, refuses any non-global answer and dials the vetted address; it performs
+// no TLS handshake because the scheme is plain http.
+func (c *Connector) DialFetchPlain(ctx context.Context, host string, port int) (net.Conn, error) {
+	addrs, err := c.resolver.LookupNetIP(ctx, "ip", host)
+	if err != nil || len(addrs) == 0 {
+		return nil, ErrRefused
+	}
+
+	for _, addr := range addrs {
+		if !isGlobal(addr) {
+			return nil, ErrRefused
+		}
+	}
+
+	addrport := netip.AddrPortFrom(addrs[0].Unmap(), uint16(port))
+
+	conn, err := c.dialer.DialContext(ctx, "tcp", addrport.String())
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrDial, err)
+	}
+
+	return conn, nil
+}

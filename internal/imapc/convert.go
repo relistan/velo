@@ -2,8 +2,11 @@ package imapc
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"mime/quotedprintable"
 	"sort"
 	"strings"
 
@@ -212,7 +215,10 @@ func toBodyStructure(bs imap.BodyStructure) *BodyStructure {
 // toMessage converts a fetched message buffer into Velo's Message. bodySection
 // and refsSection are the exact sections requested, so the right bytes are
 // picked out of a buffer that may carry several sections.
-func toMessage(buf *imapclient.FetchMessageBuffer, bodySection, refsSection *imap.FetchItemBodySection) Message {
+func toMessage(
+	buf *imapclient.FetchMessageBuffer,
+	bodySection, partSection, refsSection, headerSection *imap.FetchItemBodySection,
+) Message {
 	msg := Message{
 		UID:          UID(buf.UID),
 		SeqNum:       buf.SeqNum,
@@ -228,11 +234,73 @@ func toMessage(buf *imapclient.FetchMessageBuffer, bodySection, refsSection *ima
 		msg.BodyBytes = append([]byte(nil), buf.FindBodySection(bodySection)...)
 	}
 
+	if partSection != nil {
+		msg.PartMIME = append([]byte(nil), buf.FindBodySection(partSection)...)
+		msg.PartBytes = decodePartBody(msg.PartMIME)
+	}
+
+	if headerSection != nil {
+		msg.HeaderBytes = append([]byte(nil), buf.FindBodySection(headerSection)...)
+	}
+
 	if refsSection != nil {
 		msg.References = parseHeaderValues(buf.FindBodySection(refsSection), "References")
 	}
 
 	return msg
+}
+
+// decodePartBody strips a MIME entity's header block and decodes its body from
+// Content-Transfer-Encoding (base64 or quoted-printable) so a download serves the
+// original bytes. A body that cannot be decoded is returned as-is.
+func decodePartBody(entity []byte) []byte {
+	if len(entity) == 0 {
+		return nil
+	}
+
+	msg, err := gomail.ReadMessage(bytes.NewReader(entity))
+	if err != nil {
+		return append([]byte(nil), entity...)
+	}
+
+	body, err := io.ReadAll(msg.Body)
+	if err != nil {
+		return nil
+	}
+
+	return decodeTransfer(msg.Header, body)
+}
+
+// headerGetter is the Get method net/mail.Header and textproto.MIMEHeader share.
+type headerGetter interface{ Get(string) string }
+
+// decodeTransfer reverses a body's Content-Transfer-Encoding.
+func decodeTransfer(h headerGetter, body []byte) []byte {
+	switch strings.ToLower(strings.TrimSpace(h.Get("Content-Transfer-Encoding"))) {
+	case "base64":
+		clean := make([]byte, 0, len(body))
+		for _, b := range body {
+			if b != '\r' && b != '\n' && b != ' ' && b != '\t' {
+				clean = append(clean, b)
+			}
+		}
+
+		out, err := base64.StdEncoding.DecodeString(string(clean))
+		if err != nil {
+			return body
+		}
+
+		return out
+	case "quoted-printable":
+		out, err := io.ReadAll(quotedprintable.NewReader(bytes.NewReader(body)))
+		if err != nil {
+			return body
+		}
+
+		return out
+	default:
+		return body
+	}
 }
 
 // parseHeaderValues extracts the unfolded values of one header field from a raw

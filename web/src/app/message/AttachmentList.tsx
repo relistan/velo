@@ -1,0 +1,71 @@
+import type { JSX } from "preact";
+import { useState } from "preact/hooks";
+import { strings } from "../strings";
+import {
+  attachmentLabel,
+  isImagePart,
+  openLightbox,
+  partURL,
+  rawURL,
+  type LightboxState,
+  type PartMeta,
+} from "./attachments";
+import { Lightbox } from "./Lightbox";
+import "./message.css";
+
+// AttachmentList is the download/preview affordance for one message's parts (017,
+// SPEC §13.5). 018 supplies the part list as props. Every URL comes from the
+// pure helpers, so no sender value can become a direct link; an image opens in
+// the Lightbox, everything else downloads.
+export interface AttachmentListProps {
+  readonly messageId: number;
+  readonly parts: readonly PartMeta[];
+}
+
+/** AttachmentList renders the part list plus the raw message download. */
+export function AttachmentList(props: AttachmentListProps): JSX.Element {
+  const { messageId, parts } = props;
+  const [lightbox, setLightbox] = useState<LightboxState>({ open: false, part: null });
+
+  return (
+    <section class="attachments" aria-label={strings.message.attachmentsHeading}>
+      <h2 class="attachments__heading">{strings.message.attachmentsHeading}</h2>
+      <ul class="attachments__list">
+        {parts.map((part) => (
+          <li key={part.part} class="attachments__item">
+            <span class="attachments__name">{attachmentLabel(part)}</span>
+            {isImagePart(part) ? (
+              <button
+                type="button"
+                class="attachments__action"
+                onClick={() => setLightbox(openLightbox(part))}
+              >
+                {strings.message.openImage}
+              </button>
+            ) : (
+              <a class="attachments__action" href={partURL(messageId, part.part)} download>
+                {strings.message.downloadAttachment}
+              </a>
+            )}
+          </li>
+        ))}
+      </ul>
+      <p class="attachments__raw">
+        <a href={rawURL(messageId, false)} target="_blank" rel="noopener noreferrer">
+          {strings.message.showOriginal}
+        </a>
+        {" · "}
+        <a href={rawURL(messageId, true)} download>
+          {strings.message.downloadMessage}
+        </a>
+      </p>
+      {lightbox.open && lightbox.part !== null ? (
+        <Lightbox
+          messageId={messageId}
+          part={lightbox.part}
+          onClose={() => setLightbox({ open: false, part: null })}
+        />
+      ) : null}
+    </section>
+  );
+}
