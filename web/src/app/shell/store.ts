@@ -7,10 +7,25 @@
 // changes, parses the route, and requests/renders the matching page.
 
 import { computed, signal, type Signal } from "@preact/signals";
-import type { ApiClient, ApiError, FoldersResponse, SessionResponse, ThreadsResponse } from "../api/types";
+import type {
+  ApiClient,
+  ApiError,
+  FoldersResponse,
+  SessionResponse,
+  ThreadDetail,
+  ThreadDetailQuery,
+  ThreadsResponse,
+} from "../api/types";
 import type { Clock } from "../clock";
 import { formatRoute, parseRoute, type Route } from "../router/routes";
 import type { Navigation } from "../router/navigation";
+
+/** DetailState is what the conversation area renders (018). */
+export type DetailState =
+  | { readonly kind: "loading" }
+  | { readonly kind: "ready"; readonly detail: ThreadDetail }
+  | { readonly kind: "syncing"; readonly message: string }
+  | { readonly kind: "error"; readonly message: string };
 
 /** ListState is what the list area renders. */
 export type ListState =
@@ -40,6 +55,8 @@ export interface ShellStore {
   readonly folders: Signal<FoldersResponse | null>;
   readonly route: Signal<Route>;
   readonly listState: Signal<ListState>;
+  /** detailState is what the conversation area renders when a key is open. */
+  readonly detailState: Signal<DetailState>;
   /** title is the document title the shell shows (e.g. "Inbox (12) – Velo"). */
   readonly title: Signal<string>;
   /** navCollapsed is the menu button's state (nav hidden when true). */
@@ -56,6 +73,12 @@ export interface ShellStore {
   refresh(): Promise<void>;
   /** dispose unsubscribes from navigation. */
   dispose(): void;
+}
+
+/** The cache key for one conversation detail: key + view + folder. */
+function detailKey(key: string, query: ThreadDetailQuery): string {
+  const view = query.view === "folder" ? `folder:${query.folder ?? ""}` : query.view;
+  return `detail|${key}|${view}`;
 }
 
 /** The cache key for one list page: view + folder + page + size + row shape. */
@@ -75,9 +98,11 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   const folders = signal<FoldersResponse | null>(null);
   const route = signal<Route>(parseRoute(deps.navigation.path()));
   const listState = signal<ListState>({ kind: "loading" });
+  const detailState = signal<DetailState>({ kind: "loading" });
   const navCollapsed = signal(false);
 
   const cache = new Map<string, ThreadsResponse>();
+  const detailCache = new Map<string, ThreadDetail>();
   // A per-key request sequence: a response is applied only if it is the latest
   // for its key, so two quick refreshes cannot apply out of order (§3).
   const sequences = new Map<string, number>();
@@ -134,6 +159,70 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
 
     listState.value = { kind: "error", message: apiErr.message ?? "" };
+  };
+
+  const handleDetailError = (err: unknown): void => {
+    if (isSignedOut(err)) {
+      signedOutOnce();
+      return;
+    }
+
+    const apiErr = err as Partial<ApiError>;
+    if (apiErr.status === 503 && apiErr.code === "syncing") {
+      detailState.value = { kind: "syncing", message: apiErr.message ?? "" };
+      return;
+    }
+
+    detailState.value = { kind: "error", message: apiErr.message ?? "" };
+  };
+
+  // detailQueryFor builds the same view/folder the list uses, so an open from
+  // Spam or a folder scopes the detail request too (plan §4.4).
+  const detailQueryFor = (current: Route): ThreadDetailQuery => {
+    const base = { view: current.view } as const;
+    if (current.view !== "folder") {
+      return base;
+    }
+
+    const resolved = resolveFolderId(current.folderName, folders.value);
+    return resolved === undefined ? base : { ...base, folder: resolved };
+  };
+
+  const loadDetail = async (current: Route, useCache: boolean): Promise<void> => {
+    const key = current.threadKey;
+    if (key === undefined) {
+      return;
+    }
+
+    const query = detailQueryFor(current);
+    const cacheKey = detailKey(key, query);
+
+    if (useCache) {
+      const hit = detailCache.get(cacheKey);
+      if (hit !== undefined) {
+        detailState.value = { kind: "ready", detail: hit };
+        return;
+      }
+    }
+
+    const gen = generation;
+    detailState.value = { kind: "loading" };
+
+    try {
+      const detail = await deps.api.thread(key, query);
+      if (generation !== gen) {
+        return;
+      }
+
+      detailCache.set(cacheKey, detail);
+      detailState.value = { kind: "ready", detail };
+    } catch (err) {
+      if (generation !== gen) {
+        return;
+      }
+
+      handleDetailError(err);
+    }
   };
 
   const queryFor = (current: Route): Parameters<ApiClient["threads"]>[0] => {
@@ -203,6 +292,12 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     generation++;
     route.value = next;
     syncTitle();
+
+    if (next.threadKey !== undefined) {
+      await loadDetail(next, useCache);
+      return;
+    }
+
     await loadList(next, useCache);
   };
 
@@ -255,6 +350,11 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   };
 
   const refresh = async (): Promise<void> => {
+    if (route.value.threadKey !== undefined) {
+      await loadDetail(route.value, false);
+      return;
+    }
+
     await loadList(route.value, false);
   };
 
@@ -265,6 +365,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     folders,
     route,
     listState,
+    detailState,
     title,
     navCollapsed,
     toggleNav: () => {

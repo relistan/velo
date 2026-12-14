@@ -34,6 +34,22 @@ export const strings = {
     foldersHeading: "Folders",
   },
 
+  conversation: {
+    back: "Back",
+    olderMessages: "older messages",
+    oneOlderMessage: "older message",
+    from: "From",
+    to: "To",
+    cc: "Cc",
+    replyTo: "Reply-To",
+    date: "Date",
+    noSubject: "(no subject)",
+    loading: "Loading conversation…",
+    error: "Couldn't load this conversation.",
+    empty: "This conversation is empty.",
+    folderMarker: "In folder",
+  },
+
   message: {
     iframeTitle: "Message body",
     imagesHidden: "Images in this message are hidden.",

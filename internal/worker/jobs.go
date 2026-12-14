@@ -58,6 +58,8 @@ const (
 	// JobFetchPart fetches one MIME part's bytes (or the whole message when Part
 	// is empty) and returns them on the reply (017).
 	JobFetchPart
+	// JobMarkRead adds \Seen to the conversation's unread message rows (018).
+	JobMarkRead
 )
 
 // Job is one state-changing folder command routed to a user's worker (013, plan
@@ -81,6 +83,9 @@ type Job struct {
 	// Part is the IMAP part path JobFetchPart targets ("1.2"); empty means the
 	// whole raw message (017).
 	Part string
+	// MessageIDs is the conversation's unread cache row ids JobMarkRead targets
+	// (018).
+	MessageIDs []int64
 
 	result chan JobResult
 }
@@ -122,6 +127,15 @@ func NewFetchPartJob(messageID int64, part string) *Job {
 	return j
 }
 
+// NewMarkReadJob builds a mark-read-on-open job for the conversation's unread
+// message row ids (018, plan §2.3).
+func NewMarkReadJob(ids []int64) *Job {
+	j := newJob(JobMarkRead)
+	j.MessageIDs = append([]int64(nil), ids...)
+
+	return j
+}
+
 // enqueue hands j to the loop and pokes its wake channel. It reports false only
 // when the worker has stopped, so the caller can fail the request rather than
 // block forever (013, plan §3).
@@ -154,6 +168,8 @@ func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
 		return w.fetchBody(ctx, j.MessageID)
 	case JobFetchPart:
 		return w.fetchPart(ctx, j.MessageID, j.Part)
+	case JobMarkRead:
+		return w.markRead(ctx, j.MessageIDs)
 	default:
 		return JobResult{Err: fmt.Errorf("worker: unknown job kind %d", j.Kind)}
 	}

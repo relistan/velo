@@ -136,6 +136,7 @@ type fakeWorkers struct {
 	ensured   []worker.StartParams
 	exec      func(*worker.Job) worker.JobResult
 	submitErr error
+	jobs      []*worker.Job
 }
 
 func (f *fakeWorkers) Touch(userID int64) {
@@ -157,6 +158,10 @@ func (f *fakeWorkers) Ensure(_ context.Context, p worker.StartParams) error {
 func (f *fakeWorkers) Submit(
 	_ context.Context, _ int64, j *worker.Job, _ func(context.Context) error,
 ) (worker.JobResult, error) {
+	f.mu.Lock()
+	f.jobs = append(f.jobs, j)
+	f.mu.Unlock()
+
 	if f.submitErr != nil {
 		return worker.JobResult{}, f.submitErr
 	}
@@ -174,6 +179,14 @@ func (f *fakeWorkers) touchedCount() int {
 	defer f.mu.Unlock()
 
 	return len(f.touched)
+}
+
+// submittedJobs returns the jobs submitted so far.
+func (f *fakeWorkers) submittedJobs() []*worker.Job {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]*worker.Job(nil), f.jobs...)
 }
 
 // ensuredCount returns how many Ensure calls were made.

@@ -3,7 +3,7 @@ import { FakeApi } from "../../testing/FakeApi";
 import { FakeClock } from "../../testing/FakeClock";
 import { FakeNavigation } from "../../testing/FakeNavigation";
 import { createShellStore } from "./store";
-import type { SessionResponse, ThreadsResponse } from "../api/types";
+import type { SessionResponse, ThreadDetail, ThreadsResponse } from "../api/types";
 
 // The shell store owns the session, folders and the bounded page cache (014,
 // plan §2.4). These are direct unit tests: navigation, caching, out-of-order
@@ -264,6 +264,51 @@ describe("createShellStore", () => {
 
     await store.refresh();
     expect(store.listState.value.kind).toBe("ready");
+    store.dispose();
+  });
+});
+
+describe("createShellStore conversation detail", () => {
+  function emptyDetail(key: string): ThreadDetail {
+    return {
+      key,
+      subject: "Subject",
+      folders: [],
+      messages: [],
+      unread: false,
+      starred: false,
+      hasAttachment: false,
+    };
+  }
+
+  it("caches the detail so reopening from Back sends no second request", async () => {
+    const api = new FakeApi()
+      .onFolders({ folders: [], delim: "/" })
+      .onThreads("inbox", page(1, "hello"))
+      .onThreadDetail("k1", emptyDetail("k1"));
+    const nav = new FakeNavigation("/inbox");
+    const store = newStore(api, nav);
+
+    await store.showRoute({ view: "inbox", page: 1, threadKey: "k1" });
+    expect(store.detailState.value.kind).toBe("ready");
+
+    await store.showRoute({ view: "inbox", page: 1 });
+    await store.showRoute({ view: "inbox", page: 1, threadKey: "k1" });
+
+    expect(api.threadCalls()).toHaveLength(1);
+    store.dispose();
+  });
+
+  it("recovers from a detail 404 as an error state", async () => {
+    const api = new FakeApi()
+      .onFolders({ folders: [], delim: "/" })
+      .onThreadDetailError({ status: 404, code: "not_found", message: "gone" });
+    const nav = new FakeNavigation("/inbox/missing");
+    const store = newStore(api, nav);
+
+    await store.start();
+
+    expect(store.detailState.value.kind).toBe("error");
     store.dispose();
   });
 });

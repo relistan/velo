@@ -1,0 +1,80 @@
+/* The conversation view (018). Typography and colour come from the tokens; the
+ * full responsive/density pass is 033. */
+.conversation {
+  padding: var(--space-3) var(--space-4);
+}
+
+.conversation__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.conversation__back {
+  border: 1px solid var(--color-border);
+  background: transparent;
+  color: var(--color-text);
+  border-radius: 4px;
+  padding: var(--space-1) var(--space-2);
+  cursor: pointer;
+}
+
+.conversation__subject {
+  flex: 1 1 auto;
+  font-size: 18px;
+  margin: 0;
+}
+
+.conversation__folders {
+  display: inline-flex;
+  gap: var(--space-1);
+}
+
+.conversation__folder {
+  font-size: 12px;
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  padding: 0 var(--space-2);
+}
+
+.conversation__divider {
+  margin: var(--space-2) 0;
+  padding: var(--space-1) 0;
+  color: var(--color-text-muted);
+  border-top: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
+  text-align: center;
+  font-size: 13px;
+}
+
+.conversation-message {
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  margin-bottom: var(--space-3);
+  overflow: hidden;
+}
+
+.conversation-message--unread {
+  border-left: 3px solid var(--color-accent, #3b6fd4);
+}
+
+.conversation-message__header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+  font-size: 13px;
+}
+
+.conversation-message__date {
+  margin-left: auto;
+  color: var(--color-text-muted);
+}
+
+.conversation-message__label {
+  color: var(--color-text-muted);
+}

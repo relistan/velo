@@ -8,6 +8,8 @@ import type {
   FoldersResponse,
   SignInRequest,
   SignInResponse,
+  ThreadDetail,
+  ThreadDetailQuery,
   ThreadsQuery,
   ThreadsResponse,
   SessionResponse,
@@ -76,6 +78,20 @@ export class HttpApiClient implements ApiClient {
     const response = await this.request(`/api/threads?${params.toString()}`, { method: "GET" });
 
     return (await this.readBody(response)) as ThreadsResponse;
+  }
+
+  async thread(key: string, query: ThreadDetailQuery): Promise<ThreadDetail> {
+    const params = new URLSearchParams({ view: query.view });
+    if (query.folder !== undefined) {
+      params.set("folder", String(query.folder));
+    }
+
+    const response = await this.request(
+      `/api/threads/${encodeURIComponent(key)}?${params.toString()}`,
+      { method: "GET" },
+    );
+
+    return (await this.readBody(response)) as ThreadDetail;
   }
 
   async createFolder(req: FolderCreateRequest): Promise<FolderMutationResponse> {

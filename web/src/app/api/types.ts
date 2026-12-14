@@ -82,6 +82,8 @@ export interface ApiClient {
   discover(email: string): Promise<DiscoverResponse>;
   folders(): Promise<FoldersResponse>;
   threads(view: ThreadsQuery): Promise<ThreadsResponse>;
+  /** The conversation detail for key under the current view/folder (018). */
+  thread(key: string, query: ThreadDetailQuery): Promise<ThreadDetail>;
   createFolder(req: FolderCreateRequest): Promise<FolderMutationResponse>;
   renameFolder(id: number, req: FolderRenameRequest): Promise<FolderMutationResponse>;
   deleteFolder(id: number, force: boolean): Promise<void>;
@@ -152,18 +154,65 @@ export interface MessageSummary {
   readonly hasAttachment: boolean;
 }
 
+/** The role/folder view vocabulary (SPEC.md §8.3). */
+export type ViewKind = "inbox" | "starred" | "sent" | "drafts" | "spam" | "trash" | "all" | "folder";
+
 /** A thread-list query (SPEC.md §8.3, §14.2). */
 export interface ThreadsQuery {
-  readonly view: "inbox" | "starred" | "sent" | "drafts" | "spam" | "trash" | "all" | "folder";
+  readonly view: ViewKind;
   readonly folder?: number;
   readonly page?: number;
   readonly size?: number;
+}
+
+/** The detail request's view/folder, mirroring the list (018, plan §2.2). */
+export interface ThreadDetailQuery {
+  readonly view: ViewKind;
+  readonly folder?: number;
 }
 
 /** The GET /api/threads answer: total plus one page of items. */
 export interface ThreadsResponse {
   readonly total: number;
   readonly items: (ThreadSummary | MessageSummary)[];
+}
+
+/** One part listing on a detail message (018, SPEC §13.5). */
+export interface DetailPart {
+  readonly part: string;
+  readonly filename: string;
+  readonly contentType: string;
+  readonly size: number;
+  readonly contentId: string;
+  readonly inline: boolean;
+}
+
+/** One de-duplicated conversation member, oldest-first (018, plan §2.1). */
+export interface DetailMessage {
+  readonly id: number;
+  readonly from: Participant;
+  readonly to: Participant[];
+  readonly cc: Participant[];
+  readonly replyTo: string;
+  readonly subject: string;
+  readonly snippet: string;
+  readonly date: string;
+  readonly folders: ThreadFolderChip[];
+  readonly unread: boolean;
+  readonly starred: boolean;
+  readonly hasAttachment: boolean;
+  readonly parts: DetailPart[];
+}
+
+/** The GET /api/threads/{key} answer: one conversation (018, plan §2.1). */
+export interface ThreadDetail {
+  readonly key: string;
+  readonly subject: string;
+  readonly folders: ThreadFolderChip[];
+  readonly messages: DetailMessage[];
+  readonly unread: boolean;
+  readonly starred: boolean;
+  readonly hasAttachment: boolean;
 }
 
 /** The POST /api/folders body. */

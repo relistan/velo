@@ -11,6 +11,8 @@ import type {
   FoldersResponse,
   SessionResponse,
   SignInRequest,
+  ThreadDetail,
+  ThreadDetailQuery,
   ThreadsQuery,
   ThreadsResponse,
 } from "../app/api/types";
@@ -182,6 +184,27 @@ describe("FakeApi matches the thread-list goldens", () => {
       const api = new FakeApi().onThreads(key, expected);
 
       const body = await api.threads(query);
+
+      expect(golden.status).toBe(200);
+      expect(body).toEqual(expected);
+    });
+  }
+});
+
+describe("FakeApi matches the thread-detail golden", () => {
+  const detailGoldens = loadGoldens("thread_detail");
+
+  it("found exactly the thread_detail golden", () => {
+    expect(detailGoldens.map((g) => g.name).sort()).toEqual(["thread_detail.golden"]);
+  });
+
+  for (const { name, golden } of detailGoldens) {
+    it(`replays ${name}`, async () => {
+      const query = golden.request as ThreadDetailQuery & { key: string };
+      const expected = golden.response as ThreadDetail;
+      const api = new FakeApi().onThreadDetail(query.key, expected);
+
+      const body = await api.thread(query.key, { view: query.view, folder: query.folder });
 
       expect(golden.status).toBe(200);
       expect(body).toEqual(expected);

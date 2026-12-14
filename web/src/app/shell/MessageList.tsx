@@ -9,6 +9,7 @@ import type {
 import type { Clock } from "../clock";
 import { formatListDate } from "../format";
 import { pageRange } from "../list/pageRange";
+import { ConversationView } from "../conversation/ConversationView";
 import { strings } from "../strings";
 import { Pagination } from "./Pagination";
 import type { ShellStore } from "./store";
@@ -28,6 +29,12 @@ export function MessageList({ store, clock, locale, timeZone }: MessageListProps
   const state = store.listState.value;
   const session = store.session.value;
   const conversationView = session?.settings.conversationView ?? true;
+
+  // A route carrying a thread key shows the conversation instead of the list
+  // (018, SPEC §15.3).
+  if (store.route.value.threadKey !== undefined) {
+    return <ConversationView store={store} clock={clock} locale={locale} timeZone={timeZone} />;
+  }
 
   if (state.kind === "loading") {
     return <p class="list__status">{strings.shell.loading}</p>;
@@ -97,9 +104,25 @@ function ReadyList(props: {
           <tbody>
             {response.items.map((item) =>
               conversationView && isThread(item) ? (
-                <ThreadRow key={item.key} thread={item} me={me} now={now} locale={locale} timeZone={timeZone} />
+                <ThreadRow
+                  key={item.key}
+                  thread={item}
+                  store={store}
+                  me={me}
+                  now={now}
+                  locale={locale}
+                  timeZone={timeZone}
+                />
               ) : isMessage(item) ? (
-                <MessageRow key={item.id} message={item} me={me} now={now} locale={locale} timeZone={timeZone} />
+                <MessageRow
+                  key={item.id}
+                  message={item}
+                  store={store}
+                  me={me}
+                  now={now}
+                  locale={locale}
+                  timeZone={timeZone}
+                />
               ) : null,
             )}
           </tbody>
@@ -108,6 +131,11 @@ function ReadyList(props: {
       <Pagination store={store} range={range} locale={locale} />
     </>
   );
+}
+
+/** openThread navigates to the conversation, keeping the current view and page. */
+function openThread(store: ShellStore, threadKey: string): void {
+  void store.showRoute({ ...store.route.value, threadKey });
 }
 
 /** isThread narrows a list item to a conversation row. */
@@ -123,16 +151,21 @@ function isMessage(item: ThreadSummary | MessageSummary): item is MessageSummary
 /** ThreadRow renders one conversation row. */
 function ThreadRow(props: {
   readonly thread: ThreadSummary;
+  readonly store: ShellStore;
   readonly me: string;
   readonly now: Date;
   readonly locale: string;
   readonly timeZone: string;
 }): JSX.Element {
-  const { thread, me, now, locale, timeZone } = props;
+  const { thread, store, me, now, locale, timeZone } = props;
   const className = thread.unread ? "row row--unread" : "row";
 
   return (
-    <tr class={className} data-unread={thread.unread ? "true" : "false"}>
+    <tr
+      class={className}
+      data-unread={thread.unread ? "true" : "false"}
+      onClick={() => openThread(store, thread.key)}
+    >
       <td class="row__participants">
         {thread.unread ? <span class="visually-hidden">{strings.shell.unreadLabel}: </span> : null}
         {participantLabel(thread.participants, thread.messageCount, me)}
@@ -155,16 +188,21 @@ function ThreadRow(props: {
 /** MessageRow renders one message row (conversation view off). */
 function MessageRow(props: {
   readonly message: MessageSummary;
+  readonly store: ShellStore;
   readonly me: string;
   readonly now: Date;
   readonly locale: string;
   readonly timeZone: string;
 }): JSX.Element {
-  const { message, me, now, locale, timeZone } = props;
+  const { message, store, me, now, locale, timeZone } = props;
   const className = message.unread ? "row row--unread" : "row";
 
   return (
-    <tr class={className} data-unread={message.unread ? "true" : "false"}>
+    <tr
+      class={className}
+      data-unread={message.unread ? "true" : "false"}
+      onClick={() => openThread(store, message.threadKey)}
+    >
       <td class="row__participants">
         {message.unread ? <span class="visually-hidden">{strings.shell.unreadLabel}: </span> : null}
         {senderLabel(message.from, me)}

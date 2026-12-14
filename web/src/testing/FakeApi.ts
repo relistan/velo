@@ -10,6 +10,8 @@ import type {
   SessionResponse,
   SignInRequest,
   SignInResponse,
+  ThreadDetail,
+  ThreadDetailQuery,
   ThreadsQuery,
   ThreadsResponse,
 } from "../app/api/types";
@@ -31,6 +33,7 @@ export type RecordedCall =
   | { readonly kind: "discover"; readonly email: string }
   | { readonly kind: "folders" }
   | { readonly kind: "threads"; readonly query: ThreadsQuery }
+  | { readonly kind: "thread"; readonly key: string; readonly query: ThreadDetailQuery }
   | { readonly kind: "createFolder"; readonly request: FolderCreateRequest }
   | { readonly kind: "renameFolder"; readonly id: number; readonly request: FolderRenameRequest }
   | { readonly kind: "deleteFolder"; readonly id: number; readonly force: boolean }
@@ -101,6 +104,10 @@ export class FakeApi implements ApiClient {
   private folderData: FoldersResponse = { folders: [], delim: "/" };
   /** The scripted threads answer keyed by view and folder. */
   private threadData = new Map<string, ThreadsResponse>();
+  /** The scripted detail answer keyed by thread key. */
+  private detailData = new Map<string, ThreadDetail>();
+  /** The next detail failure (null: succeed). */
+  private detailError: ApiError | null = null;
   /** The next folder-mutation failure (null: succeed). */
   private folderError: ApiError | null = null;
 
@@ -223,6 +230,25 @@ export class FakeApi implements ApiClient {
     return this;
   }
 
+  /** onThreadDetail scripts the GET /api/threads/{key} answer for a key. */
+  onThreadDetail(key: string, answer: ThreadDetail): this {
+    this.detailData.set(key, answer);
+    return this;
+  }
+
+  /** onThreadDetailError scripts the next detail failure (404/503). */
+  onThreadDetailError(error: ApiError | null): this {
+    this.detailError = error;
+    return this;
+  }
+
+  /** threadCalls returns the recorded detail requests. */
+  threadCalls(): { key: string; query: ThreadDetailQuery }[] {
+    return this.calls
+      .filter((c): c is { kind: "thread"; key: string; query: ThreadDetailQuery } => c.kind === "thread")
+      .map((c) => ({ key: c.key, query: c.query }));
+  }
+
   /** onFolderError scripts the next folder-mutation failure. */
   onFolderError(error: ApiError | null): this {
     this.folderError = error;
@@ -239,6 +265,21 @@ export class FakeApi implements ApiClient {
 
     const key = query.view === "folder" ? `folder:${query.folder ?? ""}` : query.view;
     return this.threadData.get(key) ?? { total: 0, items: [] };
+  }
+
+  async thread(key: string, query: ThreadDetailQuery): Promise<ThreadDetail> {
+    this.calls.push({ kind: "thread", key, query });
+
+    if (this.detailError !== null) {
+      throw this.detailError;
+    }
+
+    const found = this.detailData.get(key);
+    if (found === undefined) {
+      throw { status: 404, code: "not_found", message: "That conversation does not exist." } satisfies ApiError;
+    }
+
+    return found;
   }
 
   async createFolder(request: FolderCreateRequest): Promise<FolderMutationResponse> {

@@ -313,6 +313,7 @@ func cloneJob(j *Job) *Job {
 	clone.Force = j.Force
 	clone.MessageID = j.MessageID
 	clone.Part = j.Part
+	clone.MessageIDs = append([]int64(nil), j.MessageIDs...)
 
 	return clone
 }

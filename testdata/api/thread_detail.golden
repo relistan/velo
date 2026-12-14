@@ -1,0 +1,102 @@
+{
+  "method": "GET",
+  "path": "/api/threads",
+  "request": {
+    "key": "keym1@test"
+  },
+  "status": 200,
+  "content_type": "application/json",
+  "response": {
+    "key": "keym1@test",
+    "subject": "Re: Hello there",
+    "folders": [
+      {
+        "id": 1,
+        "name": "INBOX",
+        "role": "inbox"
+      }
+    ],
+    "messages": [
+      {
+        "id": 1,
+        "from": {
+          "name": "Ann",
+          "addr": "[REDACTED_EMAIL]"
+        },
+        "to": [
+          {
+            "name": "Bob",
+            "addr": "[REDACTED_EMAIL]"
+          }
+        ],
+        "cc": [
+          {
+            "name": "Cara",
+            "addr": "[REDACTED_EMAIL]"
+          }
+        ],
+        "replyTo": "[REDACTED_EMAIL]",
+        "subject": "Hello there",
+        "snippet": "a snippet",
+        "date": "2023-11-14T22:15:00Z",
+        "folders": [
+          {
+            "id": 1,
+            "name": "INBOX",
+            "role": "inbox"
+          }
+        ],
+        "unread": true,
+        "starred": true,
+        "hasAttachment": false,
+        "parts": [
+          {
+            "part": "1.2",
+            "filename": "a.txt",
+            "contentType": "text/plain",
+            "size": 12,
+            "contentId": "",
+            "inline": false
+          }
+        ]
+      },
+      {
+        "id": 2,
+        "from": {
+          "name": "Ann",
+          "addr": "[REDACTED_EMAIL]"
+        },
+        "to": [
+          {
+            "name": "Bob",
+            "addr": "[REDACTED_EMAIL]"
+          }
+        ],
+        "cc": [
+          {
+            "name": "Cara",
+            "addr": "[REDACTED_EMAIL]"
+          }
+        ],
+        "replyTo": "[REDACTED_EMAIL]",
+        "subject": "Re: Hello there",
+        "snippet": "a snippet",
+        "date": "2023-11-14T22:15:00Z",
+        "folders": [
+          {
+            "id": 1,
+            "name": "INBOX",
+            "role": "inbox"
+          }
+        ],
+        "unread": true,
+        "starred": false,
+        "hasAttachment": false,
+        "parts": []
+      }
+    ],
+    "unread": true,
+    "starred": true,
+    "hasAttachment": false
+  }
+}
