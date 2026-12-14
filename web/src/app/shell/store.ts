@@ -8,6 +8,7 @@
 
 import { computed, signal, type Signal } from "@preact/signals";
 import type {
+  ActionRequest,
   ApiClient,
   ApiError,
   FoldersResponse,
@@ -19,6 +20,7 @@ import type {
 import type { Clock } from "../clock";
 import { eventNames, type EventSourceFactory, type EventSourceLike } from "../events";
 import { createToastStore, type Toast } from "../toast/toasts";
+import { strings } from "../strings";
 import { formatRoute, parseRoute, type Route } from "../router/routes";
 import type { Navigation } from "../router/navigation";
 
@@ -93,6 +95,10 @@ export interface ShellStore {
   showRoute(route: Route, push?: boolean): Promise<void>;
   /** refresh bypasses the cache and refetches the current route. */
   refresh(): Promise<void>;
+  /** performAction optimistically applies an action then calls the API (021). */
+  performAction(req: ActionRequest): Promise<void>;
+  /** undoAction inverts a previously applied action (021). */
+  undoAction(id: string): Promise<void>;
   /** dispose unsubscribes from navigation. */
   dispose(): void;
 }
@@ -239,7 +245,14 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       }
       case "action_failed": {
         const payload = parseJSON<{ message?: string }>(data);
-        showToast(payload?.message ?? "", { tone: "error" });
+        // The worker publishes this before the HTTP response reaches the acting
+        // tab, so an in-flight action's own failure is toasted by performAction
+        // instead; other tabs (or a later event) still get the toast. The
+        // refresh runs either way so the screen returns to the truth.
+        if (inFlight === 0) {
+          showToast(payload?.message ?? strings.actions.failed, { tone: "error" });
+        }
+
         void refresh();
 
         return;
@@ -514,6 +527,106 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     await loadList(route.value, false);
   };
 
+  // inFlight counts actions this tab has sent but not yet seen an HTTP outcome
+  // for. The worker publishes action_failed synchronously *before* the HTTP
+  // response arrives, so the acting tab cannot correlate it by action_id; it
+  // suppresses the duplicate toast while an action is in flight instead (plan
+  // review note). The refresh still runs.
+  let inFlight = 0;
+
+  const applyOptimistic = (req: ActionRequest): void => {
+    const keys = new Set(req.threads ?? []);
+    const ids = new Set(req.messages ?? []);
+    const removes =
+      req.op === "archive" ||
+      req.op === "delete" ||
+      req.op === "delete_forever" ||
+      req.op === "move" ||
+      req.op === "report_spam" ||
+      req.op === "not_spam" ||
+      req.op === "empty_trash" ||
+      req.op === "empty_junk";
+    const starred = req.op === "star" ? true : req.op === "unstar" ? false : undefined;
+    const unread = req.op === "mark_unread" ? true : req.op === "mark_read" ? false : undefined;
+
+    const matchesThread = (key: string): boolean => keys.has(key);
+    const matchesMessage = (id: number, threadKey: string): boolean => ids.has(id) || keys.has(threadKey);
+
+    const list = listState.value;
+    if (list.kind === "ready") {
+      const items = list.response.items.flatMap((item) => {
+        const hit = "key" in item ? matchesThread(item.key) : matchesMessage(item.id, item.threadKey);
+        if (!hit) {
+          return [item];
+        }
+
+        if (removes) {
+          return [];
+        }
+
+        return [{ ...item, starred: starred ?? item.starred, unread: unread ?? item.unread }];
+      });
+      const removed = list.response.items.length - items.length;
+      listState.value = {
+        kind: "ready",
+        response: { total: Math.max(0, list.response.total - (removes ? removed : 0)), items },
+      };
+    }
+
+    const detail = detailState.value;
+    if (detail.kind === "ready" && route.value.threadKey !== undefined) {
+      const messages = detail.detail.messages.map((m) =>
+        starred === undefined && unread === undefined ? m : { ...m, starred: starred ?? m.starred, unread: unread ?? m.unread },
+      );
+      detailState.value = { kind: "ready", detail: { ...detail.detail, messages } };
+    }
+  };
+
+  const performAction = async (req: ActionRequest): Promise<void> => {
+    applyOptimistic(req);
+    inFlight++;
+
+    try {
+      const reply = await deps.api.performAction(req);
+      if (reply.undoable) {
+        showToast(actionDoneLabel(req.op), { undo: () => void undoAction(reply.action_id) });
+      }
+    } catch (err) {
+      const apiErr = err as Partial<ApiError>;
+      if (isSignedOut(err)) {
+        signedOutOnce();
+        return;
+      }
+
+      // Never restore the pre-action snapshot: the plan may have partially
+      // executed. Refetch and render the server's truth (P1).
+      await refresh();
+      showToast(apiErr.message ?? strings.actions.failed, { tone: "error" });
+    } finally {
+      inFlight--;
+    }
+  };
+
+  const undoAction = async (id: string): Promise<void> => {
+    inFlight++;
+
+    try {
+      await deps.api.undoAction(id);
+    } catch (err) {
+      if (isSignedOut(err)) {
+        signedOutOnce();
+        return;
+      }
+
+      const apiErr = err as Partial<ApiError>;
+      showToast(apiErr.message ?? strings.actions.undoFailed, { tone: "error" });
+    } finally {
+      inFlight--;
+    }
+
+    await refresh();
+  };
+
   let unsubscribe: (() => void) | undefined;
   let eventSource: EventSourceLike | undefined;
 
@@ -538,6 +651,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     start,
     showRoute,
     refresh,
+    performAction,
+    undoAction,
     dispose: () => {
       unsubscribe?.();
       unsubscribe = undefined;
@@ -694,4 +809,35 @@ function detailMatchesFolder(
   changed: ReadonlySet<number>,
 ): boolean {
   return folderScopeMatches(route, folders, changed);
+}
+
+/** actionDoneLabel returns the success toast text for an action (021). */
+function actionDoneLabel(op: ActionRequest["op"]): string {
+  switch (op) {
+    case "archive":
+      return strings.actions.archived;
+    case "delete":
+      return strings.actions.deleted;
+    case "delete_forever":
+      return strings.actions.deletedForever;
+    case "empty_trash":
+    case "empty_junk":
+      return strings.actions.emptied;
+    case "report_spam":
+      return strings.actions.reportedSpam;
+    case "not_spam":
+      return strings.actions.notSpam;
+    case "star":
+      return strings.actions.starred;
+    case "unstar":
+      return strings.actions.unstarred;
+    case "mark_read":
+      return strings.actions.markedRead;
+    case "mark_unread":
+      return strings.actions.markedUnread;
+    case "move":
+      return strings.actions.moved;
+    default:
+      return strings.actions.moved;
+  }
 }

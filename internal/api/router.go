@@ -20,13 +20,12 @@ import (
 	"velo/internal/imgproxy"
 )
 
-// Clock is the slice of time the edge needs: the request log times itself with
-// it (time.Since is lint-forbidden, TESTING §11.5) and the SSE keep-alive arms a
-// timer from it (020, plan §2). clockwork.Clock satisfies it exactly.
-type Clock interface {
-	Now() time.Time
-	NewTimer(d time.Duration) clockwork.Timer
-}
+// Clock is the edge's time source: the request log times itself with it
+// (time.Since is lint-forbidden, TESTING §11.5), the SSE keep-alive arms a timer
+// from it (020, plan §2) and the action handler bounds its HTTP wait with it
+// (021, plan §2). It is clockwork.Clock so a fake clock can drive a deadline in
+// tests.
+type Clock = clockwork.Clock
 
 // Deps are the api package's dependencies, filled by cmd/velo (plan §2.1). The
 // handlers and the assets are injected, so the edge has no globals and the unit
@@ -67,6 +66,10 @@ type Deps struct {
 	// Events is the per-user event hub the SSE endpoint subscribes to (020).
 	// nil makes /api/events answer 503 unavailable.
 	Events *events.Hub
+	// ActionTimeout bounds the HTTP wait for an action's IMAP round-trip (021).
+	// Zero uses the package default; tests set a short value to exercise the
+	// deadline path deterministically.
+	ActionTimeout time.Duration
 }
 
 // server is the assembled HTTP edge.
@@ -213,6 +216,10 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.serveMessagePart(w, r)
 	case isMessageRawPath(r.URL.Path):
 		s.serveMessageRaw(w, r)
+	case r.URL.Path == "/api/actions":
+		s.serveActionsRoute(w, r)
+	case isActionUndoPath(r.URL.Path):
+		s.serveActionUndoRoute(w, r)
 	case r.URL.Path == "/api/events":
 		s.serveEvents(w, r)
 	case r.URL.Path == "/api/img":
@@ -266,6 +273,28 @@ func (s *server) serveFolderByID(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.writeMethodNotAllowed(w, r, http.MethodPatch, http.MethodDelete)
 	}
+}
+
+// serveActionsRoute dispatches POST on /api/actions.
+func (s *server) serveActionsRoute(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.writeMethodNotAllowed(w, r, http.MethodPost)
+
+		return
+	}
+
+	s.serveProtectedAPI(w, r, http.HandlerFunc(s.postAction))
+}
+
+// serveActionUndoRoute dispatches POST on /api/actions/{id}/undo.
+func (s *server) serveActionUndoRoute(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.writeMethodNotAllowed(w, r, http.MethodPost)
+
+		return
+	}
+
+	s.serveProtectedAPI(w, r, http.HandlerFunc(s.postUndo))
 }
 
 // serveThreadsRoute serves the authenticated GET /api/threads list.

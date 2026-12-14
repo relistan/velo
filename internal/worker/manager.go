@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sync"
 	"time"
@@ -65,6 +66,10 @@ type Config struct {
 	// SPEC §14.3): one `counts`, one `changed`, and coarse `sync` progress during
 	// the first sync. nil publishes nothing, so worker tests need no hub.
 	Publisher events.Publisher
+	// Rand is the randomness source the action executor uses to mint action ids
+	// (021, TESTING §4.5). nil uses a process default; cmd/velo injects
+	// random.Reader().
+	Rand io.Reader
 }
 
 // StartParams is what a sign-in hands the manager to start a worker (SPEC §5.2,
@@ -319,6 +324,8 @@ func cloneJob(j *Job) *Job {
 	clone.MessageID = j.MessageID
 	clone.Part = j.Part
 	clone.MessageIDs = append([]int64(nil), j.MessageIDs...)
+	clone.Action = j.Action
+	clone.UndoID = j.UndoID
 
 	return clone
 }

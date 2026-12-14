@@ -97,6 +97,7 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 		Logger:             slog.Default(),
 		AttachmentMaxBytes: int64(cfg.Limits.AttachmentMB) << 20,
 		Publisher:          hub,
+		Rand:               random.Reader(),
 		OnAuthFailure: func(ctx context.Context, userID int64) {
 			// SPEC §5.5: a refused password ends every session for the user. The
 			// worker stops; cookie auth then fails naturally on the next request.

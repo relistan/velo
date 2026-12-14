@@ -64,6 +64,14 @@ type fakeStore struct {
 	order        []string
 	nextValidity uint32
 	subs         []*idleSub
+
+	// omitCopyUID makes MOVE/COPY report an empty destination UID set, the
+	// server that gives no COPYUID mapping (SPEC §8.5, 021 plan §3). It is
+	// how a test drives the Message-ID-search undo fallback.
+	omitCopyUID bool
+	// noKeywords drops the \* wildcard from SELECT PERMANENTFLAGS, the server
+	// that refuses keyword storage (SPEC §8.4, 021 plan §2).
+	noKeywords bool
 }
 
 // idleSub is one subscribed IDLE handler for a folder.
@@ -361,9 +369,14 @@ func (s *fakeStore) selectData(name string) (imapc.SelectData, error) {
 		return imapc.SelectData{}, fmt.Errorf("%w: %s", imapc.ErrFolderNotFound, name)
 	}
 
+	permanent := append(standardFlags(), imapc.FlagWildcard)
+	if s.noKeywords {
+		permanent = standardFlags()
+	}
+
 	return imapc.SelectData{
 		Flags:          standardFlags(),
-		PermanentFlags: append(standardFlags(), imapc.FlagWildcard),
+		PermanentFlags: permanent,
 		NumMessages:    uint32(len(box.messages)),
 		UIDNext:        box.uidNext,
 		UIDValidity:    box.uidValidity,
@@ -639,11 +652,20 @@ func (s *fakeStore) move(src string, uids imapc.UIDSet, dest string, useMove boo
 		srcBox.messages = kept
 	}
 
-	return imapc.MoveResult{
+	result := imapc.MoveResult{
 		UIDValidity: destBox.uidValidity,
 		SourceUIDs:  sourceUIDs,
 		DestUIDs:    destUIDs,
-	}, nil
+	}
+
+	// A server that omits COPYUID still moves the messages; the result just
+	// carries no destination mapping (the executor falls back to a Message-ID
+	// search on undo, 021 plan §3).
+	if s.omitCopyUID {
+		result.DestUIDs = nil
+	}
+
+	return result, nil
 }
 
 // expunge permanently removes the \Deleted messages in uids (UID EXPUNGE
@@ -728,6 +750,23 @@ func matchesCriteria(msg *fakeMessage, c *imapc.SearchCriteria) bool {
 	for _, text := range c.Body {
 		if !bytes.Contains(bytes.ToLower(msg.raw), []byte(strings.ToLower(text))) {
 			return false
+		}
+	}
+
+	// Header criteria (e.g. HEADER Message-ID <id>) match against the parsed
+	// header block; the fake parses the raw message on demand. The undo-of-move
+	// Message-ID fallback (021, SPEC §8.5) relies on this.
+	if len(c.Header) > 0 {
+		hdr, err := netmail.ReadMessage(bytes.NewReader(msg.raw))
+		if err != nil {
+			return false
+		}
+
+		for _, hf := range c.Header {
+			value := hdr.Header.Get(hf.Key)
+			if value == "" || !strings.Contains(strings.ToLower(value), strings.ToLower(hf.Value)) {
+				return false
+			}
 		}
 	}
 

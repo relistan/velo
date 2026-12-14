@@ -156,21 +156,38 @@ func (f *fakeWorkers) Ensure(_ context.Context, p worker.StartParams) error {
 }
 
 func (f *fakeWorkers) Submit(
-	_ context.Context, _ int64, j *worker.Job, _ func(context.Context) error,
+	ctx context.Context, _ int64, j *worker.Job, _ func(context.Context) error,
 ) (worker.JobResult, error) {
 	f.mu.Lock()
 	f.jobs = append(f.jobs, j)
+	exec := f.exec
+	submitErr := f.submitErr
 	f.mu.Unlock()
 
-	if f.submitErr != nil {
-		return worker.JobResult{}, f.submitErr
+	if submitErr != nil {
+		return worker.JobResult{}, submitErr
 	}
 
-	if f.exec == nil {
+	if exec == nil {
 		return worker.JobResult{}, worker.ErrNoWorker
 	}
 
-	return f.exec(j), nil
+	// Honour cancellation so a test can exercise the deadline path without
+	// sleeping: an exec that blocks returns ctx.Err() when its context expires.
+	type outcome struct {
+		res worker.JobResult
+	}
+
+	done := make(chan outcome, 1)
+
+	go func() { done <- outcome{res: exec(j)} }()
+
+	select {
+	case out := <-done:
+		return out.res, nil
+	case <-ctx.Done():
+		return worker.JobResult{}, ctx.Err()
+	}
 }
 
 // touchedCount returns how many Touch calls were made.

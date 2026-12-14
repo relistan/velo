@@ -193,6 +193,28 @@ func (f *FakeMailServer) takeScripted() error {
 	return next.kind
 }
 
+// OmitCopyUID makes MOVE/COPY report no destination UIDs, the server that
+// omits COPYUID (021, SPEC §8.5). A test uses it to drive the undo fallback.
+func (f *FakeMailServer) OmitCopyUID(omit bool) *FakeMailServer {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+
+	f.store.omitCopyUID = omit
+
+	return f
+}
+
+// RefuseKeywords drops \* from SELECT PERMANENTFLAGS, so the server rejects
+// keyword storage (021, SPEC §8.4).
+func (f *FakeMailServer) RefuseKeywords(refuse bool) *FakeMailServer {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+
+	f.store.noKeywords = refuse
+
+	return f
+}
+
 // Commands returns a copy of the recorded command log ("DIAL <security>",
 // "LOGIN <username>", "CLOSE"), in order.
 func (f *FakeMailServer) Commands() []string {

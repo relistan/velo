@@ -50,8 +50,10 @@ const (
 
 // Message is one cache row the planner may act on. Messages are supplied
 // oldest first (018 detail order); the newest is the last one. Role is "" for
-// a plain folder.
+// a plain folder. ID is an opaque handle the executor uses to locate the cache
+// row; the planner never reads it.
 type Message struct {
+	ID        int64
 	UID       uint32
 	Folder    string
 	Role      string

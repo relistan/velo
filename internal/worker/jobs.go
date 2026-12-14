@@ -60,6 +60,12 @@ const (
 	JobFetchPart
 	// JobMarkRead adds \Seen to the conversation's unread message rows (018).
 	JobMarkRead
+	// JobAction plans and executes a mailbox action on the foreground lane,
+	// writes the cache optimistically and mints an action id (021, SPEC §8.4).
+	JobAction
+	// JobUndo runs a previously applied action's inverse within its 30 s window
+	// (021, SPEC §8.5).
+	JobUndo
 )
 
 // Job is one state-changing folder command routed to a user's worker (013, plan
@@ -86,6 +92,12 @@ type Job struct {
 	// MessageIDs is the conversation's unread cache row ids JobMarkRead targets
 	// (018).
 	MessageIDs []int64
+	// Action is the partly-filled planner request JobAction executes: the API
+	// resolves the selection, the worker fills Folders, Caps and WholeFolder from
+	// its live session (021, plan §2).
+	Action *mailbox.Request
+	// UndoID is the action id JobUndo inverts (021).
+	UndoID string
 
 	result chan JobResult
 }
@@ -96,7 +108,11 @@ type JobResult struct {
 	Folder store.CachedFolder
 	// Bytes is the part or whole-message payload JobFetchPart returned (017).
 	Bytes []byte
-	Err   error
+	// ActionID is the id JobAction minted (021). Undoable reports whether the
+	// action registered an undo entry; the SPA offers Undo only then.
+	ActionID string
+	Undoable bool
+	Err      error
 }
 
 // newJob builds a job with its reply channel.
@@ -136,6 +152,23 @@ func NewMarkReadJob(ids []int64) *Job {
 	return j
 }
 
+// NewActionJob builds an optimistic action job around a partly-filled planner
+// request (021). The worker fills the remaining planner fields itself.
+func NewActionJob(req *mailbox.Request) *Job {
+	j := newJob(JobAction)
+	j.Action = req
+
+	return j
+}
+
+// NewUndoJob builds an undo job for a previously minted action id (021).
+func NewUndoJob(actionID string) *Job {
+	j := newJob(JobUndo)
+	j.UndoID = actionID
+
+	return j
+}
+
 // enqueue hands j to the loop and pokes its wake channel. It reports false only
 // when the worker has stopped, so the caller can fail the request rather than
 // block forever (013, plan §3).
@@ -170,6 +203,10 @@ func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
 		return w.fetchPart(ctx, j.MessageID, j.Part)
 	case JobMarkRead:
 		return w.markRead(ctx, j.MessageIDs)
+	case JobAction:
+		return w.executeAction(ctx, j.Action)
+	case JobUndo:
+		return w.undoAction(ctx, j.UndoID)
 	default:
 		return JobResult{Err: fmt.Errorf("worker: unknown job kind %d", j.Kind)}
 	}

@@ -143,7 +143,22 @@ func (c *Cache) viewPredicates(ctx context.Context, v View) (match, display pred
 
 	display = displayPredicate(excludeJunk, excludeTrash)
 
+	// A row carrying a pending marker is mid-action and must not appear in any
+	// list or count until its IMAP round-trip settles (021, plan §2).
+	match = andPredicate(match, notPendingSQL())
+	display = andPredicate(display, notPendingSQL())
+
 	return match, display, nil
+}
+
+// notPendingSQL excludes rows with a pending marker.
+func notPendingSQL() predicate {
+	return predicate{sql: "m.pending = ''"}
+}
+
+// andPredicate joins two predicates with AND, preserving argument order.
+func andPredicate(a, b predicate) predicate {
+	return predicate{sql: "(" + a.sql + ") AND (" + b.sql + ")", args: append(append([]any{}, a.args...), b.args...)}
 }
 
 // displayPredicate builds the "minus spam/trash" filter from the two flags.

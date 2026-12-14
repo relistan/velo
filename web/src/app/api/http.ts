@@ -1,4 +1,6 @@
 import type {
+  ActionRequest,
+  ActionResponse,
   ApiClient,
   ApiError,
   DiscoverResponse,
@@ -147,6 +149,25 @@ export class HttpApiClient implements ApiClient {
   async removeSenderImages(addr: string): Promise<void> {
     const response = await this.request(`/api/senders/${encodeURIComponent(addr)}/images`, {
       method: "DELETE",
+      headers: { "X-Velo": "1" },
+    });
+
+    await this.readBody(response);
+  }
+
+  async performAction(req: ActionRequest): Promise<ActionResponse> {
+    const response = await this.request("/api/actions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Velo": "1" },
+      body: JSON.stringify(req),
+    });
+
+    return (await this.readBody(response)) as ActionResponse;
+  }
+
+  async undoAction(id: string): Promise<void> {
+    const response = await this.request(`/api/actions/${encodeURIComponent(id)}/undo`, {
+      method: "POST",
       headers: { "X-Velo": "1" },
     });
 

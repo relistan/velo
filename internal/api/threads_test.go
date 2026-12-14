@@ -361,7 +361,10 @@ func TestThreadsSizeFallsBackToSetting(t *testing.T) {
 
 	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
 
-	for i := 1; i <= 30; i++ {
+	// 26 rows is the smallest fixture that still needs two pages at
+	// PageSize=25, so a request that fell back to the setting returns 25 items
+	// (and a hard-coded 50 would return all 26) — the distinguishing case.
+	for i := 1; i <= 26; i++ {
 		uid := uint32(i)
 		when := time.Unix(1_700_000_000+int64(i), 0).UTC()
 
@@ -379,19 +382,43 @@ func TestThreadsSizeFallsBackToSetting(t *testing.T) {
 		}
 	}
 
-	for _, size := range []string{"7", "abc"} {
-		rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=inbox&size="+size, "", nil)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("size=%s status = %d, want 200 (body %s)", size, rec.Code, rec.Body.String())
+	// Both invalid forms (a number outside the allowed set, and a non-number)
+	// must reach the fallback branch: parseSize returns 0 for each, and only a
+	// valid 25/50/100 is honoured. This is the parse-level half of the proof.
+	for _, raw := range []string{"7", "abc"} {
+		if got := parseSize(raw); got != 0 {
+			t.Errorf("parseSize(%q) = %d, want 0 (fall back to Settings.PageSize)", raw, got)
 		}
+	}
 
-		var got threadsResponse
-		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-			t.Fatalf("decode: %v", err)
+	for _, raw := range []struct {
+		in   string
+		want int
+	}{
+		{"25", 25}, {"50", 50}, {"100", 100},
+	} {
+		if got := parseSize(raw.in); got != raw.want {
+			t.Errorf("parseSize(%q) = %d, want %d", raw.in, got, raw.want)
 		}
+	}
 
-		if len(got.Items) != 25 {
-			t.Errorf("size=%s items = %d, want 25 (Settings.PageSize)", size, len(got.Items))
-		}
+	// The wire-level half: a present-but-invalid size falls back to the user's
+	// Settings.PageSize (25), not a hard-coded 50. 26 conversations is the
+	// smallest fixture that needs two pages at PageSize=25, so the response has
+	// 25 rows (a hard-coded 50 would return all 26). One request proves the
+	// shared fallback branch end to end; the parse assertions above prove both
+	// invalid forms reach it.
+	rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=inbox&size=abc", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	var got threadsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	if len(got.Items) != 25 {
+		t.Errorf("items = %d, want 25 (Settings.PageSize)", len(got.Items))
 	}
 }

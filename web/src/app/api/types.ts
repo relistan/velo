@@ -95,6 +95,41 @@ export interface ApiClient {
   partURL(messageId: number, part: string): string;
   /** The raw-message URL, with ?download=1 for the .eml (017). */
   rawURL(messageId: number, download: boolean): string;
+  /** Plan and execute a mailbox action, returning the minted action id (021). */
+  performAction(req: ActionRequest): Promise<ActionResponse>;
+  /** Undo a previously applied action within its 30 s window (021). */
+  undoAction(id: string): Promise<void>;
+}
+
+/** The §8.4 action vocabulary (SPEC §8.4). */
+export type ActionKind =
+  | "archive"
+  | "delete"
+  | "delete_forever"
+  | "empty_trash"
+  | "empty_junk"
+  | "report_spam"
+  | "not_spam"
+  | "star"
+  | "unstar"
+  | "mark_read"
+  | "mark_unread"
+  | "move";
+
+/** The POST /api/actions body (021, SPEC §8.4). */
+export interface ActionRequest {
+  readonly op: ActionKind;
+  readonly threads?: readonly string[];
+  readonly messages?: readonly number[];
+  readonly view: ViewKind;
+  readonly folder?: number;
+  readonly target?: string;
+}
+
+/** The POST /api/actions answer: the minted action id and whether Undo applies. */
+export interface ActionResponse {
+  readonly action_id: string;
+  readonly undoable: boolean;
 }
 
 /** One cached folder (SPEC.md §14.2, 013). */
@@ -231,3 +266,4 @@ export interface FolderRenameRequest {
 export interface FolderMutationResponse {
   readonly folder: FolderSummary;
 }
+

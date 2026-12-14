@@ -78,3 +78,41 @@
 .conversation-message__label {
   color: var(--color-text-muted);
 }
+
+/* The action toolbar (021, SPEC §8.4). */
+.conversation__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--color-border);
+  margin-bottom: var(--space-3);
+}
+
+.conversation__action {
+  border: 1px solid var(--color-border);
+  background: transparent;
+  color: var(--color-text);
+  border-radius: 4px;
+  padding: var(--space-1) var(--space-2);
+  cursor: pointer;
+}
+
+.conversation__action--danger {
+  color: var(--color-danger, #b3261e);
+}
+
+.conversation__move {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.conversation__move-select {
+  border: 1px solid var(--color-border);
+  background: transparent;
+  color: var(--color-text);
+  border-radius: 4px;
+  padding: var(--space-1);
+}

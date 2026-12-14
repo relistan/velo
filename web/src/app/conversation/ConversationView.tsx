@@ -7,6 +7,7 @@ import { AttachmentList } from "../message/AttachmentList";
 import { MessageBody } from "../message/MessageBody";
 import { strings } from "../strings";
 import type { ShellStore } from "../shell/store";
+import { ActionToolbar } from "./ActionToolbar";
 import { collapseMessages, type ConversationItem } from "./collapse";
 import "./conversation.css";
 
@@ -56,6 +57,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
         <h1 class="conversation__subject">{detail.subject || strings.conversation.noSubject}</h1>
         <ConversationFolderChips folders={detail.folders} />
       </header>
+      <ActionToolbar store={store} detail={detail} view={store.route.value.view} folders={store.folders.value} />
       <div class="conversation__messages">
         {collapseMessages(detail.messages).map((item) => (
           <ConversationItemView

@@ -1,4 +1,6 @@
 import type {
+  ActionRequest,
+  ActionResponse,
   ApiClient,
   ApiError,
   DiscoverResponse,
@@ -40,7 +42,9 @@ export type RecordedCall =
   | { readonly kind: "addSenderImages"; readonly addr: string }
   | { readonly kind: "removeSenderImages"; readonly addr: string }
   | { readonly kind: "partURL"; readonly messageId: number; readonly part: string }
-  | { readonly kind: "rawURL"; readonly messageId: number; readonly download: boolean };
+  | { readonly kind: "rawURL"; readonly messageId: number; readonly download: boolean }
+  | { readonly kind: "performAction"; readonly request: ActionRequest }
+  | { readonly kind: "undoAction"; readonly id: string };
 
 // Literal strings the server sends, copied from SPEC.md §5.1 / §14.1 so a test
 // asserting them is asserting the contract, not the fake's convenience.
@@ -110,6 +114,10 @@ export class FakeApi implements ApiClient {
   private detailError: ApiError | null = null;
   /** The next folder-mutation failure (null: succeed). */
   private folderError: ApiError | null = null;
+  /** The next action failure (null: succeed); undo uses the same hook. */
+  private actionError: ApiError | null = null;
+  /** The scripted action reply; defaults to a fixed undoable id. */
+  private actionReply: ActionResponse = { action_id: "action-1", undoable: true };
 
   /** A promise a test can await to know a request has been made and is held. */
   private holdGate: Promise<void> | null = null;
@@ -327,6 +335,48 @@ export class FakeApi implements ApiClient {
     this.calls.push({ kind: "rawURL", messageId, download });
     const base = `/api/messages/${encodeURIComponent(String(messageId))}/raw`;
     return download ? `${base}?download=1` : base;
+  }
+
+  /** onActionReply scripts the action reply (id and undoability). */
+  onActionReply(reply: ActionResponse): this {
+    this.actionReply = reply;
+    return this;
+  }
+
+  /** onActionError scripts the next action/undo failure. */
+  onActionError(error: ApiError | null): this {
+    this.actionError = error;
+    return this;
+  }
+
+  async performAction(request: ActionRequest): Promise<ActionResponse> {
+    this.calls.push({ kind: "performAction", request });
+
+    if (this.actionError !== null) {
+      throw this.actionError;
+    }
+
+    return this.actionReply;
+  }
+
+  async undoAction(id: string): Promise<void> {
+    this.calls.push({ kind: "undoAction", id });
+
+    if (this.actionError !== null) {
+      throw this.actionError;
+    }
+  }
+
+  /** actionCalls returns the recorded action requests. */
+  actionCalls(): ActionRequest[] {
+    return this.calls
+      .filter((c): c is { kind: "performAction"; request: ActionRequest } => c.kind === "performAction")
+      .map((c) => c.request);
+  }
+
+  /** undoCalls returns the recorded undo ids. */
+  undoCalls(): string[] {
+    return this.calls.filter((c): c is { kind: "undoAction"; id: string } => c.kind === "undoAction").map((c) => c.id);
   }
 
   /** senderCalls returns the recorded sender-allowlist calls. */

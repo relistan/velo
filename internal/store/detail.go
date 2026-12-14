@@ -151,7 +151,7 @@ func (c *Cache) ThreadByKey(ctx context.Context, key string, v View) (ThreadDeta
 // view is the list default: the whole conversation minus junk and trash.
 func (c *Cache) detailDisplay(ctx context.Context, v View) (predicate, error) {
 	if v.Kind == "" {
-		return displayPredicate(true, true), nil
+		return andPredicate(displayPredicate(true, true), notPendingSQL()), nil
 	}
 
 	_, display, err := c.viewPredicates(ctx, v)

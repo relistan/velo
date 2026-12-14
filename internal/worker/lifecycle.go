@@ -65,6 +65,13 @@ type worker struct {
 	// only on the loop goroutine.
 	synced      bool
 	passChanges *passTracker
+
+	// undo is the per-worker, in-memory, single-use undo registry (021, SPEC
+	// §8.5), keyed by action id. It is written and read only on the loop
+	// goroutine, so it never races a sync write. actionSeq is the fallback id
+	// counter when no random source is injected.
+	undo      map[string]*undoEntry
+	actionSeq uint64
 }
 
 // newWorker builds an unstarted worker over an already-open cache.
@@ -92,6 +99,7 @@ func newWorker(cfg Config, p StartParams, cache *store.Cache) *worker {
 		jobNotify:    make(chan struct{}, 1),
 		window:       defaultWindow,
 		inboxWindow:  inboxFirstWindow,
+		undo:         make(map[string]*undoEntry),
 	}
 }
 
