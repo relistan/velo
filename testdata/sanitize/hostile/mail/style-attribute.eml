@@ -1,0 +1,8 @@
+X-Velo-Attack: CSS exfiltration through the style= attribute (url() and @import in a declaration)
+X-Velo-Safe: the style attribute is sanitized; url() is proxied or removed and no @import survives; no remote URL points off-origin
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<div style="background-image:url('http://attacker.example/bg.png');color:#222">
+  <p style="width:expression(alert(document.cookie));behavior:url(#default#time2)">styled</p>
+</div>

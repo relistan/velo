@@ -1,0 +1,20 @@
+X-Velo-Attack: CSS exfiltration through a custom-property var() reference that launders a bare relative or traversal URL into a resource-loading position (image-set(var(--u)), cross-fade(var(--u)), src(var(--u)), image-set(var(--u, "fallback.gif"))) inside <style>, a style= attribute, a :root declaration and a custom-property fallback — a value a url()-only scan never sees
+X-Velo-Safe: every var() in a resource position is substituted with the custom property's declared value (or fallback, recursively) and routed through the resolver — a remote URL proxied, a relative/traversal/protocol-relative/data URL removed and counted in HiddenImages; a benign non-resource custom property is left untouched; the <style> body carries no "<"
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><head>
+<style>
+p { --a: "e2e-var-bare.gif"; background-image: image-set(var(--a) 1x); }
+q { --b: "x/../e2e-var-trav.gif"; background-image: image-set(var(--b) 1x); }
+r { --c: "e2e-cross.gif"; background: cross-fade(var(--c), 50%); }
+:root { --u: "rootbare.gif"; }
+s { background-image: image-set(var(--u) 1x); }
+t { background-image: image-set(var(--missing, "fallbackbare.gif") 1x); }
+u { --v: "http://attacker.example/remote.gif"; background-image: image-set(var(--v) 1x); }
+b { --accent: #336699; color: var(--accent); }
+</style>
+</head><body>
+<p style="--w: 'plain.gif'; background-image: image-set(var(--w) 1x)">var()-laundered relative URL in a style= attribute</p>
+<p>Harmless visible text.</p>
+</body></html>

@@ -1,0 +1,9 @@
+X-Velo-Attack: cid: abuse — an inline image whose Content-ID is attacker-chosen, mixed with a remote pixel and a data: image
+X-Velo-Safe: cid: goes through the resolver (PartURL) and is never a direct URL; the remote image is proxied or removed; the data: image is stripped
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<p>Inline:</p>
+<img src="cid:tracker@attacker.example" alt="inline">
+<img src="http://attacker.example/pixel.gif" alt="remote">
+<img src="data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+" alt="data">

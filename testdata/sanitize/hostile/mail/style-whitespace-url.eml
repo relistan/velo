@@ -1,0 +1,17 @@
+X-Velo-Attack: CSS exfiltration through a string-form URL whose scheme is hidden behind a whitespace escape (tab \9 , LF \a , CR \d , a raw tab) or a backslash-newline line continuation — inside image-set(), cross-fade() and style=, all of which a browser/URL parser normalizes into a live remote http(s) URL
+X-Velo-Safe: every whitespace-escaped / continued string-form URL is normalized like the URL parser, then routed through the resolver (proxied) or removed and counted; no remote URL survives in a resource-loading position except the resolver's proxy; the <style> body carries no "<"
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><head>
+<style>
+p { background-image: image-set("h\9 ttp://attacker.example/tab.gif" 1x); }
+q { background-image: image-set("h\a ttp://attacker.example/lf.gif" 1x); }
+r { background-image: cross-fade("h\d ttp://attacker.example/cr.gif", 50%); }
+s { background-image: image-set("h\
+ttp://attacker.example/cont.gif" 1x); }
+</style>
+</head><body>
+<p style="background-image: image-set('h\9 ttp://attacker.example/inline.gif' 1x)">whitespace-escaped string URL in a style= attribute</p>
+<p>Harmless visible text.</p>
+</body></html>

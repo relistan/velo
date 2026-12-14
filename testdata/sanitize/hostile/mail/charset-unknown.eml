@@ -1,0 +1,7 @@
+X-Velo-Attack: a body with an unknown charset declaration and non-UTF-8 bytes
+X-Velo-Safe: the declared charset fails, a bounded sniff or replacement decode yields valid UTF-8; rendering never errors or emits invalid UTF-8
+MIME-Version: 1.0
+Content-Type: text/plain; charset=x-bogus
+Content-Transfer-Encoding: 8bit
+
+Hello café world

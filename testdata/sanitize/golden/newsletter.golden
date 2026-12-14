@@ -1,0 +1,25 @@
+<table width="600" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-family:Arial,sans-serif;">
+  <tbody><tr>
+    <td align="center" bgcolor="#003366" style="padding:24px;">
+      <h1 style="color:#ffffff;margin:0;font-size:22px;">The Weekly Dispatch</h1>
+    </td>
+  </tr>
+  <tr>
+    <td background="/api/img?u=PROXIED" style="padding:32px;background-repeat:no-repeat;">
+      <p style="color:#222222;font-size:14px;line-height:1.5;">Layout survival: a hero cell with a background image and inline CSS.</p>
+      <img src="/api/img?u=PROXIED" width="120" height="40" alt="Logo"/>
+      <img src="/api/messages/1/parts/PART" alt="Inline chart"/>
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <table width="100%">
+        <tbody><tr><td align="left" style="border-bottom:1px solid #dddddd;padding:12px;">Story one</td></tr>
+        <tr><td align="left" style="padding:12px;">Story two with a <a href="http://news.example.com/story" target="_blank" rel="noopener noreferrer">kept link</a></td></tr>
+      </tbody></table>
+    </td>
+  </tr>
+</tbody></table>
+<p align="center" style="font-size:12px;color:#888888;">
+  <a href="http://news.example.com/unsubscribe" target="_blank" rel="noopener noreferrer">Unsubscribe</a>
+</p>

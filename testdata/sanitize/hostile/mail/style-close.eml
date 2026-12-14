@@ -1,0 +1,7 @@
+X-Velo-Attack: a style attribute that closes the <style> element early and injects a script
+X-Velo-Safe: retained CSS carries no "<"; the injected script arrives as text, never a live <script>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<style>a{content:"</style><script>alert('xss')</script><p>pwned</p>"}</style>
+<p>visible</p>

