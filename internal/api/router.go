@@ -15,6 +15,7 @@ import (
 	"github.com/vearutop/statigz"
 
 	"velo/internal/auth"
+	"velo/internal/imgproxy"
 )
 
 // Clock is the slice of time the edge needs: the request log times itself with
@@ -54,6 +55,9 @@ type Deps struct {
 	// into the SPA bootstrap (plan §2.4). It is a display hint only; the server
 	// enforces the policy.
 	AllowCustomServers bool
+	// ImageProxy signs /api/img URLs the body frame renders (016, SPEC §13.3,
+	// plan §2.3). 017 serves them; nil hides every remote image.
+	ImageProxy *imgproxy.Signer
 }
 
 // server is the assembled HTTP edge.
@@ -192,6 +196,10 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.serveFolderByID(w, r)
 	case r.URL.Path == "/api/threads":
 		s.serveThreadsRoute(w, r)
+	case isMessageHTMLPath(r.URL.Path):
+		s.serveMessageHTML(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/senders/"):
+		s.serveSendersRoute(w, r)
 	default:
 		writeFailure(w, s.deps.Logger, Failure{
 			Status: http.StatusNotFound, Code: "not_found", Message: "That endpoint does not exist.",

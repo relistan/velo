@@ -85,6 +85,10 @@ export interface ApiClient {
   createFolder(req: FolderCreateRequest): Promise<FolderMutationResponse>;
   renameFolder(id: number, req: FolderRenameRequest): Promise<FolderMutationResponse>;
   deleteFolder(id: number, force: boolean): Promise<void>;
+  /** Always display remote images from this sender (SPEC.md §13.3, 016). */
+  addSenderImages(addr: string): Promise<void>;
+  /** Stop always displaying remote images from this sender (SPEC.md §13.3). */
+  removeSenderImages(addr: string): Promise<void>;
 }
 
 /** One cached folder (SPEC.md §14.2, 013). */

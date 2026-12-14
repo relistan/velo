@@ -1,0 +1,121 @@
+import type { JSX } from "preact";
+import { useCallback, useRef, useState } from "preact/hooks";
+import type { ApiClient, ApiError } from "../api/types";
+import { strings } from "../strings";
+import { frameError, frameSandbox, frameSrc, hiddenImageCount, type ImageConsent } from "./frame";
+import "./message.css";
+
+// MessageBody renders one message inside the strict, script-less iframe
+// (016, SPEC §13.4). It owns the hidden-images banner: the server decides the
+// policy per request, the frame document carries the hidden count marker, and
+// this component reads it (never sender content) to show the banner. "Display
+// images" reloads with ?images=1; "always from this sender" POSTs the allowlist
+// entry then reloads so the next frame load shows images (plan §2.2).
+//
+// Sandbox proof is attribute-level here (no allow-scripts); the browser proof is
+// the e2e suite (037). Frame sizing is 018's; this component leaves the frame a
+// generous default height.
+export interface MessageBodyProps {
+  readonly api: ApiClient;
+  /** The session's images setting: "always" shows images on the first load. */
+  readonly imagesSetting: "ask" | "always";
+  readonly messageId: number;
+  /** The message sender, shown in the "always from" action. */
+  readonly sender: string;
+  /** onSignedOut is called when the frame's API answers 401 signed_out. */
+  readonly onSignedOut?: () => void;
+}
+
+/** MessageBody is the sandboxed body frame plus its consent banner. */
+export function MessageBody(props: MessageBodyProps): JSX.Element {
+  const { api, imagesSetting, messageId, sender, onSignedOut } = props;
+
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  // The first load honours the "always" setting so it needs no extra click.
+  const [consent, setConsent] = useState<ImageConsent>(imagesSetting === "always" ? "shown" : "hidden");
+  const [hidden, setHidden] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const src = frameSrc(messageId, consent);
+
+  // readFrame inspects the loaded document for the server markers. Same-origin
+  // (allow-same-origin) so the SPA can size the frame and read the banner count;
+  // the document still cannot run script.
+  const readFrame = useCallback(() => {
+    const doc = frameRef.current?.contentDocument ?? null;
+
+    if (doc === null) {
+      return;
+    }
+
+    const code = frameError(doc);
+    setError(code === null ? null : strings.message.showImagesError);
+
+    setHidden(consent === "hidden" ? hiddenImageCount(doc) : 0);
+  }, [consent]);
+
+  const onLoad = (): void => {
+    readFrame();
+  };
+
+  const displayImages = (): void => {
+    setConsent("shown");
+  };
+
+  const alwaysFromSender = async (): Promise<void> => {
+    setSaving(true);
+    try {
+      await api.addSenderImages(sender);
+      setConsent("shown");
+    } catch (err) {
+      const apiErr = err as Partial<ApiError>;
+      if (apiErr.status === 401 && apiErr.code === "signed_out") {
+        onSignedOut?.();
+        return;
+      }
+
+      setError(apiErr.message ?? strings.message.showImagesError);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div class="message-body">
+      {error !== null ? (
+        <p class="message-body__error" role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      {hidden > 0 ? (
+        <div class="message-body__banner" role="status">
+          <span>{strings.message.imagesHidden}</span>{" "}
+          <button type="button" class="message-body__show" onClick={displayImages}>
+            {strings.message.displayImages}
+          </button>
+          {" · "}
+          <button
+            type="button"
+            class="message-body__always"
+            onClick={() => void alwaysFromSender()}
+            disabled={saving}
+          >
+            {strings.message.alwaysFrom} {sender}
+          </button>
+        </div>
+      ) : null}
+
+      <iframe
+        ref={frameRef}
+        class="message-body__frame"
+        title={strings.message.iframeTitle}
+        sandbox={frameSandbox}
+        referrerPolicy="no-referrer"
+        src={src}
+        onLoad={onLoad}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,50 @@
+/* The message body frame (016, SPEC §13.4). The body renders on a white "paper"
+ * surface even in dark mode; the frame itself carries its own CSP styling, and
+ * this file only lays out the banner and the frame's default box. */
+.message-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.message-body__banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-surface, #f5f5f5);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  font-size: 14px;
+}
+
+.message-body__show,
+.message-body__always {
+  border: none;
+  background: transparent;
+  color: var(--color-link, #1a53ff);
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+}
+
+.message-body__always[disabled] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.message-body__error {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface, #f5f5f5);
+}
+
+.message-body__frame {
+  width: 100%;
+  min-height: 320px;
+  border: 0;
+  background: #ffffff;
+}

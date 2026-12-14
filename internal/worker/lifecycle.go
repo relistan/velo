@@ -261,6 +261,15 @@ func (w *worker) drainJobs() bool {
 	}
 }
 
+// drainJobsDuringSync is the sync-pass checkpoint (016 §2.7): it runs any queued
+// job between fetch/backfill windows so an on-open body fetch is not stuck
+// behind a long backfill pass. It runs on the loop goroutine (syncOnly is
+// called from the loop), so it never races drainJobs; a fetch-body job still
+// runs on the foreground lane, only its scheduling moves.
+func (w *worker) drainJobsDuringSync() {
+	_ = w.drainJobs()
+}
+
 // wake is what ended a wait.
 type wake int
 
@@ -326,7 +335,7 @@ func (w *worker) syncOnce(ctx context.Context, pool *imapc.Pool) error {
 
 	defer lease.Release()
 
-	if err := w.syncPass(ctx, lease.Session()); err != nil {
+	if err := w.syncPassWith(ctx, lease.Session(), w.drainJobsDuringSync); err != nil {
 		// Poison so the next acquire redials a questionable connection.
 		lease.Poison()
 

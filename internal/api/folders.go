@@ -204,7 +204,7 @@ func (s *server) writeFolderError(w http.ResponseWriter, r *http.Request, err er
 			Status: http.StatusNotFound, Code: "not_found", Message: "That folder does not exist.",
 		})
 	default:
-		s.apiLogger().Error("api: folder mutation failed", "path", r.URL.Path, "error", err)
+		s.apiLogger().Error("api: folder mutation failed", "path", logPath(r.URL.Path), "error", err)
 		writeFailure(w, s.apiLogger(), Failure{
 			Status: http.StatusBadGateway, Code: "mail_server_error",
 			Message: "The mail server couldn't complete that change. Please try again.",

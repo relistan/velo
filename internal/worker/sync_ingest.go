@@ -27,7 +27,19 @@ const (
 // are assigned per message against the store-backed index and committed before
 // the next message, so index freshness within a batch matches 010's in-memory
 // Apply (plan 2.7).
+//
+// It drains no queued jobs itself; syncOnce passes a checkpoint (016 §2.7) so an
+// on-open body fetch is not stuck behind a long backfill pass.
 func (w *worker) syncPass(ctx context.Context, sess imapc.Session) error {
+	return w.syncPassWith(ctx, sess, nil)
+}
+
+// syncPassWith is syncPass with a checkpoint hook run between fetch/backfill
+// windows and between per-folder ingest steps. It is what lets the loop drain an
+// on-open body fetch (which runs on the foreground lane) while the background
+// sync is mid-pass, without the fetch waiting for the whole pass to finish
+// (SPEC §6.5, 016 §2.7). A nil checkpoint is a no-op.
+func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoint func()) error {
 	if err := w.syncFolders(ctx, sess); err != nil {
 		return err
 	}
@@ -47,7 +59,7 @@ func (w *worker) syncPass(ctx context.Context, sess imapc.Session) error {
 			return err
 		}
 
-		if err := w.ingestNew(ctx, sess, f, idx, now); err != nil {
+		if err := w.ingestNew(ctx, sess, f, idx, now, checkpoint); err != nil {
 			return err
 		}
 	}
@@ -58,7 +70,7 @@ func (w *worker) syncPass(ctx context.Context, sess imapc.Session) error {
 			return err
 		}
 
-		if err := w.ingestBackfill(ctx, sess, f, idx, now); err != nil {
+		if err := w.ingestBackfill(ctx, sess, f, idx, now, checkpoint); err != nil {
 			return err
 		}
 	}
@@ -97,8 +109,8 @@ func orderFolders(folders []store.CachedFolder) []store.CachedFolder {
 // ingestNew fetches the headers above a folder's highest cached UID. On a
 // folder's first encounter it fetches a single top window (50 for Inbox, 200
 // otherwise) and leaves the rest to backfill; later passes fetch every window of
-// genuinely new mail.
-func (w *worker) ingestNew(ctx context.Context, sess imapc.Session, folder store.CachedFolder, idx *storeIndex, now time.Time) error {
+// genuinely new mail. checkpoint runs between fetch windows (016 §2.7).
+func (w *worker) ingestNew(ctx context.Context, sess imapc.Session, folder store.CachedFolder, idx *storeIndex, now time.Time, checkpoint func()) error {
 	sel, ok, err := w.selectFolder(ctx, sess, folder)
 	if err != nil {
 		return err
@@ -140,6 +152,8 @@ func (w *worker) ingestNew(ctx context.Context, sess imapc.Session, folder store
 			return err
 		}
 
+		runCheckpoint(checkpoint)
+
 		fetchedLow = start
 		top = start - 1
 	}
@@ -164,7 +178,9 @@ func (w *worker) ingestNew(ctx context.Context, sess imapc.Session, folder store
 // complete (oldest_synced_uid == 1) or ctx is cancelled. A pass loops the
 // windows rather than advancing one per pass: between 012 and 022 there is no
 // poll, so backfill must finish on the triggers it gets (plan-review note 5).
-func (w *worker) ingestBackfill(ctx context.Context, sess imapc.Session, folder store.CachedFolder, idx *storeIndex, now time.Time) error {
+// checkpoint runs between windows so an on-open body fetch is not queued behind
+// a long backfill pass (016 §2.7).
+func (w *worker) ingestBackfill(ctx context.Context, sess imapc.Session, folder store.CachedFolder, idx *storeIndex, now time.Time, checkpoint func()) error {
 	// A complete folder needs no SELECT at all. The cursor is read fresh because
 	// ingestNew may have set it earlier in this pass.
 	if cursor, err := w.cache.OldestSyncedUID(ctx, folder.ID); err == nil && cursor == 1 {
@@ -211,6 +227,8 @@ func (w *worker) ingestBackfill(ctx context.Context, sess imapc.Session, folder 
 		if err := w.cache.SetOldestSyncedUID(ctx, folder.ID, resume); err != nil {
 			return err
 		}
+
+		runCheckpoint(checkpoint)
 	}
 
 	if resume <= 1 {
@@ -579,4 +597,11 @@ func windowStart(top, floor uint32, size int) uint32 {
 	}
 
 	return uint32(low)
+}
+
+// runCheckpoint runs the sync-pass checkpoint, if one is set.
+func runCheckpoint(checkpoint func()) {
+	if checkpoint != nil {
+		checkpoint()
+	}
 }

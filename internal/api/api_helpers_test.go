@@ -55,6 +55,9 @@ type fakeAccounts struct {
 	settings store.Settings
 	err      error
 	paths    store.Paths
+
+	sendersMu sync.Mutex
+	senders   []string
 }
 
 func (f *fakeAccounts) UserByID(_ context.Context, id int64) (store.User, error) {
@@ -75,13 +78,64 @@ func (f *fakeAccounts) Settings(_ context.Context, _ int64) (store.Settings, err
 
 func (f *fakeAccounts) Paths() store.Paths { return f.paths }
 
+// ImageSenders returns the fake's allowlist (normalized, sorted-ish).
+func (f *fakeAccounts) ImageSenders(_ context.Context, _ int64) ([]string, error) {
+	f.sendersMu.Lock()
+	defer f.sendersMu.Unlock()
+
+	return append([]string(nil), f.senders...), nil
+}
+
+// AddImageSender adds an address to the fake's allowlist (idempotent).
+func (f *fakeAccounts) AddImageSender(_ context.Context, _ int64, addr string) error {
+	f.sendersMu.Lock()
+	defer f.sendersMu.Unlock()
+
+	for _, existing := range f.senders {
+		if existing == addr {
+			return nil
+		}
+	}
+
+	f.senders = append(f.senders, addr)
+
+	return nil
+}
+
+// RemoveImageSender removes an address from the fake's allowlist (idempotent).
+func (f *fakeAccounts) RemoveImageSender(_ context.Context, _ int64, addr string) error {
+	f.sendersMu.Lock()
+	defer f.sendersMu.Unlock()
+
+	kept := f.senders[:0]
+	for _, existing := range f.senders {
+		if existing != addr {
+			kept = append(kept, existing)
+		}
+	}
+
+	f.senders = kept
+
+	return nil
+}
+
+// senderList returns a copy of the fake's allowlist for assertions.
+func (f *fakeAccounts) senderList() []string {
+	f.sendersMu.Lock()
+	defer f.sendersMu.Unlock()
+
+	return append([]string(nil), f.senders...)
+}
+
 // fakeWorkers records Touch/Ensure and runs submitted jobs through a scripted
-// execute function.
+// execute function. submitErr, when set, is returned by Submit itself (the
+// no-worker / ensure-failure path), as opposed to a job result error.
 type fakeWorkers struct {
-	mu      sync.Mutex
-	touched []int64
-	ensured []worker.StartParams
-	exec    func(*worker.Job) worker.JobResult
+	mu        sync.Mutex
+	touched   []int64
+	ensured   []worker.StartParams
+	exec      func(*worker.Job) worker.JobResult
+	submitErr error
 }
 
 func (f *fakeWorkers) Touch(userID int64) {
@@ -103,6 +157,10 @@ func (f *fakeWorkers) Ensure(_ context.Context, p worker.StartParams) error {
 func (f *fakeWorkers) Submit(
 	_ context.Context, _ int64, j *worker.Job, _ func(context.Context) error,
 ) (worker.JobResult, error) {
+	if f.submitErr != nil {
+		return worker.JobResult{}, f.submitErr
+	}
+
 	if f.exec == nil {
 		return worker.JobResult{}, worker.ErrNoWorker
 	}

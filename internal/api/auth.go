@@ -29,6 +29,12 @@ type AccountStore interface {
 	UserByID(ctx context.Context, id int64) (store.User, error)
 	Settings(ctx context.Context, userID int64) (store.Settings, error)
 	Paths() store.Paths
+	// ImageSenders, AddImageSender and RemoveImageSender are the per-sender
+	// remote-image allowlist (016, SPEC §13.3, plan §2.6). The store normalizes
+	// nothing; the API normalizes before calling.
+	ImageSenders(ctx context.Context, userID int64) ([]string, error)
+	AddImageSender(ctx context.Context, userID int64, addr string) error
+	RemoveImageSender(ctx context.Context, userID int64, addr string) error
 }
 
 // Workers is the account-worker registry the edge drives (013). It is satisfied

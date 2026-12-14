@@ -3,6 +3,7 @@ package api
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 )
 
 // securityHeaders adds the SPEC.md §16 response headers to every response,
@@ -50,11 +51,29 @@ func requestLog(l *slog.Logger, clock Clock, next http.Handler) http.Handler {
 
 		l.Info("http request",
 			"method", r.Method,
-			"path", r.URL.Path,
+			"path", logPath(r.URL.Path),
 			"status", rec.status,
 			"duration", clock.Now().Sub(start),
 		)
 	})
+}
+
+// senderPathPrefix is the route family whose {addr} segment carries a
+// correspondent's address and must never reach a log line (SPEC §16, plan §2.6).
+const senderPathPrefix = "/api/senders/"
+
+// senderRouteFamily is the redacted spelling logged for any sender route.
+const senderRouteFamily = "/api/senders/:addr/images"
+
+// logPath returns the path a log line may carry: the route family for the
+// sender allowlist (never the address), and the path itself otherwise. Handler
+// error logs use it too, so an address cannot leak through either sink.
+func logPath(p string) string {
+	if strings.HasPrefix(p, senderPathPrefix) {
+		return senderRouteFamily
+	}
+
+	return p
 }
 
 // statusRecorder captures the status code for the request log while forwarding

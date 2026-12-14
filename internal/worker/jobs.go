@@ -27,6 +27,15 @@ var (
 	ErrMailServer = errors.New("worker: mail server error")
 	// ErrNoWorker reports a folder mutation submitted with no worker to run it.
 	ErrNoWorker = errors.New("worker: no worker for user")
+	// ErrMessageNotFound reports an on-open body fetch for a message id that is
+	// not in this user's cache (016).
+	ErrMessageNotFound = errors.New("worker: message not found")
+	// ErrMessageGone reports an on-open fetch whose message vanished from the
+	// server between the cache lookup and the fetch (016).
+	ErrMessageGone = errors.New("worker: message is no longer on the server")
+	// ErrBodyTooLarge reports a raw message above the 2 MiB store cap (016,
+	// SPEC §9.4).
+	ErrBodyTooLarge = errors.New("worker: message is too large to cache")
 )
 
 // JobKind is the kind of folder mutation a job carries (013, plan §2.4).
@@ -40,6 +49,9 @@ const (
 	JobRename
 	// JobDelete removes folder ID; Force lets it hold messages.
 	JobDelete
+	// JobFetchBody fetches MessageID's raw message on the foreground lane and
+	// stores it deflated (016, SPEC §9.4).
+	JobFetchBody
 )
 
 // Job is one state-changing folder command routed to a user's worker (013, plan
@@ -58,6 +70,8 @@ type Job struct {
 	Parent *int64
 	// Force lets a delete proceed with messages present.
 	Force bool
+	// MessageID is the cache row id an on-open body fetch targets (016).
+	MessageID int64
 
 	result chan JobResult
 }
@@ -78,6 +92,14 @@ func newJob(kind JobKind) *Job {
 // channel is created here and is internal, so the api package builds jobs only
 // through this constructor.
 func NewJob(kind JobKind) *Job { return newJob(kind) }
+
+// NewFetchBodyJob builds an on-open body-fetch job for messageID (016).
+func NewFetchBodyJob(messageID int64) *Job {
+	j := newJob(JobFetchBody)
+	j.MessageID = messageID
+
+	return j
+}
 
 // enqueue hands j to the loop and pokes its wake channel. It reports false only
 // when the worker has stopped, so the caller can fail the request rather than
@@ -107,6 +129,8 @@ func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
 		return w.renameFolder(ctx, j)
 	case JobDelete:
 		return w.deleteFolder(ctx, j)
+	case JobFetchBody:
+		return w.fetchBody(ctx, j.MessageID)
 	default:
 		return JobResult{Err: fmt.Errorf("worker: unknown job kind %d", j.Kind)}
 	}

@@ -109,6 +109,25 @@ export class HttpApiClient implements ApiClient {
     await this.readBody(response);
   }
 
+  async addSenderImages(addr: string): Promise<void> {
+    const response = await this.request(`/api/senders/${encodeURIComponent(addr)}/images`, {
+      method: "POST",
+      // The allowlist toggle carries no body; the CSRF header is still required.
+      headers: { "X-Velo": "1" },
+    });
+
+    await this.readBody(response);
+  }
+
+  async removeSenderImages(addr: string): Promise<void> {
+    const response = await this.request(`/api/senders/${encodeURIComponent(addr)}/images`, {
+      method: "DELETE",
+      headers: { "X-Velo": "1" },
+    });
+
+    await this.readBody(response);
+  }
+
   private async request(path: string, init: RequestInit): Promise<Response> {
     try {
       return await this.fetchFn(this.baseUrl + path, { credentials: "same-origin", ...init });

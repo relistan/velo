@@ -308,6 +308,7 @@ func cloneJob(j *Job) *Job {
 	clone.Name = j.Name
 	clone.Parent = j.Parent
 	clone.Force = j.Force
+	clone.MessageID = j.MessageID
 
 	return clone
 }

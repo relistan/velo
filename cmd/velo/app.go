@@ -17,6 +17,7 @@ import (
 	"velo/internal/config"
 	"velo/internal/discover"
 	"velo/internal/imapc"
+	"velo/internal/imgproxy"
 	"velo/internal/netguard"
 	"velo/internal/random"
 	"velo/internal/signin"
@@ -30,15 +31,16 @@ const signInTimeout = 15 * time.Second
 
 // app holds the wired services plus the clock the sweep reads.
 type app struct {
-	cfg     *config.Config
-	store   *store.Velo
-	clock   clockwork.Clock
-	limiter *auth.Limiter
-	auth    *auth.Manager
-	signIn  *signin.Service
-	disc    *discover.Service
-	workers *worker.Manager
-	trusted []netip.Prefix
+	cfg        *config.Config
+	store      *store.Velo
+	clock      clockwork.Clock
+	limiter    *auth.Limiter
+	auth       *auth.Manager
+	signIn     *signin.Service
+	disc       *discover.Service
+	workers    *worker.Manager
+	imageProxy *imgproxy.Signer
+	trusted    []netip.Prefix
 }
 
 // newApp builds every service dependency from the loaded config. All
@@ -116,6 +118,11 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 		Timeout:            signInTimeout,
 	})
 
+	// The image-proxy secret signs the /api/img URLs a rendered body frame mints
+	// (016, SPEC §13.3). cmd/velo ensures it on first start (main.go); an absent
+	// secret yields a signer that declines every URL rather than a weak one.
+	imgProxy := newImageProxySigner(context.Background(), st)
+
 	// Sign-in is the only authenticated moment today, so it is the worker's
 	// start hook (SPEC §7; 013 adds first-request start). The plaintext password
 	// reaches the worker only through the event (SPEC §5.2).
@@ -126,16 +133,31 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 	}
 
 	return &app{
-		cfg:     cfg,
-		store:   st,
-		clock:   clock,
-		limiter: limiter,
-		auth:    manager,
-		signIn:  signIn,
-		disc:    discover.New(net.DefaultResolver),
-		workers: workers,
-		trusted: trusted,
+		cfg:        cfg,
+		store:      st,
+		clock:      clock,
+		limiter:    limiter,
+		auth:       manager,
+		signIn:     signIn,
+		disc:       discover.New(net.DefaultResolver),
+		workers:    workers,
+		imageProxy: imgProxy,
+		trusted:    trusted,
 	}, nil
+}
+
+// newImageProxySigner loads the persisted image_proxy secret into a signer. The
+// secret is ensured by serve() on first start; a read failure here logs and
+// leaves a nil signer (every remote image hidden) rather than failing startup.
+func newImageProxySigner(ctx context.Context, st *store.Velo) *imgproxy.Signer {
+	secret, err := st.EnsureSecret(ctx, secretName, secretLen, random.Reader())
+	if err != nil {
+		slog.Default().Warn("image proxy secret unavailable", "error", err)
+
+		return nil
+	}
+
+	return imgproxy.NewSigner(secret)
 }
 
 // startParams maps a successful sign-in event onto the worker's StartParams
@@ -222,6 +244,7 @@ func (a *app) edgeDeps(clock api.Clock, logger *slog.Logger) api.Deps {
 		Clock:              clock,
 		Logger:             logger,
 		AllowCustomServers: allowCustom,
+		ImageProxy:         a.imageProxy,
 	}
 }
 

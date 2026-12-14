@@ -33,7 +33,9 @@ export type RecordedCall =
   | { readonly kind: "threads"; readonly query: ThreadsQuery }
   | { readonly kind: "createFolder"; readonly request: FolderCreateRequest }
   | { readonly kind: "renameFolder"; readonly id: number; readonly request: FolderRenameRequest }
-  | { readonly kind: "deleteFolder"; readonly id: number; readonly force: boolean };
+  | { readonly kind: "deleteFolder"; readonly id: number; readonly force: boolean }
+  | { readonly kind: "addSenderImages"; readonly addr: string }
+  | { readonly kind: "removeSenderImages"; readonly addr: string };
 
 // Literal strings the server sends, copied from SPEC.md §5.1 / §14.1 so a test
 // asserting them is asserting the contract, not the fake's convenience.
@@ -263,6 +265,28 @@ export class FakeApi implements ApiClient {
     if (this.folderError !== null) {
       throw this.folderError;
     }
+  }
+
+  async addSenderImages(addr: string): Promise<void> {
+    this.calls.push({ kind: "addSenderImages", addr });
+  }
+
+  async removeSenderImages(addr: string): Promise<void> {
+    this.calls.push({ kind: "removeSenderImages", addr });
+  }
+
+  /** senderCalls returns the recorded sender-allowlist calls. */
+  senderCalls(): { kind: "add" | "remove"; addr: string }[] {
+    const out: { kind: "add" | "remove"; addr: string }[] = [];
+    for (const c of this.calls) {
+      if (c.kind === "addSenderImages") {
+        out.push({ kind: "add", addr: c.addr });
+      } else if (c.kind === "removeSenderImages") {
+        out.push({ kind: "remove", addr: c.addr });
+      }
+    }
+
+    return out;
   }
 
   /** mutatedFolder builds a folder-summary reply for a create/rename. */

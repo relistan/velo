@@ -34,6 +34,14 @@ export const strings = {
     foldersHeading: "Folders",
   },
 
+  message: {
+    iframeTitle: "Message body",
+    imagesHidden: "Images in this message are hidden.",
+    displayImages: "Display images below",
+    alwaysFrom: "Always display images from",
+    showImagesError: "Couldn't load this message.",
+  },
+
   signIn: {
     title: "Sign in to Velo",
     usernameLabel: "Email address",
