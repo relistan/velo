@@ -77,9 +77,23 @@ type harness struct {
 	userID int64
 	key    store.UserKey
 
+	// capsOverride, when set, is the capability set params() reports, so a test
+	// can model a worker started on a server class (e.g. no IDLE) whose params
+	// came from a restart (022, plan §5). The zero value means full caps.
+	capsOverride imapc.Capabilities
+
 	mu      sync.Mutex
 	authEnd []int64
 	syncs   chan syncRecord
+}
+
+// harnessOptions tunes a harness for the 022 trigger tests: a dedicated idle
+// stop and a capability set applied to both the fake server and the worker's
+// StartParams (so the worker sees the same server class a real restart would).
+type harnessOptions struct {
+	idleStop time.Duration
+	caps     imapc.Capabilities // zero value (Rev1 false) means full caps
+	fullCaps bool
 }
 
 // newHarness builds a harness with full-capability mail server credentials and a
@@ -88,6 +102,27 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 
 	return newHarnessAt(t, store.NewPaths(t.TempDir()), newFakeRoles(), nil)
+}
+
+// newHarnessWithOptions builds a harness with a dedicated idle stop and an
+// explicit capability set on both the fake server and the worker's StartParams.
+// It creates its own cache root and fake role store, so it never disturbs the
+// shared harness defaults (022, plan §5).
+func newHarnessWithOptions(t *testing.T, opts harnessOptions) *harness {
+	t.Helper()
+
+	h := newHarnessAt(t, store.NewPaths(t.TempDir()), newFakeRoles(), nil)
+
+	if !opts.fullCaps {
+		h.mail.SetCapabilities(opts.caps)
+		h.capsOverride = opts.caps
+	}
+
+	if opts.idleStop > 0 {
+		h.mgr.cfg.IdleStop = opts.idleStop
+	}
+
+	return h
 }
 
 // newHarnessWithStore builds a harness whose role store and cache root come from
@@ -176,11 +211,16 @@ func newHarnessAt(t *testing.T, paths store.Paths, roles RoleStore, velo *store.
 
 // params is a valid StartParams for the harness's fake server and cache.
 func (h *harness) params() StartParams {
+	caps := imapctest.FullCapabilities()
+	if h.capsOverride.Rev1 {
+		caps = h.capsOverride
+	}
+
 	return StartParams{
 		UserID:       h.userID,
 		UserKey:      h.key,
 		IMAP:         imapc.Config{Host: "imap.example.test", Port: 993, Security: imapc.SecurityTLS, Trusted: true},
-		Capabilities: imapctest.FullCapabilities(),
+		Capabilities: caps,
 		Password:     func() (string, error) { return "canary-password", nil },
 	}
 }

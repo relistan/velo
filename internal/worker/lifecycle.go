@@ -18,6 +18,17 @@ const (
 	backoffMax     = 60 * time.Second
 )
 
+// The §9.3 trigger cadence (022). With IDLE the Inbox pushes and every folder is
+// polled every two minutes; without IDLE the poll tightens to 30 seconds so a
+// flag or expunge is still noticed promptly. IDLE on the Inbox is re-issued every
+// 25 minutes (SPEC §6.5) so a server-side idle timeout cannot silently drop it.
+const (
+	pollInterval        = 2 * time.Minute
+	noIdlePollInterval  = 30 * time.Second
+	idleReissueInterval = 25 * time.Minute
+	idleInbox           = "INBOX"
+)
+
 // worker is one user's account worker (SPEC §7). It owns the user's cache
 // writer and its IMAP pool; only the worker writes the cache. Every timer comes
 // from the injected clock.
@@ -42,6 +53,21 @@ type worker struct {
 	// blocking, so a burst coalesces to one wake (plan §2.5).
 	touchCh chan struct{}
 	syncCh  chan struct{}
+
+	// idleCh carries an IDLE update from the idle lane's handler to the loop. It
+	// is treated like a Trigger: it wakes the loop and requests a pass (022).
+	idleCh chan struct{}
+
+	// The IDLE lane state, written only on the loop goroutine: idleLease holds the
+	// idle connection while IDLE runs, idleHandle controls it, idleReissue is the
+	// next re-issue deadline, idleAttempted records that a start was tried (so a
+	// refusing server is not retried every pass), and pollEvery is the current
+	// poll cadence (2 min with IDLE, 30 s without).
+	idleLease     *imapc.Lease
+	idleHandle    imapc.IdleHandle
+	idleReissue   time.Time
+	idleAttempted bool
+	pollEvery     time.Duration
 
 	// jobs carries folder mutations for the loop to run on the foreground lane
 	// between passes (013, plan §2.4). jobNotify is its size-1 wake signal, so a
@@ -95,6 +121,7 @@ func newWorker(cfg Config, p StartParams, cache *store.Cache) *worker {
 		lastActivity: cfg.Clock.Now(),
 		touchCh:      make(chan struct{}, 1),
 		syncCh:       make(chan struct{}, 1),
+		idleCh:       make(chan struct{}, 1),
 		jobs:         make(chan *Job, 16),
 		jobNotify:    make(chan struct{}, 1),
 		window:       defaultWindow,
@@ -153,6 +180,7 @@ type loopState struct {
 	pendingSync bool
 	nextRetry   time.Time
 	backoff     time.Duration
+	nextPoll    time.Time
 }
 
 // run is the worker loop: fetch the password once, build the pool, then sync on
@@ -183,7 +211,27 @@ func (w *worker) run() {
 		}
 	}()
 
-	st := loopState{pendingSync: true, backoff: backoffInitial}
+	// Stop IDLE and release the idle lease *before* the pool drains connections,
+	// so the IDLE goroutine is joined cleanly and never sees a closed connection.
+	defer w.stopIdle()
+
+	// The §9.3 poll cadence depends on IDLE. Capabilities may be zero on a
+	// restart start (api.startParams carries none), which safely degrades to the
+	// 30-second poll-only path; a failed IDLE attempt always falls back to it too.
+	w.pollEvery = pollInterval
+	if !w.params.Capabilities.Idle {
+		w.pollEvery = noIdlePollInterval
+	}
+
+	// Do NOT start IDLE before the loop: the fake (and a real server) would
+	// consume the first command, stealing the startup scripted failures the
+	// backoff tests rely on the first sync to hit. IDLE is armed after the first
+	// successful sync instead.
+	st := loopState{
+		pendingSync: true,
+		backoff:     backoffInitial,
+		nextPoll:    w.cfg.Clock.Now().Add(w.pollEvery),
+	}
 
 	for {
 		now := w.cfg.Clock.Now()
@@ -193,6 +241,18 @@ func (w *worker) run() {
 		// ending any pending retry (SPEC §7).
 		if !now.Before(idleDeadline) {
 			return
+		}
+
+		// A due poll requests a pass, on its own cadence (022).
+		if !now.Before(st.nextPoll) {
+			st.pendingSync = true
+			st.nextPoll = now.Add(w.pollEvery)
+		}
+
+		// Re-issue IDLE before a server-side idle timeout can drop it (SPEC §6.5).
+		if w.idleHandle != nil && !now.Before(w.idleReissue) {
+			w.restartIdle(pool)
+			w.idleReissue = now.Add(idleReissueInterval)
 		}
 
 		// Folder mutations run on the foreground lane between passes and are
@@ -213,6 +273,10 @@ func (w *worker) run() {
 				st.pendingSync = false
 				st.nextRetry = time.Time{}
 				st.backoff = backoffInitial
+				// A Trigger-driven early pass must not leave a poll firing moments
+				// later, so a successful pass pushes the poll out a full interval.
+				st.nextPoll = now.Add(w.pollEvery)
+				w.armIdle(pool)
 			case errors.Is(err, imapc.ErrAuthFailed):
 				// §5.5: the password was refused, so end the user's sessions and
 				// stop. This is the only fatal class.
@@ -235,6 +299,14 @@ func (w *worker) run() {
 		wakeAt := idleDeadline
 		if st.pendingSync && !st.nextRetry.IsZero() && st.nextRetry.Before(wakeAt) {
 			wakeAt = st.nextRetry
+		}
+
+		if st.nextPoll.Before(wakeAt) {
+			wakeAt = st.nextPoll
+		}
+
+		if w.idleHandle != nil && w.idleReissue.Before(wakeAt) {
+			wakeAt = w.idleReissue
 		}
 
 		if !now.Before(wakeAt) {
@@ -326,6 +398,10 @@ func (w *worker) wait(wakeAt time.Time) wake {
 		return wakeTouch
 	case <-w.syncCh:
 		return wakeSync
+	case <-w.idleCh:
+		// An IDLE update is treated exactly like a Trigger: a pass is requested
+		// without resetting the backoff ladder (022).
+		return wakeSync
 	case <-w.jobNotify:
 		return wakeJob
 	case <-timer.Chan():
@@ -375,4 +451,92 @@ func nextBackoff(d time.Duration) time.Duration {
 	}
 
 	return d
+}
+
+// armIdle starts the Inbox IDLE lane once, after the first successful sync. It
+// records the attempt even on failure, so a server/folder that refuses IDLE
+// degrades to poll-only and is not retried on every pass (022, plan §3.4). It
+// runs only on the loop goroutine.
+func (w *worker) armIdle(pool *imapc.Pool) {
+	if w.idleAttempted {
+		return
+	}
+
+	if !w.params.Capabilities.Idle {
+		// No IDLE advertised: leave idleAttempted unset so a later start with
+		// real capabilities (a restart) can still arm it, but do nothing now.
+		return
+	}
+
+	w.idleAttempted = true
+	w.startIdle(pool)
+}
+
+// startIdle acquires the idle lane, selects INBOX and subscribes to updates. On
+// any failure it releases the lease and leaves IDLE off, so the 30-second poll
+// carries the load. It runs only on the loop goroutine.
+func (w *worker) startIdle(pool *imapc.Pool) {
+	lease, err := pool.Acquire(w.ctx, imapc.RoleIdle)
+	if err != nil {
+		w.log.Warn("worker: idle lane acquire failed", "user_hash", w.hash)
+
+		return
+	}
+
+	sess := lease.Session()
+
+	if _, err := sess.Select(w.ctx, idleInbox, nil); err != nil {
+		// A mailbox with no INBOX (or a refused SELECT) leaves IDLE off and
+		// falls back to polling.
+		w.log.Warn("worker: idle select refused", "user_hash", w.hash)
+		lease.Release()
+
+		return
+	}
+
+	handle, err := sess.Idle(w.ctx, w.idleUpdate)
+	if err != nil {
+		w.log.Warn("worker: idle subscribe failed", "user_hash", w.hash)
+		lease.Release()
+
+		return
+	}
+
+	w.idleLease = lease
+	w.idleHandle = handle
+	w.idleReissue = w.cfg.Clock.Now().Add(idleReissueInterval)
+}
+
+// idleUpdate hands an IDLE update to the loop without blocking the connection
+// (the library may call the handler from its own goroutine).
+func (w *worker) idleUpdate(imapc.Update) {
+	select {
+	case w.idleCh <- struct{}{}:
+	default:
+	}
+}
+
+// stopIdle stops IDLE and releases the idle lease. It is safe when IDLE is off.
+func (w *worker) stopIdle() {
+	if w.idleHandle != nil {
+		if err := w.idleHandle.Stop(); err != nil {
+			w.log.Warn("worker: idle stop failed", "user_hash", w.hash)
+		}
+
+		w.idleHandle = nil
+	}
+
+	if w.idleLease != nil {
+		w.idleLease.Release()
+		w.idleLease = nil
+	}
+
+	w.idleReissue = time.Time{}
+}
+
+// restartIdle re-issues IDLE: stop the current subscription, then start a fresh
+// one before a server-side idle timeout drops it (SPEC §6.5).
+func (w *worker) restartIdle(pool *imapc.Pool) {
+	w.stopIdle()
+	w.startIdle(pool)
 }

@@ -23,11 +23,12 @@ const (
 )
 
 // syncPass runs one full §9.3 pass on the background lease: reconcile folders
-// (step 1, plus the UIDVALIDITY drop of step 2), ingest new headers folder by
-// folder in inbox-first order (step 4), then backfill the rest (step 5). Threads
-// are assigned per message against the store-backed index and committed before
-// the next message, so index freshness within a batch matches 010's in-memory
-// Apply (plan 2.7).
+// (step 1, plus the UIDVALIDITY drop of step 2), resync the already-known
+// messages of each folder (step 3, 022), ingest new headers folder by folder in
+// inbox-first order (step 4), then backfill the rest (step 5). Threads are
+// assigned per message against the store-backed index and committed before the
+// next message, so index freshness within a batch matches 010's in-memory Apply
+// (plan 2.7).
 //
 // It drains no queued jobs itself; syncOnce passes a checkpoint (016 §2.7) so an
 // on-open body fetch is not stuck behind a long backfill pass.
@@ -44,6 +45,14 @@ func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoin
 	// Snapshot the pre-pass folder counters so a pass that only moves totals (no
 	// new headers) still emits a `changed` hint (020, plan §2).
 	before, _ := w.cache.Folders(ctx)
+
+	// Step 3's CONDSTORE baseline is each folder's HIGHESTMODSEQ from *before*
+	// this pass overwrites it with the fresh STATUS value: CHANGEDSINCE against
+	// the post-STATUS modseq would skip every change (022, plan §2).
+	baseline := make(map[int64]uint64, len(before))
+	for _, f := range before {
+		baseline[f.ID] = f.HighestModSeq
+	}
 
 	if err := w.syncFolders(ctx, sess); err != nil {
 		return err
@@ -70,9 +79,16 @@ func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoin
 		w.publishSync("syncing", 0, len(ordered))
 	}
 
-	// Step 4: new headers, inbox-first, then other role folders, then the rest.
+	// Steps 3–4 per folder, inbox-first: resync the already-known messages
+	// (flags/keywords and expunges), then ingest new headers. Both run on the
+	// loop goroutine, so a resync write and a staged ingest never interleave (the
+	// per-folder queue, 022 plan §2).
 	for i, f := range ordered {
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		if err := w.resyncFolder(ctx, sess, f, baseline[f.ID]); err != nil {
 			return err
 		}
 
@@ -210,8 +226,8 @@ func (w *worker) ingestNew(ctx context.Context, sess imapc.Session, folder store
 
 // ingestBackfill consumes windows below a folder's backfill cursor until it is
 // complete (oldest_synced_uid == 1) or ctx is cancelled. A pass loops the
-// windows rather than advancing one per pass: between 012 and 022 there is no
-// poll, so backfill must finish on the triggers it gets (plan-review note 5).
+// windows rather than advancing one per pass, so a first sign-in completes in a
+// single pass rather than dribbling out across the poll (022's triggers).
 // checkpoint runs between windows so an on-open body fetch is not queued behind
 // a long backfill pass (016 §2.7).
 func (w *worker) ingestBackfill(ctx context.Context, sess imapc.Session, folder store.CachedFolder, idx *storeIndex, now time.Time, checkpoint func()) error {

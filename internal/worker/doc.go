@@ -28,10 +28,26 @@
 //     Inbox, then other role folders, then the rest.
 //   - §9.3 step 5: backfill consumes older windows newest-first within a pass
 //     until each folder is complete, advancing folders.oldest_synced_uid.
+//   - §9.3 step 3 (022): a folder's already-known messages are resynced each
+//     pass — flags/keywords and expunges. Under CONDSTORE the flag fetch is one
+//     incremental `UID FETCH 1:* (FLAGS) (CHANGEDSINCE <pre-pass HIGHESTMODSEQ>)`;
+//     otherwise the newest 2,000 cached flags are re-fetched and diffed. Expunges
+//     are found by `SEARCH ALL` vs the cached UID set on both paths, and applied
+//     through a reconciling drop (thread counts and address counters, as a folder
+//     drop does). QRESYNC-capable servers take the CONDSTORE path: the pinned
+//     go-imap has no high-level VANISHED, and the final cache is identical (P1).
+//   - §9.3 triggers (022): IDLE on the Inbox is armed after the first successful
+//     sync and re-issued every 25 minutes; with IDLE every folder is polled every
+//     2 minutes, without it every 30 seconds. An IDLE update wakes the loop like a
+//     Trigger. Every timer is the injected clock. A start with no advertised
+//     capabilities (a restart start) safely degrades to the 30-second poll.
 //
-// Deliberately later: step 3 flag/keyword/expunge resync and IDLE/poll/queues
-// (022); background body fetching, snippets and MIME parsing (015/016); actions
-// and outbox (019/021/025); the event hub and signed_out event (020);
+// The loop goroutine is the per-folder queue: syncOnce, drainJobs and
+// drainJobsDuringSync all write the cache there, so a move and a resync never
+// interleave. No lock abstracts this; the resurrection test proves the invariant.
+//
+// Deliberately later: raw QRESYNC (036); body/snippet fetching and MIME parsing
+// (015/016); actions and outbox (019/021/025); the event hub (020);
 // folder-management endpoints and cache-reading API (013).
 //
 // # Address counters (SPEC §12.4/§12.5)
