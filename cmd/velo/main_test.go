@@ -329,3 +329,49 @@ func TestEdgeDepsFillsCacheAPI(t *testing.T) {
 		t.Error("edgeDeps left Workers nil")
 	}
 }
+
+// TestNewAppWiresEventHub proves newApp builds one event hub, injects it into
+// both the worker (publisher) and the API (SSE), and that stopStreams closes it
+// so in-flight streams return before srv.Shutdown (020, plan §2/§3).
+func TestNewAppWiresEventHub(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	st, err := store.Open(ctx, t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = st.Close() })
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+
+	clock := clockwork.NewFakeClock()
+
+	app, err := newApp(&cfg, st, clock)
+	if err != nil {
+		t.Fatalf("newApp: %v", err)
+	}
+
+	t.Cleanup(func() { _ = app.workers.Close() })
+
+	if app.events == nil {
+		t.Fatal("newApp did not build an event hub")
+	}
+
+	deps := app.edgeDeps(clock, nil)
+	if deps.Events != app.events {
+		t.Error("edgeDeps did not inject the app's event hub")
+	}
+
+	// A subscriber is closed when stopStreams runs, so a shutdown drain is not
+	// held by a live SSE writer.
+	ch, _ := app.events.Subscribe(42)
+	app.stopStreams(ctx)
+
+	if _, ok := <-ch; ok {
+		t.Error("stopStreams did not close the hub's subscribers")
+	}
+}

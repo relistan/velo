@@ -6,6 +6,7 @@ import { strings } from "../strings";
 import { TopBar } from "./TopBar";
 import { Navigation } from "./Navigation";
 import { MessageList } from "./MessageList";
+import { ToastHost } from "./ToastHost";
 import type { ShellStore } from "./store";
 import "./shell.css";
 
@@ -26,6 +27,8 @@ export function ShellBody({ store, session, clock, locale, timeZone }: ShellBody
     return () => store.dispose();
   }, [store]);
 
+  const sync = store.syncProgress.value;
+
   return (
     <div class="shell">
       <TopBar store={store} session={session} />
@@ -35,6 +38,12 @@ export function ShellBody({ store, session, clock, locale, timeZone }: ShellBody
           <MessageList store={store} clock={clock} locale={locale} timeZone={timeZone} />
         </main>
       </div>
+      {sync !== null ? (
+        <p class="shell__sync" role="status" aria-live="polite">
+          {strings.shell.syncingProgress.replace("{done}", String(sync.done)).replace("{total}", String(sync.total))}
+        </p>
+      ) : null}
+      <ToastHost store={store} />
     </div>
   );
 }

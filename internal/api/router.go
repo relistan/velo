@@ -12,17 +12,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jonboulle/clockwork"
 	"github.com/vearutop/statigz"
 
 	"velo/internal/auth"
+	"velo/internal/events"
 	"velo/internal/imgproxy"
 )
 
 // Clock is the slice of time the edge needs: the request log times itself with
-// it (time.Since is lint-forbidden, TESTING §11.5). clockwork.Clock satisfies
-// it.
+// it (time.Since is lint-forbidden, TESTING §11.5) and the SSE keep-alive arms a
+// timer from it (020, plan §2). clockwork.Clock satisfies it exactly.
 type Clock interface {
 	Now() time.Time
+	NewTimer(d time.Duration) clockwork.Timer
 }
 
 // Deps are the api package's dependencies, filled by cmd/velo (plan §2.1). The
@@ -61,6 +64,9 @@ type Deps struct {
 	// ImageFetch is the guarded remote-image fetch seam (017). The production
 	// implementation lives in internal/imgfetch; nil refuses every proxy request.
 	ImageFetch ImageFetch
+	// Events is the per-user event hub the SSE endpoint subscribes to (020).
+	// nil makes /api/events answer 503 unavailable.
+	Events *events.Hub
 }
 
 // server is the assembled HTTP edge.
@@ -207,6 +213,8 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.serveMessagePart(w, r)
 	case isMessageRawPath(r.URL.Path):
 		s.serveMessageRaw(w, r)
+	case r.URL.Path == "/api/events":
+		s.serveEvents(w, r)
 	case r.URL.Path == "/api/img":
 		s.serveImageProxy(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/senders/"):

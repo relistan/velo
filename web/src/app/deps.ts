@@ -2,6 +2,7 @@ import { createContext } from "preact";
 import { useContext } from "preact/hooks";
 import type { ApiClient } from "./api/types";
 import type { Clock } from "./clock";
+import type { EventSourceFactory } from "./events";
 import type { Navigation } from "./router/navigation";
 
 // The dependency bundle every component reads through context (TESTING.md §4.5,
@@ -29,6 +30,12 @@ export interface Deps {
   readonly locale: string;
   /** timeZone is the IANA zone date formatting uses (TESTING §3.1). */
   readonly timeZone: string;
+  /**
+   * eventSource opens the §14.3 SSE stream (020). It is the one seam that owns
+   * the browser's EventSource, so tests inject FakeEventSource and never touch
+   * the global (TESTING §10).
+   */
+  readonly eventSource: EventSourceFactory;
 }
 
 export const DepsContext = createContext<Deps | null>(null);

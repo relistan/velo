@@ -1,0 +1,63 @@
+import { describe, expect, it } from "vitest";
+import { FakeClock } from "../../testing/FakeClock";
+import { createToastStore, toastLifetime } from "../toast/toasts";
+
+// The toast store (020, SPEC §15.2): a 10 s lifetime driven by the injected
+// clock, Undo dismissal, and an idempotent dismiss (plan §5). No real timers.
+
+describe("toast store", () => {
+  it("shows a toast and dismisses it after the 10 s lifetime", () => {
+    const clock = new FakeClock();
+    const store = createToastStore(clock);
+
+    store.show("Saved.");
+    expect(store.toasts.value).toHaveLength(1);
+
+    clock.advance(toastLifetime - 1);
+    expect(store.toasts.value).toHaveLength(1);
+
+    clock.advance(1);
+    expect(store.toasts.value).toHaveLength(0);
+  });
+
+  it("carries an Undo callback and dismisses when invoked", () => {
+    const clock = new FakeClock();
+    const store = createToastStore(clock);
+    let undone = 0;
+
+    const id = store.show("Archived.", { undo: () => (undone += 1) });
+    const toast = store.toasts.value[0];
+    expect(toast?.undo).toBeDefined();
+
+    toast?.undo?.();
+    store.dismiss(id);
+
+    expect(undone).toBe(1);
+    expect(store.toasts.value).toHaveLength(0);
+  });
+
+  it("dismiss is idempotent and clears its timer", () => {
+    const clock = new FakeClock();
+    const store = createToastStore(clock);
+
+    const id = store.show("Info.");
+    store.dismiss(id);
+    store.dismiss(id);
+
+    expect(store.toasts.value).toHaveLength(0);
+    // No timer left behind to fire later.
+    expect(clock.pending()).toBe(0);
+  });
+
+  it("dispose clears every toast and pending timer", () => {
+    const clock = new FakeClock();
+    const store = createToastStore(clock);
+
+    store.show("a");
+    store.show("b");
+    store.dispose();
+
+    expect(store.toasts.value).toHaveLength(0);
+    expect(clock.pending()).toBe(0);
+  });
+});

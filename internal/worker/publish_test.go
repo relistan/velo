@@ -1,0 +1,174 @@
+package worker
+
+import (
+	"testing"
+
+	"velo/internal/events"
+)
+
+// fakePublisher records every published event so a test can assert the worker's
+// one-counts/one-changed-per-pass contract (020, plan §5). It never blocks.
+type fakePublisher struct {
+	events []published
+}
+
+// published is one recorded (userID, event) pair.
+type published struct {
+	userID int64
+	event  events.Event
+}
+
+func (f *fakePublisher) Publish(userID int64, ev events.Event) {
+	f.events = append(f.events, published{userID: userID, event: ev})
+}
+
+// byName returns the recorded events carrying name.
+func (f *fakePublisher) byName(name string) []events.Event {
+	var out []events.Event
+
+	for _, p := range f.events {
+		if p.event.Name == name {
+			out = append(out, p.event)
+		}
+	}
+
+	return out
+}
+
+// TestSyncPassPublishesCountsChangedAndSync proves a successful pass publishes
+// exactly one counts and one changed with the expected keys, plus coarse sync
+// progress during the first sync (020, plan §5).
+func TestSyncPassPublishesCountsChangedAndSync(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX")
+	h.mail.Append("INBOX", rawMessage("<p1@test>", "Hello", "", ""))
+
+	w := mustWorker(t, h)
+	pub := &fakePublisher{}
+	w.cfg.Publisher = pub
+
+	sess := openSession(t, h)
+
+	if err := w.syncPass(t.Context(), sess); err != nil {
+		t.Fatalf("syncPass: %v", err)
+	}
+
+	counts := pub.byName(events.NameCounts)
+	if len(counts) != 1 {
+		t.Fatalf("counts events = %d, want exactly 1", len(counts))
+	}
+
+	payload, ok := counts[0].Data.(events.Counts)
+	if !ok {
+		t.Fatalf("counts payload type = %T, want events.Counts", counts[0].Data)
+	}
+
+	if len(payload.Folders) != 1 || payload.Folders[0].Total != 1 {
+		t.Errorf("counts folders = %+v, want one folder with total 1", payload.Folders)
+	}
+
+	changed := pub.byName(events.NameChanged)
+	if len(changed) != 1 {
+		t.Fatalf("changed events = %d, want exactly 1", len(changed))
+	}
+
+	ch, ok := changed[0].Data.(events.Changed)
+	if !ok {
+		t.Fatalf("changed payload type = %T, want events.Changed", changed[0].Data)
+	}
+
+	if len(ch.Folders) != 1 {
+		t.Errorf("changed folders = %v, want the one ingested folder", ch.Folders)
+	}
+
+	if len(ch.Threads) != 1 || ch.Threads[0] == "" {
+		t.Errorf("changed threads = %v, want one thread key", ch.Threads)
+	}
+
+	syncs := pub.byName(events.NameSync)
+	if len(syncs) < 2 {
+		t.Fatalf("sync events = %d, want progress plus a done", len(syncs))
+	}
+
+	last, ok := syncs[len(syncs)-1].Data.(events.Sync)
+	if !ok {
+		t.Fatalf("last sync payload type = %T, want events.Sync", syncs[len(syncs)-1].Data)
+	}
+
+	if last.Phase != "done" || last.Done != last.Total {
+		t.Errorf("final sync = %+v, want done with Done == Total", last)
+	}
+
+	// A second pass has no new mail: still one counts, and no changed (nothing
+	// moved) and no sync progress (only the first sync reports it).
+	pub.events = nil
+
+	if err := w.syncPass(t.Context(), sess); err != nil {
+		t.Fatalf("second syncPass: %v", err)
+	}
+
+	if n := len(pub.byName(events.NameCounts)); n != 1 {
+		t.Errorf("second pass counts events = %d, want 1", n)
+	}
+
+	if n := len(pub.byName(events.NameChanged)); n != 0 {
+		t.Errorf("second pass changed events = %d, want 0", n)
+	}
+
+	if n := len(pub.byName(events.NameSync)); n != 0 {
+		t.Errorf("second pass sync events = %d, want 0 (first sync only)", n)
+	}
+}
+
+// TestSyncPassNilPublisherIsNoOp proves a nil Publisher publishes nothing and a
+// pass still succeeds (worker tests need no hub, plan §2).
+func TestSyncPassNilPublisherIsNoOp(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX")
+	h.mail.Append("INBOX", rawMessage("<n1@test>", "Hi", "", ""))
+
+	w := mustWorker(t, h)
+	w.cfg.Publisher = nil
+
+	if err := w.syncPass(t.Context(), openSession(t, h)); err != nil {
+		t.Fatalf("syncPass with nil publisher: %v", err)
+	}
+}
+
+// TestPassTrackerChangedIsSortedDeduplicated proves the change set is
+// deterministic: duplicate marks collapse and the output is sorted (plan §2).
+func TestPassTrackerChangedIsSortedDeduplicated(t *testing.T) {
+	t.Parallel()
+
+	tr := newPassTracker()
+	tr.markFolder(3)
+	tr.markFolder(1)
+	tr.markFolder(3)
+	tr.markThread("b")
+	tr.markThread("a")
+	tr.markThread("b")
+
+	ch := tr.changedEvent()
+
+	if len(ch.Folders) != 2 || ch.Folders[0] != 1 || ch.Folders[1] != 3 {
+		t.Errorf("folders = %v, want [1 3]", ch.Folders)
+	}
+
+	if len(ch.Threads) != 2 || ch.Threads[0] != "a" || ch.Threads[1] != "b" {
+		t.Errorf("threads = %v, want [a b]", ch.Threads)
+	}
+}
+
+// TestWorkerPublishWithoutPublisherDoesNotPanic proves publish is safe with no
+// publisher (a defensive no-op).
+func TestWorkerPublishWithoutPublisherDoesNotPanic(t *testing.T) {
+	t.Parallel()
+
+	w := &worker{cfg: Config{}, params: StartParams{UserID: 1}}
+	w.publish(events.Event{Name: events.NameCounts})
+	w.publishSync("syncing", 0, 0)
+}

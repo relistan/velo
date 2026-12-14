@@ -124,6 +124,7 @@ function AppBody({
           clock={deps.clock}
           locale={deps.locale}
           timeZone={deps.timeZone}
+          eventSource={deps.eventSource}
           onSignedOut={onSignedOut}
         />
       );

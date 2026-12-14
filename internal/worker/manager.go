@@ -10,6 +10,7 @@ import (
 
 	"github.com/jonboulle/clockwork"
 
+	"velo/internal/events"
 	"velo/internal/imapc"
 	"velo/internal/store"
 )
@@ -60,6 +61,10 @@ type Config struct {
 	// instant it finished (from the injected clock) and its error. Tests use it
 	// to synchronise on a pass without sleeping; production may log from it.
 	OnSyncResult func(userID int64, at time.Time, err error)
+	// Publisher receives the hint events a successful pass produces (020,
+	// SPEC §14.3): one `counts`, one `changed`, and coarse `sync` progress during
+	// the first sync. nil publishes nothing, so worker tests need no hub.
+	Publisher events.Publisher
 }
 
 // StartParams is what a sign-in hands the manager to start a worker (SPEC §5.2,

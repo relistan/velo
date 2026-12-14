@@ -214,16 +214,18 @@ func runServer(
 		logger.Info("shutdown requested")
 	}
 
-	// Drain: stop accepting, then wait for in-flight requests within the budget.
+	// Drain: close event streams first so their SSE writers return, then stop
+	// accepting and wait for in-flight requests within the budget (020, SPEC §17).
 	drainCtx, cancel := clockwork.WithTimeout(context.Background(), clock, drainTimeout)
 	defer cancel()
+
+	app.stopStreams(drainCtx)
 
 	if err := srv.Shutdown(drainCtx); err != nil {
 		logger.Warn("shutdown drain incomplete", "error", err)
 	}
 
-	// Hooks reserved for 020 (event streams) and 025 (pending sends).
-	stopStreams(drainCtx)
+	// 025 hook: submit pending sends before exit.
 	flushPendingSends(drainCtx)
 
 	logger.Info("shutdown complete")

@@ -1,0 +1,80 @@
+import { signal, type Signal } from "@preact/signals";
+import type { Clock } from "../clock";
+
+// The toast store (020, SPEC §15.2, plan §2). It is created per shell mount and
+// owns the bottom-left notifications: a toast stays for 10 s, carries Undo when
+// a caller supplies one, and dismisses on its own timer (driven by the injected
+// Clock, never a global setTimeout). Messages are server-authored text rendered
+// as text, never HTML (plan §3).
+
+/** How long a toast stays before dismissing itself (SPEC §15.2). */
+export const toastLifetime = 10_000;
+
+/** ToastTone decides whether a toast is polite (info) or assertive (error). */
+export type ToastTone = "info" | "error";
+
+/** One visible toast. undo is present only when the caller supplied a callback. */
+export interface Toast {
+  readonly id: number;
+  readonly message: string;
+  readonly tone: ToastTone;
+  readonly undo?: () => void;
+}
+
+/** ShowOptions configures a toast's tone and optional Undo. */
+export interface ShowOptions {
+  readonly tone?: ToastTone;
+  readonly undo?: () => void;
+}
+
+/** ToastStore is the shell's toast state and behaviour. */
+export interface ToastStore {
+  readonly toasts: Signal<Toast[]>;
+  /** show adds a toast, arms its 10 s timer and returns its id. */
+  show(message: string, options?: ShowOptions): number;
+  /** dismiss removes a toast and clears its timer (idempotent). */
+  dismiss(id: number): void;
+  /** dispose clears every toast and timer (called on unmount). */
+  dispose(): void;
+}
+
+/** createToastStore builds an empty store bound to the injected clock. */
+export function createToastStore(clock: Clock): ToastStore {
+  const toasts = signal<Toast[]>([]);
+  const timers = new Map<number, number>();
+  let nextId = 1;
+
+  const dismiss = (id: number): void => {
+    const handle = timers.get(id);
+    if (handle !== undefined) {
+      clock.clearTimeout(handle);
+      timers.delete(id);
+    }
+
+    toasts.value = toasts.value.filter((t) => t.id !== id);
+  };
+
+  const show = (message: string, options: ShowOptions = {}): number => {
+    const id = nextId++;
+    const toast: Toast = { id, message, tone: options.tone ?? "info", undo: options.undo };
+
+    toasts.value = [...toasts.value, toast];
+    timers.set(
+      id,
+      clock.setTimeout(() => dismiss(id), toastLifetime),
+    );
+
+    return id;
+  };
+
+  const dispose = (): void => {
+    for (const handle of timers.values()) {
+      clock.clearTimeout(handle);
+    }
+
+    timers.clear();
+    toasts.value = [];
+  };
+
+  return { toasts, show, dismiss, dispose };
+}

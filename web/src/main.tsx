@@ -2,6 +2,7 @@ import { render } from "preact";
 import { App } from "./app/App";
 import { readBootstrap } from "./app/bootstrap";
 import { realClock } from "./app/clock";
+import { browserEventSource } from "./app/events";
 import { browserNavigation } from "./app/router/navigation";
 import { HttpApiClient } from "./app/api/http";
 import "./design/base.css";
@@ -27,6 +28,7 @@ if (root !== null) {
         // (TESTING §4.5 lets the root read them, not the modules below).
         locale: navigator.language,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        eventSource: browserEventSource,
       }}
       // After a successful sign-in the app fetches the session itself; the page
       // need not reload.

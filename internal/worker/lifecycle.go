@@ -57,6 +57,14 @@ type worker struct {
 	// multi-window backfill cheaply (TESTING §4.5).
 	window      int
 	inboxWindow int
+
+	// synced reports whether this worker has completed a sync pass, so `sync`
+	// progress is published only for the first one (020, plan §2). passChanges
+	// accumulates the folders and threads the current pass touched, so the
+	// worker publishes one `changed` hint on success (plan §2). Both are written
+	// only on the loop goroutine.
+	synced      bool
+	passChanges *passTracker
 }
 
 // newWorker builds an unstarted worker over an already-open cache.

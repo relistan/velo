@@ -7,6 +7,11 @@
 export const strings = {
   appName: "Velo",
 
+  toast: {
+    undo: "Undo",
+    dismiss: "Dismiss notification",
+  },
+
   shell: {
     menuButton: "Main menu",
     navLabel: "Mailbox navigation",
@@ -32,6 +37,7 @@ export const strings = {
       trash: "Trash",
     },
     foldersHeading: "Folders",
+    syncingProgress: "Syncing mail… {done} of {total}",
   },
 
   conversation: {

@@ -3,6 +3,7 @@ import { App } from "../app/App";
 import { type Deps } from "../app/deps";
 import { FakeApi } from "./FakeApi";
 import { FakeClock } from "./FakeClock";
+import { FakeEventSourceFactory } from "./FakeEventSource";
 import { FakeNavigation } from "./FakeNavigation";
 
 // renderApp wires a fresh app around the fakes for one test (TESTING.md §12.1,
@@ -16,6 +17,11 @@ export interface RenderAppOptions {
   readonly clock?: FakeClock;
   /** The navigation fake; a fresh one is created when omitted. */
   readonly navigation?: FakeNavigation;
+  /**
+   * The event-source factory; a fresh FakeEventSourceFactory is created when
+   * omitted so a test can push frames without a real stream (020, TESTING §10).
+   */
+  readonly eventSource?: FakeEventSourceFactory;
   /** Whether the operator allows custom servers (plan §2.6). Defaults true. */
   readonly allowCustomServers?: boolean;
   /** The bootstrap signed-in hint (plan §3). Defaults false. */
@@ -34,6 +40,7 @@ export interface RenderedApp {
   readonly api: FakeApi;
   readonly clock: FakeClock;
   readonly navigation: FakeNavigation;
+  readonly eventSource: FakeEventSourceFactory;
   readonly deps: Deps;
   readonly onSignedIn: () => void;
   readonly unmount: () => void;
@@ -44,6 +51,7 @@ export function renderApp(options: RenderAppOptions = {}): RenderedApp {
   const api = options.api ?? new FakeApi();
   const clock = options.clock ?? new FakeClock();
   const navigation = options.navigation ?? new FakeNavigation(options.path ?? "/inbox");
+  const eventSource = options.eventSource ?? new FakeEventSourceFactory();
   const onSignedIn = options.onSignedIn ?? (() => undefined);
   const deps: Deps = {
     api,
@@ -53,9 +61,10 @@ export function renderApp(options: RenderAppOptions = {}): RenderedApp {
     navigation,
     locale: options.locale ?? "en-US",
     timeZone: options.timeZone ?? "UTC",
+    eventSource: eventSource.open,
   };
 
   const { unmount } = render(<App deps={deps} onSignedIn={onSignedIn} />);
 
-  return { api, clock, navigation, deps, onSignedIn, unmount };
+  return { api, clock, navigation, eventSource, deps, onSignedIn, unmount };
 }

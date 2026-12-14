@@ -17,6 +17,8 @@ import type {
   ThreadsResponse,
 } from "../api/types";
 import type { Clock } from "../clock";
+import { eventNames, type EventSourceFactory, type EventSourceLike } from "../events";
+import { createToastStore, type Toast } from "../toast/toasts";
 import { formatRoute, parseRoute, type Route } from "../router/routes";
 import type { Navigation } from "../router/navigation";
 
@@ -34,6 +36,13 @@ export type ListState =
   | { readonly kind: "syncing"; readonly message: string }
   | { readonly kind: "error"; readonly message: string };
 
+/** SyncProgress is the first-sync footer indicator (SPEC §14.3). */
+export interface SyncProgress {
+  readonly phase: string;
+  readonly done: number;
+  readonly total: number;
+}
+
 /** ShellDeps are the injected dependencies the store needs. */
 export interface ShellDeps {
   readonly api: ApiClient;
@@ -44,6 +53,11 @@ export interface ShellDeps {
   readonly timeZone: string;
   /** onSignedOut is called once when any request returns 401 signed_out. */
   readonly onSignedOut: () => void;
+  /**
+   * eventSource opens the §14.3 stream (020). When omitted the shell runs with
+   * no live events (the pre-020 behaviour), which keeps older tests unchanged.
+   */
+  readonly eventSource?: EventSourceFactory;
 }
 
 /** The page cache is bounded so a long session does not grow without limit. */
@@ -61,6 +75,14 @@ export interface ShellStore {
   readonly title: Signal<string>;
   /** navCollapsed is the menu button's state (nav hidden when true). */
   readonly navCollapsed: Signal<boolean>;
+  /** syncProgress is the first-sync footer indicator, or null when idle. */
+  readonly syncProgress: Signal<SyncProgress | null>;
+  /** toasts are the bottom-left notifications (SPEC §15.2). */
+  readonly toasts: Signal<Toast[]>;
+  /** showToast adds a toast; the caller may attach Undo. */
+  showToast(message: string, options?: { tone?: "info" | "error"; undo?: () => void }): number;
+  /** dismissToast removes a toast (never throws on an unknown id). */
+  dismissToast(id: number): void;
   /** toggleNav flips the navigation's visibility (033 refines it to a rail). */
   toggleNav(): void;
   /** setSession records the loaded session (settings drive the list shape). */
@@ -100,6 +122,14 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   const listState = signal<ListState>({ kind: "loading" });
   const detailState = signal<DetailState>({ kind: "loading" });
   const navCollapsed = signal(false);
+  const syncProgress = signal<SyncProgress | null>(null);
+
+  const toastStore = createToastStore(deps.clock);
+  const toasts = toastStore.toasts;
+  const showToast = (message: string, options: { tone?: "info" | "error"; undo?: () => void } = {}): number =>
+    toastStore.show(message, options);
+  const dismissToast = (id: number): void => toastStore.dismiss(id);
+  const disposeToasts = (): void => toastStore.dispose();
 
   const cache = new Map<string, ThreadsResponse>();
   const detailCache = new Map<string, ThreadDetail>();
@@ -127,6 +157,128 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // syncTitle pushes the computed title through the injected seam.
   const syncTitle = (): void => {
     deps.navigation.setTitle(title.value);
+  };
+
+  // applyCounts merges a counts hint into the folder list and the title (SPEC
+  // §14.3). Unknown folders are ignored; a match updates total/unread in place.
+  const applyCounts = (folders2: readonly { id: number; total: number; unread: number }[]): void => {
+    const current = folders.value;
+    if (current === null) {
+      return;
+    }
+
+    const byID = new Map(folders2.map((f) => [f.id, f]));
+    folders.value = {
+      ...current,
+      folders: current.folders.map((f) => {
+        const update = byID.get(f.id);
+        return update === undefined ? f : { ...f, total: update.total, unread: update.unread };
+      }),
+    };
+    syncTitle();
+  };
+
+  // refetchIfAffected refreshes the visible page or conversation only when the
+  // changed hint names it (SPEC §14.3). Folders are compared by id, threads by
+  // key, and an empty affected set means "everything" (a broad pass).
+  const refetchIfAffected = (changed: { threads: readonly string[]; folders: readonly number[] }): void => {
+    const current = route.value;
+    const folderIDs = new Set(changed.folders);
+    const threadKeys = new Set(changed.threads);
+    const broad = folderIDs.size === 0 && threadKeys.size === 0;
+
+    if (current.threadKey !== undefined) {
+      const affected =
+        broad || threadKeys.has(current.threadKey) || detailMatchesFolder(current, folders.value, folderIDs);
+      if (affected) {
+        void loadDetail(current, false);
+      }
+
+      return;
+    }
+
+    const affected = broad || listMatchesFolder(current, folders.value, folderIDs);
+    if (affected) {
+      void loadList(current, false);
+    }
+  };
+
+  // handleEvent dispatches one §14.3 event. A malformed payload is ignored rather
+  // than thrown: events are hints and one bad frame must not break the stream.
+  const handleEvent = (type: string, data: string): void => {
+    switch (type) {
+      case "counts": {
+        const payload = parseJSON<{ folders?: { id: number; total: number; unread: number }[] }>(data);
+        if (payload?.folders !== undefined) {
+          applyCounts(payload.folders);
+        }
+
+        return;
+      }
+      case "changed": {
+        const payload = parseJSON<{ threads?: string[]; folders?: number[] }>(data);
+        if (payload !== null) {
+          refetchIfAffected({ threads: payload.threads ?? [], folders: payload.folders ?? [] });
+        }
+
+        return;
+      }
+      case "sync": {
+        const payload = parseJSON<{ phase: string; done: number; total: number }>(data);
+        if (payload === null) {
+          return;
+        }
+
+        if (payload.phase === "done") {
+          syncProgress.value = null;
+        } else {
+          syncProgress.value = { phase: payload.phase, done: payload.done, total: payload.total };
+        }
+
+        return;
+      }
+      case "action_failed": {
+        const payload = parseJSON<{ message?: string }>(data);
+        showToast(payload?.message ?? "", { tone: "error" });
+        void refresh();
+
+        return;
+      }
+      case "send": {
+        const payload = parseJSON<{ state?: string; message?: string; send_id?: string }>(data);
+        if (payload?.state === "failed") {
+          showToast(payload.message ?? "", { tone: "error" });
+        }
+
+        return;
+      }
+      case "search_more": {
+        // 029 owns search routes; nothing to refetch until then.
+        return;
+      }
+      case "signed_out": {
+        eventSource?.close();
+        eventSource = undefined;
+        signedOutOnce();
+
+        return;
+      }
+    }
+  };
+
+  // connectEvents opens the stream once (020, plan §3): subscribe in start,
+  // dispose on unmount, never per render.
+  const connectEvents = (): void => {
+    if (deps.eventSource === undefined || eventSource !== undefined) {
+      return;
+    }
+
+    const source = deps.eventSource("/api/events");
+    eventSource = source;
+
+    for (const name of Object.values(eventNames)) {
+      source.addEventListener(name, (ev) => handleEvent(name, ev.data));
+    }
   };
 
   const setCache = (key: string, response: ThreadsResponse): void => {
@@ -333,6 +485,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   const start = async (): Promise<void> => {
     unsubscribe = deps.navigation.subscribe(onPathChange);
 
+    // Open the §14.3 stream before the first load so an early `changed` is not
+    // missed; a missing factory (older tests) simply runs without events.
+    connectEvents();
+
     // Load the folder tree once; an error here is a syncing notice, not fatal.
     try {
       folders.value = await deps.api.folders();
@@ -359,6 +515,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   };
 
   let unsubscribe: (() => void) | undefined;
+  let eventSource: EventSourceLike | undefined;
 
   return {
     session,
@@ -368,6 +525,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     detailState,
     title,
     navCollapsed,
+    syncProgress,
+    toasts,
+    showToast,
+    dismissToast,
     toggleNav: () => {
       navCollapsed.value = !navCollapsed.value;
     },
@@ -380,6 +541,9 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     dispose: () => {
       unsubscribe?.();
       unsubscribe = undefined;
+      eventSource?.close();
+      eventSource = undefined;
+      disposeToasts();
     },
   };
 }
@@ -447,4 +611,87 @@ export function resolveFolderId(name: string | undefined, folders: FoldersRespon
   }
 
   return folders.folders.find((f) => f.name === name)?.id;
+}
+
+/** parseJSON decodes a frame's data, returning null on a malformed payload. */
+function parseJSON<T>(data: string): T | null {
+  try {
+    return JSON.parse(data) as T;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * viewCoversFolder reports whether a folder belongs to a role view's scope
+ * (SPEC §8.3). The route view vocabulary and the on-disk folder roles differ:
+ * Spam is the `junk` role, Starred spans every folder except junk/trash, and All
+ * Mail is the `all` folder when present, otherwise every non-junk/trash folder.
+ * A `folder` view is handled by id and never reaches here.
+ */
+function viewCoversFolder(route: Route, folder: FoldersResponse["folders"][number]): boolean {
+  switch (route.view) {
+    case "inbox":
+    case "sent":
+    case "drafts":
+    case "trash":
+      return folder.role === route.view;
+    case "spam":
+      return folder.role === "junk";
+    case "all":
+      return folder.role === "all" || (folder.role !== "junk" && folder.role !== "trash");
+    case "starred":
+      // A flag view over every folder except junk/trash (SPEC §8.3), so any
+      // non-junk/trash folder change may add or remove a starred message.
+      return folder.role !== "junk" && folder.role !== "trash";
+    case "folder":
+      return false;
+  }
+}
+
+/**
+ * folderScopeMatches reports whether a changed-folders set affects the current
+ * route. A folder view compares its resolved id; a role view is affected when
+ * any folder in that view's scope changed.
+ */
+function folderScopeMatches(
+  route: Route,
+  folders: FoldersResponse | null,
+  changed: ReadonlySet<number>,
+): boolean {
+  if (folders === null) {
+    return false;
+  }
+
+  if (route.view === "folder") {
+    const id = resolveFolderId(route.folderName, folders);
+    return id !== undefined && changed.has(id);
+  }
+
+  return folders.folders.some((f) => changed.has(f.id) && viewCoversFolder(route, f));
+}
+
+/**
+ * listMatchesFolder reports whether a changed-folders set affects the visible
+ * list route.
+ */
+function listMatchesFolder(
+  route: Route,
+  folders: FoldersResponse | null,
+  changed: ReadonlySet<number>,
+): boolean {
+  return folderScopeMatches(route, folders, changed);
+}
+
+/**
+ * detailMatchesFolder reports whether a changed-folders set affects the open
+ * conversation's folder scope. Thread-key matches are ORed by the caller; a
+ * folder change in the view's scope also refreshes the open conversation.
+ */
+function detailMatchesFolder(
+  route: Route,
+  folders: FoldersResponse | null,
+  changed: ReadonlySet<number>,
+): boolean {
+  return folderScopeMatches(route, folders, changed);
 }

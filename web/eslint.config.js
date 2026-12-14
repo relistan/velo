@@ -107,6 +107,11 @@ export default [
     rules: { "no-restricted-syntax": "off" },
   },
   {
+    // The event-source factory owns EventSource (020, plan §2).
+    files: ["src/app/events.ts"],
+    rules: { "no-restricted-syntax": "off" },
+  },
+  {
     // Test code: no sleeps, no global mutation.
     files: ["**/*.test.{ts,tsx}"],
     rules: {

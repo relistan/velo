@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"velo/internal/events"
 	"velo/internal/imapc"
 	"velo/internal/store"
 	"velo/internal/thread"
@@ -40,6 +41,10 @@ func (w *worker) syncPass(ctx context.Context, sess imapc.Session) error {
 // sync is mid-pass, without the fetch waiting for the whole pass to finish
 // (SPEC §6.5, 016 §2.7). A nil checkpoint is a no-op.
 func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoint func()) error {
+	// Snapshot the pre-pass folder counters so a pass that only moves totals (no
+	// new headers) still emits a `changed` hint (020, plan §2).
+	before, _ := w.cache.Folders(ctx)
+
 	if err := w.syncFolders(ctx, sess); err != nil {
 		return err
 	}
@@ -53,14 +58,30 @@ func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoin
 	idx := newStoreIndex(ctx, w.cache)
 	now := w.cfg.Clock.Now()
 
+	tracker := newPassTracker()
+	tracker.markCounterChanges(before, folders)
+	w.passChanges = tracker
+	// Clear the tracker on every exit path, including an early ingest error, so
+	// ingestOne never writes to an abandoned pass (020, plan §2).
+	defer func() { w.passChanges = nil }()
+
+	first := !w.synced
+	if first {
+		w.publishSync("syncing", 0, len(ordered))
+	}
+
 	// Step 4: new headers, inbox-first, then other role folders, then the rest.
-	for _, f := range ordered {
+	for i, f := range ordered {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 
 		if err := w.ingestNew(ctx, sess, f, idx, now, checkpoint); err != nil {
 			return err
+		}
+
+		if first {
+			w.publishSync("syncing", i+1, len(ordered))
 		}
 	}
 
@@ -73,6 +94,19 @@ func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoin
 		if err := w.ingestBackfill(ctx, sess, f, idx, now, checkpoint); err != nil {
 			return err
 		}
+	}
+
+	w.synced = true
+
+	// Publish once on success, never per message (plan §2).
+	if first {
+		w.publishSync("done", len(ordered), len(ordered))
+	}
+
+	w.publishCounts(ctx)
+
+	if tracker.changed() {
+		w.publish(events.Event{Name: events.NameChanged, Data: tracker.changedEvent()})
 	}
 
 	return nil
@@ -354,9 +388,18 @@ func (w *worker) ingestOne(ctx context.Context, folder store.CachedFolder, idx *
 	parts, hasAttachment := partsFromBody(msg.Body)
 	current.HasAttachment = hasAttachment
 
-	_, _, err := w.ingestAssignment(ctx, current, a, parts, now)
+	if _, _, err := w.ingestAssignment(ctx, current, a, parts, now); err != nil {
+		return err
+	}
 
-	return err
+	// Record the affected folder and thread for the pass's one `changed` hint
+	// (020, plan §2). The tracker exists only while a pass is running.
+	if w.passChanges != nil {
+		w.passChanges.markFolder(folder.ID)
+		w.passChanges.markThread(a.Thread.Key)
+	}
+
+	return nil
 }
 
 // headerFetchOptions is the §9.3 step-4 header fetch: flags, keywords,

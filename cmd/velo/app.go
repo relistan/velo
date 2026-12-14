@@ -16,6 +16,7 @@ import (
 	"velo/internal/auth"
 	"velo/internal/config"
 	"velo/internal/discover"
+	"velo/internal/events"
 	"velo/internal/imapc"
 	"velo/internal/imgfetch"
 	"velo/internal/imgproxy"
@@ -43,6 +44,9 @@ type app struct {
 	imageProxy *imgproxy.Signer
 	imgFetch   api.ImageFetch
 	trusted    []netip.Prefix
+	// events is the in-memory event hub shared by the worker (publisher) and the
+	// API (SSE subscribers), built once here (020, plan §2).
+	events *events.Hub
 }
 
 // newApp builds every service dependency from the loaded config. All
@@ -81,6 +85,10 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 
 	factory := imapc.NewFactory(conn)
 
+	// One hub keyed strictly by session user id; the worker publishes and the
+	// /api/events stream subscribes (020, plan §2).
+	hub := events.New()
+
 	workers := worker.New(worker.Config{
 		Paths:              st.Paths(),
 		Roles:              st,
@@ -88,9 +96,17 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 		Clock:              clock,
 		Logger:             slog.Default(),
 		AttachmentMaxBytes: int64(cfg.Limits.AttachmentMB) << 20,
+		Publisher:          hub,
 		OnAuthFailure: func(ctx context.Context, userID int64) {
 			// SPEC §5.5: a refused password ends every session for the user. The
 			// worker stops; cookie auth then fails naturally on the next request.
+			// The SPA learns to collapse to sign-in from the signed_out hint
+			// (§14.3), published before the sessions are gone.
+			hub.Publish(userID, events.Event{
+				Name: events.NameSignedOut,
+				Data: events.SignedOut{Reason: "credentials"},
+			})
+
 			if err := st.DeleteAllSessions(ctx, userID); err != nil {
 				slog.Default().Warn("worker: end sessions", "error", err)
 			}
@@ -151,6 +167,7 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 		imageProxy: imgProxy,
 		imgFetch:   imgFetch,
 		trusted:    trusted,
+		events:     hub,
 	}, nil
 }
 
@@ -254,6 +271,16 @@ func (a *app) edgeDeps(clock api.Clock, logger *slog.Logger) api.Deps {
 		AllowCustomServers: allowCustom,
 		ImageProxy:         a.imageProxy,
 		ImageFetch:         a.imgFetch,
+		Events:             a.events,
+	}
+}
+
+// stopStreams closes the event hub so every in-flight SSE writer returns before
+// srv.Shutdown drains (020, plan §3). It is called before Shutdown in main.go;
+// a nil hub is a no-op so a test app without events is safe.
+func (a *app) stopStreams(context.Context) {
+	if a.events != nil {
+		a.events.Close()
 	}
 }
 
@@ -280,10 +307,6 @@ func (a *app) startSweep(ctx context.Context) <-chan struct{} {
 
 	return done
 }
-
-// stopStreams is the 020 hook: closing event streams so their writers return.
-// It is a no-op until then (plan §2.5).
-func stopStreams(context.Context) {}
 
 // flushPendingSends is the 025 hook: submit pending sends before exit. It is a
 // no-op until then (plan §2.5).
