@@ -12,6 +12,7 @@ require (
 	github.com/google/go-cmp v0.7.0
 	github.com/hexops/autogold/v2 v2.3.1
 	github.com/jonboulle/clockwork v0.5.0
+	github.com/k3a/html2text v1.5.3
 	github.com/microcosm-cc/bluemonday v1.0.27
 	github.com/relistan/rubberneck v1.3.0
 	github.com/tdewolff/parse/v2 v2.25.0

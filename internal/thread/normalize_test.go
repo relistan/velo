@@ -81,3 +81,38 @@ func TestNormalizeSubjectIdempotent(t *testing.T) {
 		}
 	}
 }
+
+// TestLeadingPrefix pins the leading-token detection the compose builders use
+// to avoid stacking a second prefix (plan §3 subject prefixes). Only the first
+// token counts; a bracketed list tag may precede it.
+func TestLeadingPrefix(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		want thread.Prefix
+	}{
+		{name: "reply", in: "Re: Project", want: thread.PrefixReply},
+		{name: "reply tight colon", in: "Re:Project", want: thread.PrefixReply},
+		{name: "forward", in: "Fwd: Project", want: thread.PrefixForward},
+		{name: "forward short", in: "FW: Project", want: thread.PrefixForward},
+		{name: "list tag then reply", in: "[velo-dev] Re: Project", want: thread.PrefixReply},
+		{name: "list tag then forward", in: "[velo-dev] Fwd: Project", want: thread.PrefixForward},
+		{name: "none", in: "Project status", want: thread.PrefixNone},
+		{name: "reply after forward is forward-led", in: "Fwd: Re: Project", want: thread.PrefixForward},
+		{name: "forward after reply is reply-led", in: "Re: Fwd: Project", want: thread.PrefixReply},
+		{name: "empty", in: "", want: thread.PrefixNone},
+		{name: "unknown prefix", in: "Was: Project", want: thread.PrefixNone},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := thread.LeadingPrefix(tc.in); got != tc.want {
+				t.Errorf("LeadingPrefix(%q) = %v, want %v", tc.in, got, tc.want)
+			}
+		})
+	}
+}

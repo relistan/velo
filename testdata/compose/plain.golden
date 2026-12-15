@@ -1,0 +1,11 @@
+Mime-Version: 1.0
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/plain; charset=utf-8
+Message-Id: <msg1@example.com>
+Date: Tue, 03 Mar 2026 14:02:00 +0000
+Subject: Plain mode
+To: "Bob" <bob@example.com>
+From: "Ann Lee" <ann@example.com>
+
+Plain body line one
+Plain body line two

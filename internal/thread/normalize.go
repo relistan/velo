@@ -81,6 +81,47 @@ func NormalizeSubject(subject string) (string, bool) {
 	return strings.Join(strings.Fields(s), " "), hadReply
 }
 
+// Prefix names the leading subject token of a message, as far as a compose
+// builder needs to know it: whether the subject already reads as a reply, a
+// forward, or neither.
+//
+// NormalizeSubject folds every prefix into one normalized subject and can only
+// report that *a* reply prefix was seen somewhere; a reply or forward builder
+// needs the leading token specifically, so that "Fwd: x" becomes "Re: Fwd: x"
+// rather than a second "Re:" or a bare "Re:".
+type Prefix int
+
+const (
+	// PrefixNone is a subject with no leading reply or forward token.
+	PrefixNone Prefix = iota
+	// PrefixReply is a subject already led by a reply token (Re:, Aw:, ...).
+	PrefixReply
+	// PrefixForward is a subject already led by a forward token (Fwd:, Fw:).
+	PrefixForward
+)
+
+// LeadingPrefix reports the first reply/forward token of an already-decoded
+// subject, after trimming space and skipping at most one leading bracketed list
+// tag — the same order NormalizeSubject accepts. Unlike NormalizeSubject it
+// stops after the first token, and it leaves the subject untouched.
+func LeadingPrefix(subject string) Prefix {
+	s := strings.TrimSpace(strings.ToLower(subject))
+
+	if rest, ok := stripBracketTag(s); ok {
+		s = rest
+	}
+
+	if _, kind, ok := stripPrefix(s); ok {
+		if kind == prefixReply {
+			return PrefixReply
+		}
+
+		return PrefixForward
+	}
+
+	return PrefixNone
+}
+
 // stripBracketTag removes one leading "[...]" list tag. Tags are recognized at
 // the start only; a bracketed word later in the subject is ordinary text. An
 // unclosed bracket is left untouched (an unknown shape is not a tag).
