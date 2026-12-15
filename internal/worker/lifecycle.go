@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"velo/internal/compose"
 	"velo/internal/imapc"
 	"velo/internal/store"
 )
@@ -98,6 +99,12 @@ type worker struct {
 	// counter when no random source is injected.
 	undo      map[string]*undoEntry
 	actionSeq uint64
+
+	// ids is the worker's one compose IDSource (024), created in newWorker so
+	// every draft save draws from the same stream: a per-build source would
+	// restart its fallback counter and let two drafts share a Message-ID (024
+	// review B1).
+	ids compose.IDSource
 }
 
 // newWorker builds an unstarted worker over an already-open cache.
@@ -127,6 +134,7 @@ func newWorker(cfg Config, p StartParams, cache *store.Cache) *worker {
 		window:       defaultWindow,
 		inboxWindow:  inboxFirstWindow,
 		undo:         make(map[string]*undoEntry),
+		ids:          draftIDs(cfg, string(p.UserKey.Hash())),
 	}
 }
 

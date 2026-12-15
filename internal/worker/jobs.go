@@ -66,6 +66,14 @@ const (
 	// JobUndo runs a previously applied action's inverse within its 30 s window
 	// (021, SPEC §8.5).
 	JobUndo
+	// JobDraftSave appends a compose state to Drafts and replaces the copy it
+	// supersedes (024, SPEC §12.1).
+	JobDraftSave
+	// JobDraftDiscard deletes a save's own draft copy (024).
+	JobDraftDiscard
+	// JobDraftRead parses one of the user's drafts back into compose state
+	// (024, SPEC §12.1).
+	JobDraftRead
 )
 
 // Job is one state-changing folder command routed to a user's worker (013, plan
@@ -98,6 +106,11 @@ type Job struct {
 	Action *mailbox.Request
 	// UndoID is the action id JobUndo inverts (021).
 	UndoID string
+	// Draft carries a draft save (JobDraftSave) or the identity a discard
+	// targets (JobDraftDiscard) (024).
+	Draft *DraftSave
+	// DraftClaim is the copy a discard deletes (JobDraftDiscard) (024).
+	DraftClaim DraftIdentity
 
 	result chan JobResult
 }
@@ -112,7 +125,9 @@ type JobResult struct {
 	// action registered an undo entry; the SPA offers Undo only then.
 	ActionID string
 	Undoable bool
-	Err      error
+	// Draft is a draft save, discard or parse-back reply (024).
+	Draft *DraftResult
+	Err   error
 }
 
 // newJob builds a job with its reply channel.
@@ -169,6 +184,30 @@ func NewUndoJob(actionID string) *Job {
 	return j
 }
 
+// NewDraftSaveJob builds a drafts-save job (024).
+func NewDraftSaveJob(d *DraftSave) *Job {
+	j := newJob(JobDraftSave)
+	j.Draft = d
+
+	return j
+}
+
+// NewDraftDiscardJob builds a drafts-discard job for one copy (024).
+func NewDraftDiscardJob(claim DraftIdentity) *Job {
+	j := newJob(JobDraftDiscard)
+	j.DraftClaim = claim
+
+	return j
+}
+
+// NewDraftReadJob builds a parse-back job for one draft cache row id (024).
+func NewDraftReadJob(messageID int64) *Job {
+	j := newJob(JobDraftRead)
+	j.MessageID = messageID
+
+	return j
+}
+
 // enqueue hands j to the loop and pokes its wake channel. It reports false only
 // when the worker has stopped, so the caller can fail the request rather than
 // block forever (013, plan §3).
@@ -207,6 +246,12 @@ func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
 		return w.executeAction(ctx, j.Action)
 	case JobUndo:
 		return w.undoAction(ctx, j.UndoID)
+	case JobDraftSave:
+		return w.saveDraft(ctx, j.Draft)
+	case JobDraftDiscard:
+		return w.discardDraft(ctx, j.DraftClaim)
+	case JobDraftRead:
+		return w.readDraft(ctx, j.MessageID)
 	default:
 		return JobResult{Err: fmt.Errorf("worker: unknown job kind %d", j.Kind)}
 	}

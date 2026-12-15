@@ -137,6 +137,10 @@ const (
 	FlagFlagged  Flag = "\\Flagged"
 	FlagDeleted  Flag = "\\Deleted"
 	FlagDraft    Flag = "\\Draft"
+	// FlagDrafts is the SPECIAL-USE attribute naming the Drafts mailbox (RFC
+	// 6154). It is a mailbox attribute, not a message flag, but Create takes
+	// the same type, so a created drafts folder can advertise it (024, §8.1).
+	FlagDrafts Flag = "\\Drafts"
 	// FlagWildcard means the server accepts arbitrary keywords.
 	FlagWildcard Flag = "\\*"
 )

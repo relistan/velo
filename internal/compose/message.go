@@ -142,6 +142,16 @@ var (
 	ErrNoIDs = errors.New("compose: no ID source")
 	// ErrNoDate reports Options.Now is zero.
 	ErrNoDate = errors.New("compose: no date")
+	// ErrBadMessageID reports a caller-supplied Message-ID the Message-Id header
+	// cannot carry back: a header-breaking character, an RFC 5322 special the
+	// parser stops its atom at, or a length past MaxMessageIDLen where go-message
+	// folds the line and ParseDraft reads an empty id (024 review B5, B6).
+	// UsableMessageID is the rule; this is its refusal.
+	ErrBadMessageID = errors.New("compose: message id is not usable")
+	// ErrUnmintableID reports a From whose domain would mint a Message-ID the
+	// header cannot carry back, so the draft could never be replaced (024 review
+	// B5).
+	ErrUnmintableID = errors.New("compose: sender domain cannot mint a readable message id")
 	// ErrUnresolvedAttachment reports an Attachment with a Ref but no Data.
 	ErrUnresolvedAttachment = errors.New("compose: unresolved attachment")
 )

@@ -46,6 +46,16 @@
 // drainJobsDuringSync all write the cache there, so a move and a resync never
 // interleave. No lock abstracts this; the resurrection test proves the invariant.
 //
+//   - Drafts (024, SPEC §12.1): saveDraft, discardDraft and readDraft run on the
+//     foreground lane beside the other jobs. A save builds the message with
+//     compose, applies the autosave size gate, APPENDs to Drafts with \Draft
+//     \Seen and then deletes the copy it supersedes only after re-reading that
+//     UID and confirming it still carries our Message-ID and UIDVALIDITY — a
+//     vanished, changed or recreated copy is the two-clients conflict path (the
+//     new save is kept, the old one left alone). From is filled by the API, so a
+//     draft can never be saved as someone else. Draft identity lives in the SPA;
+//     the reply returns the identity the next save must send.
+//
 // Deliberately later: raw QRESYNC (036); body/snippet fetching and MIME parsing
 // (015/016); actions and outbox (019/021/025); the event hub (020);
 // folder-management endpoints and cache-reading API (013).

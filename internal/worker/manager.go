@@ -52,8 +52,13 @@ type Config struct {
 	// IdleStop overrides the ten-minute idle window; zero uses the default.
 	IdleStop time.Duration
 	// AttachmentMaxBytes caps a part/whole-message fetch for downloads (017,
-	// SPEC §9.4); it comes from limits.attachment_mb. Zero uses a safe default.
+	// SPEC §9.4) and is the attachment_mb gate for a full draft save (024); it
+	// comes from limits.attachment_mb. Zero uses a safe default.
 	AttachmentMaxBytes int64
+	// DraftAutosaveBytes is the draft_autosave_mb gate (024, SPEC §12.1). An
+	// autosave whose built message would exceed it appends without attachments.
+	// Zero uses the 1 MiB default.
+	DraftAutosaveBytes int64
 	// OnAuthFailure is called once when a worker's credentials are refused
 	// (§5.5). cmd/velo uses it to delete the user's sessions. It runs on the
 	// worker goroutine and must not block.
@@ -67,8 +72,10 @@ type Config struct {
 	// the first sync. nil publishes nothing, so worker tests need no hub.
 	Publisher events.Publisher
 	// Rand is the randomness source the action executor uses to mint action ids
-	// (021, TESTING §4.5). nil uses a process default; cmd/velo injects
-	// random.Reader().
+	// (021, TESTING §4.5) and draft compose uses to mint Message-IDs (024). nil
+	// uses a per-worker varying fallback; cmd/velo injects random.Reader() and
+	// the test harness injects testsupport.Random so tests take the production
+	// path.
 	Rand io.Reader
 }
 
@@ -326,6 +333,8 @@ func cloneJob(j *Job) *Job {
 	clone.MessageIDs = append([]int64(nil), j.MessageIDs...)
 	clone.Action = j.Action
 	clone.UndoID = j.UndoID
+	clone.Draft = j.Draft
+	clone.DraftClaim = j.DraftClaim
 
 	return clone
 }

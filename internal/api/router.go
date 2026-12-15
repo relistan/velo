@@ -70,6 +70,13 @@ type Deps struct {
 	// Zero uses the package default; tests set a short value to exercise the
 	// deadline path deterministically.
 	ActionTimeout time.Duration
+	// UploadMaxBytes is the POST /api/uploads body cap (024, SPEC §16: request
+	// bodies are 1 MiB "except uploads (attachment_mb)"). Zero uses a 25 MiB
+	// default; tests set a tiny value to assert the boundary cheaply.
+	UploadMaxBytes int64
+	// Rand mints upload ids (024, TESTING §3.4). nil refuses an upload with a 500
+	// rather than reaching crypto/rand below cmd/velo.
+	Rand io.Reader
 }
 
 // server is the assembled HTTP edge.
@@ -224,6 +231,10 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.serveEvents(w, r)
 	case r.URL.Path == "/api/img":
 		s.serveImageProxy(w, r)
+	case r.URL.Path == "/api/uploads":
+		s.serveUploadRoute(w, r)
+	case isDraftPath(r.URL.Path):
+		s.serveDraftRoute(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/senders/"):
 		s.serveSendersRoute(w, r)
 	default:

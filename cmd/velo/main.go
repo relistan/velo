@@ -46,8 +46,14 @@ const (
 // drainTimeout bounds a graceful shutdown (SPEC §17: exit within 30 s).
 const drainTimeout = 30 * time.Second
 
-// sweepInterval is how often idle limiter entries are swept (SPEC §5.4).
+// sweepInterval is how often idle limiter entries and orphaned draft uploads are
+// swept (SPEC §5.4, §12.1).
 const sweepInterval = 5 * time.Minute
+
+// uploadMaxAge is how long an upload no draft uses survives (SPEC §12.1: 24
+// hours). It is swept on the same ticker as the limiter; a save touches the
+// uploads it embeds, so an active draft keeps its files.
+const uploadMaxAge = 24 * time.Hour
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {

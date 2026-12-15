@@ -70,6 +70,18 @@ func validate(m Message, opts Options) error {
 		return ErrNoDate
 	}
 
+	// The id must survive Build → ParseDraft: the verified delete reads it back
+	// off the server, and an id the Message-Id line cannot carry — too long, or
+	// carrying a special the parser stops at — makes every later save a
+	// duplicate (024 review B5, B6).
+	if m.MessageID != "" {
+		if !UsableMessageID(m.MessageID) {
+			return ErrBadMessageID
+		}
+	} else if !CanMintMessageID(m.From) {
+		return ErrUnmintableID
+	}
+
 	return nil
 }
 

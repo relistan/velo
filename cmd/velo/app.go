@@ -96,6 +96,7 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 		Clock:              clock,
 		Logger:             slog.Default(),
 		AttachmentMaxBytes: int64(cfg.Limits.AttachmentMB) << 20,
+		DraftAutosaveBytes: int64(cfg.Limits.DraftAutosaveMB) << 20,
 		Publisher:          hub,
 		Rand:               random.Reader(),
 		OnAuthFailure: func(ctx context.Context, userID int64) {
@@ -273,6 +274,8 @@ func (a *app) edgeDeps(clock api.Clock, logger *slog.Logger) api.Deps {
 		ImageProxy:         a.imageProxy,
 		ImageFetch:         a.imgFetch,
 		Events:             a.events,
+		UploadMaxBytes:     int64(a.cfg.Limits.AttachmentMB) << 20,
+		Rand:               random.Reader(),
 	}
 }
 
@@ -285,8 +288,9 @@ func (a *app) stopStreams(context.Context) {
 	}
 }
 
-// startSweep runs the limiter sweep on a clockwork ticker until ctx is done,
-// and returns a channel closed when the goroutine has joined (plan §2.5).
+// startSweep runs the limiter sweep and the 24-hour upload sweep on a clockwork
+// ticker until ctx is done, and returns a channel closed when the goroutine has
+// joined (plan §2.5; 024 reuses the ticker for uploads, keeping the clock here).
 func (a *app) startSweep(ctx context.Context) <-chan struct{} {
 	done := make(chan struct{})
 
@@ -301,7 +305,17 @@ func (a *app) startSweep(ctx context.Context) <-chan struct{} {
 			case <-ctx.Done():
 				return
 			case <-ticker.Chan():
-				a.limiter.Sweep(a.clock.Now())
+				now := a.clock.Now()
+				a.limiter.Sweep(now)
+
+				// Uploads not used by any draft are deleted after 24 hours
+				// (SPEC §12.1); a save touches the uploads it embeds, so an
+				// active draft keeps its files.
+				if removed, err := store.SweepUploads(ctx, a.store.Paths(), now, uploadMaxAge); err != nil {
+					slog.Default().Warn("store: sweep uploads", "error", err)
+				} else if removed > 0 {
+					slog.Default().Info("store: uploads swept", "removed", removed)
+				}
 			}
 		}
 	}()

@@ -179,11 +179,15 @@ func newHarnessAt(t *testing.T, paths store.Paths, roles RoleStore, velo *store.
 	}
 
 	h.mgr = New(Config{
-		Paths:         paths,
-		Roles:         roles,
-		Opener:        mail,
-		Clock:         h.clock,
-		Logger:        logger,
+		Paths:  paths,
+		Roles:  roles,
+		Opener: mail,
+		Clock:  h.clock,
+		Logger: logger,
+		// A varying, deterministic randomness source, so the draft and action
+		// paths take the same branch production does (024 review B1: the nil
+		// fallback used to mint one repeated Message-ID).
+		Rand:          testsupport.Random(t),
 		OnAuthFailure: authFailure,
 		OnSyncResult: func(_ int64, at time.Time, err error) {
 			select {
