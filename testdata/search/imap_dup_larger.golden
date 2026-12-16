@@ -1,0 +1,6 @@
+map[string]string{
+	"complete": "true", "criteria": "LARGER 5242880",
+	"dropped": "",
+	"pass":    "true",
+	"scope":   "default",
+}

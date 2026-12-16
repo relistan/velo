@@ -1,0 +1,1 @@
+((EXISTS (SELECT 1 FROM parts p WHERE p.message_rowid = m.id AND p.filename <> '' AND instr(lower(p.filename), ?) > 0))) AND ((f.role IS NULL OR f.role NOT IN ('junk', 'trash'))) ["pdf"]

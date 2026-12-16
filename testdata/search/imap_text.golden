@@ -1,0 +1,6 @@
+map[string]string{
+	"complete": "true", "criteria": `TEXT "hello"`,
+	"dropped": "",
+	"pass":    "true",
+	"scope":   "default",
+}

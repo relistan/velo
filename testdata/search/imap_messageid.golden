@@ -1,0 +1,6 @@
+map[string]string{
+	"complete": "true", "criteria": `HEADER Message-ID "abc@x"`,
+	"dropped": "",
+	"pass":    "true",
+	"scope":   "default",
+}

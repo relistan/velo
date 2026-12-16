@@ -1,0 +1,6 @@
+map[string]string{
+	"complete": "false", "criteria": "",
+	"dropped": "",
+	"pass":    "false",
+	"scope":   "default",
+}

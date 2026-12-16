@@ -1,0 +1,6 @@
+map[string]string{
+	"complete": "false", "criteria": `HEADER Subject "x"`,
+	"dropped": "filename:pdf",
+	"pass":    "true",
+	"scope":   "default",
+}

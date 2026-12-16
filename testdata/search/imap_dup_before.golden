@@ -1,0 +1,6 @@
+map[string]string{
+	"complete": "true", "criteria": "BEFORE 02-Jan-2026",
+	"dropped": "",
+	"pass":    "true",
+	"scope":   "default",
+}

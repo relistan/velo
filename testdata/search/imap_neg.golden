@@ -1,0 +1,6 @@
+map[string]string{
+	"complete": "true", "criteria": `NOT (HEADER Subject "x")`,
+	"dropped": "",
+	"pass":    "true",
+	"scope":   "default",
+}
