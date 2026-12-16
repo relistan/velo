@@ -300,8 +300,11 @@ export interface MessageSummary {
   readonly hasAttachment: boolean;
 }
 
-/** The role/folder view vocabulary (SPEC.md §8.3). */
-export type ViewKind = "inbox" | "starred" | "sent" | "drafts" | "spam" | "trash" | "all" | "folder";
+/**
+ * The role/folder view vocabulary (SPEC.md §8.3), plus `search` for a query
+ * scoped by `q` (029/030, SPEC §11.2).
+ */
+export type ViewKind = "inbox" | "starred" | "sent" | "drafts" | "spam" | "trash" | "all" | "folder" | "search";
 
 /** A thread-list query (SPEC.md §8.3, §14.2). */
 export interface ThreadsQuery {
@@ -309,6 +312,8 @@ export interface ThreadsQuery {
   readonly folder?: number;
   readonly page?: number;
   readonly size?: number;
+  /** q is the Gmail-syntax search text, present only with view=search (030). */
+  readonly q?: string;
 }
 
 /** The detail request's view/folder, mirroring the list (018, plan §2.2). */
@@ -321,6 +326,13 @@ export interface ThreadDetailQuery {
 export interface ThreadsResponse {
   readonly total: number;
   readonly items: (ThreadSummary | MessageSummary)[];
+  /**
+   * searching is present only while a server-side pass for `q` runs (029): the
+   * SPA shows "Searching older mail…" until it ends or a deadline passes (030).
+   */
+  readonly searching?: boolean;
+  /** query echoes the search text the pass was submitted for (029). */
+  readonly query?: string;
 }
 
 /** One part listing on a detail message (018, SPEC §13.5). */

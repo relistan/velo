@@ -38,6 +38,105 @@
   max-width: 40vw;
 }
 
+/* The top-bar search (030, SPEC §11.2/§11.3). */
+.searchbar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  max-width: 640px;
+  gap: var(--space-1);
+}
+
+.searchbar__input {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.searchbar__toggle {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: var(--space-1);
+}
+
+.searchform {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  right: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md, 6px);
+  background: var(--color-surface);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 12%);
+}
+
+.searchform__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.searchform__label {
+  flex: 0 0 8em;
+  color: var(--color-text-muted);
+}
+
+.searchform__field {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+}
+
+.searchform__amount {
+  flex: 0 0 6em;
+}
+
+.searchform__select {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+}
+
+.searchform__check {
+  gap: var(--space-1);
+}
+
+.searchform__submit {
+  align-self: flex-end;
+  padding: var(--space-1) var(--space-4);
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--color-text);
+  color: var(--color-surface);
+  cursor: pointer;
+}
+
+.searchform__submit:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.list__notice {
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
 .shell__body {
   display: flex;
   flex: 1;

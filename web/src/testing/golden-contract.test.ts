@@ -194,6 +194,33 @@ describe("FakeApi matches the thread-list goldens", () => {
   }
 });
 
+describe("FakeApi matches the search golden", () => {
+  // search_threads.golden is the 029 server answer for view=search&q=Quokka. Its
+  // body already carries `searching`/`query`, so replaying it holds the web
+  // query path and the threads shape to the server (030, plan §6).
+  const searchThreadsGoldens = loadGoldens("search_threads");
+
+  it("found exactly the search_threads golden", () => {
+    expect(searchThreadsGoldens.map((g) => g.name).sort()).toEqual(["search_threads.golden"]);
+  });
+
+  for (const { name, golden } of searchThreadsGoldens) {
+    it(`replays ${name}`, async () => {
+      const query = golden.request as ThreadsQuery;
+      const expected = golden.response as ThreadsResponse;
+      const api = new FakeApi().onThreads(`search:${query.q ?? ""}`, expected);
+
+      const body = await api.threads(query);
+
+      expect(golden.status).toBe(200);
+      expect(body).toEqual(expected);
+      // The web shape reads the same `searching`/`query` the server sent.
+      expect(body.searching).toBe(expected.searching);
+      expect(body.query).toBe(expected.query);
+    });
+  }
+});
+
 describe("FakeApi matches the thread-detail golden", () => {
   const detailGoldens = loadGoldens("thread_detail");
 

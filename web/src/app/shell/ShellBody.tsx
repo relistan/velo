@@ -33,7 +33,7 @@ export function ShellBody({ store, session, api, clock, locale, timeZone }: Shel
 
   return (
     <div class="shell">
-      <TopBar store={store} session={session} />
+      <TopBar store={store} session={session} clock={clock} />
       <div class="shell__body">
         <Navigation store={store} />
         <main class="shell__main" aria-label={strings.shell.listLabel}>

@@ -60,15 +60,35 @@ export function MessageList({ store, clock, locale, timeZone }: MessageListProps
   }
 
   return (
-    <ReadyList
-      store={store}
-      response={state.response}
-      conversationView={conversationView}
-      me={session?.user.username ?? ""}
-      clock={clock}
-      locale={locale}
-      timeZone={timeZone}
-    />
+    <>
+      <SearchingNotice store={store} />
+      <ReadyList
+        store={store}
+        response={state.response}
+        conversationView={conversationView}
+        me={session?.user.username ?? ""}
+        clock={clock}
+        locale={locale}
+        timeZone={timeZone}
+      />
+    </>
+  );
+}
+
+/**
+ * SearchingNotice shows "Searching older mail…" while a search's server pass
+ * runs (030, SPEC §11.2). It is a polite status region so assistive technology
+ * announces it without interrupting; the store bounds its lifetime.
+ */
+function SearchingNotice({ store }: { readonly store: ShellStore }): JSX.Element | null {
+  if (!store.searching.value) {
+    return null;
+  }
+
+  return (
+    <p class="list__notice" role="status" aria-live="polite">
+      {strings.search.searching}
+    </p>
   );
 }
 

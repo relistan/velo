@@ -127,3 +127,28 @@ describe("HttpApiClient.session", () => {
     } satisfies ApiError);
   });
 });
+
+describe("HttpApiClient.threads", () => {
+  it("carries the search query as an encoded q parameter", async () => {
+    const captured: Captured = {};
+    const body = { total: 0, items: [], searching: true, query: "from:ann has:attachment" };
+    const client = new HttpApiClient("", fakeFetch(jsonResponse(200, body), captured));
+
+    const result = await client.threads({ view: "search", q: "from:ann has:attachment" });
+
+    expect(result.searching).toBe(true);
+    // URLSearchParams encodes the space as '+' and the colons as %3A; the server
+    // decodes both back to the typed query.
+    const params = new URLSearchParams({ view: "search", q: "from:ann has:attachment" });
+    expect(captured.url).toBe(`/api/threads?${params.toString()}`);
+  });
+
+  it("omits q for a non-search view", async () => {
+    const captured: Captured = {};
+    const client = new HttpApiClient("", fakeFetch(jsonResponse(200, { total: 0, items: [] }), captured));
+
+    await client.threads({ view: "inbox", page: 1 });
+
+    expect(captured.url).toBe("/api/threads?view=inbox&page=1");
+  });
+});

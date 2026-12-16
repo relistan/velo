@@ -81,6 +81,11 @@ export interface ShellStore {
   readonly folders: Signal<FoldersResponse | null>;
   readonly route: Signal<Route>;
   readonly listState: Signal<ListState>;
+  /**
+   * searching is true while the current search route's server pass runs: the
+   * list shows "Searching older mail…" in a polite live region (030, SPEC §11.2).
+   */
+  readonly searching: Signal<boolean>;
   /** detailState is what the conversation area renders when a key is open. */
   readonly detailState: Signal<DetailState>;
   /** title is the document title the shell shows (e.g. "Inbox (12) – Velo"). */
@@ -129,11 +134,23 @@ function detailKey(key: string, query: ThreadDetailQuery): string {
   return `detail|${key}|${view}`;
 }
 
-/** The cache key for one list page: view + folder + page + size + row shape. */
+/** The cache key for one list page: view + folder/query + page + size + row shape. */
 function cacheKey(route: Route, size: number, conversationView: boolean): string {
-  const view = route.view === "folder" ? `folder:${route.folderName ?? ""}` : route.view;
+  const view =
+    route.view === "folder"
+      ? `folder:${route.folderName ?? ""}`
+      : route.view === "search"
+        ? `search:${route.query ?? ""}`
+        : route.view;
   return `${view}|p${route.page}|s${size}|c${conversationView ? 1 : 0}`;
 }
+
+/**
+ * searchNoticeDeadlineMs bounds the "Searching older mail…" notice on the
+ * injected clock. The deadline ends the notice without refetching, so a silent
+ * or failed pass can never become a false completeness claim (030 plan §3).
+ */
+const searchNoticeDeadlineMs = 30_000;
 
 /** stripLocation removes the query and hash, leaving the path. */
 function stripLocation(path: string): string {
@@ -149,6 +166,12 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   const detailState = signal<DetailState>({ kind: "loading" });
   const navCollapsed = signal(false);
   const syncProgress = signal<SyncProgress | null>(null);
+  // searching is the "Searching older mail…" notice (030). It is true only for a
+  // search route whose latest answer said a server pass is running, and it is
+  // cleared on a matching `search_more`, a later non-searching answer, a route
+  // change, or the deadline below.
+  const searching = signal(false);
+  let searchNoticeTimer: number | undefined;
 
   // The one docked compose window (026). Opening replaces any existing window;
   // the window itself owns its state, the shell only holds the reference.
@@ -479,7 +502,29 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         return;
       }
       case "search_more": {
-        // 029 owns search routes; nothing to refetch until then.
+        // 029 publishes the query as typed. The server-pass hits are now in the
+        // cache, so the notice drops and one refetch shows them (SPEC §14.3,
+        // §11.2). A notice for another query, or for a route the user has left,
+        // refetches nothing (030 plan §4).
+        const payload = parseJSON<{ query?: string }>(data);
+        if (payload?.query === undefined) {
+          return;
+        }
+
+        const current = route.value;
+        if (current.view !== "search" || current.threadKey !== undefined || current.query !== payload.query) {
+          return;
+        }
+
+        clearSearchNotice();
+        for (const key of [...cache.keys()]) {
+          if (key.startsWith(`search:${payload.query}|`)) {
+            cache.delete(key);
+          }
+        }
+
+        void loadList(current, false);
+
         return;
       }
       case "signed_out": {
@@ -592,7 +637,25 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         return;
       }
 
+      // 029 answers a merged/renamed key with the conversation's canonical key.
+      // The SPA's job (SPEC §14.1) is to put that key in the URL: replace, not
+      // refetch, so the detail already fetched renders and bookmarks survive
+      // (030 plan §3 decision 5).
+      const canonicalKey = detail.key !== "" ? detail.key : key;
       detailCache.set(cacheKey, detail);
+      detailCache.set(detailKey(canonicalKey, query), detail);
+
+      if (canonicalKey !== key) {
+        const nextRoute: Route = { ...current, threadKey: canonicalKey };
+        route.value = nextRoute;
+        applying = true;
+        try {
+          deps.navigation.replace(formatRoute(nextRoute));
+        } finally {
+          applying = false;
+        }
+      }
+
       detailState.value = { kind: "ready", detail };
     } catch (err) {
       if (generation !== gen) {
@@ -605,6 +668,12 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
   const queryFor = (current: Route): Parameters<ApiClient["threads"]>[0] => {
     const base = { view: current.view, page: current.page, size: pageSize() } as const;
+    if (current.view === "search") {
+      // The query always travels with the request; the server refuses a blank q
+      // (029), so a search route never reaches here without one.
+      return { ...base, q: current.query ?? "" };
+    }
+
     if (current.view !== "folder") {
       return base;
     }
@@ -614,6 +683,35 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     // resolved id is present here for every folder request actually sent.
     const resolved = resolveFolderId(current.folderName, folders.value);
     return resolved === undefined ? base : { ...base, folder: resolved };
+  };
+
+  // setSearchNotice drives the "Searching older mail…" notice (030, SPEC
+  // §11.2). It never refetches on its deadline: the deadline just stops the
+  // claim, so a silent pass can never look complete indefinitely.
+  const clearSearchNotice = (): void => {
+    if (searchNoticeTimer !== undefined) {
+      deps.clock.clearTimeout(searchNoticeTimer);
+      searchNoticeTimer = undefined;
+    }
+
+    searching.value = false;
+  };
+
+  const setSearchNotice = (active: boolean): void => {
+    if (!active) {
+      clearSearchNotice();
+      return;
+    }
+
+    if (searchNoticeTimer !== undefined) {
+      deps.clock.clearTimeout(searchNoticeTimer);
+    }
+
+    searching.value = true;
+    searchNoticeTimer = deps.clock.setTimeout(() => {
+      searchNoticeTimer = undefined;
+      searching.value = false;
+    }, searchNoticeDeadlineMs);
   };
 
   const loadList = async (current: Route, useCache: boolean): Promise<void> => {
@@ -633,6 +731,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         // Touch for LRU, then render without a request (Back is instant).
         setCache(key, hit);
         listState.value = { kind: "ready", response: hit };
+        if (current.view === "search") {
+          setSearchNotice(hit.searching === true);
+        }
+
         return;
       }
     }
@@ -653,6 +755,11 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
       setCache(key, response);
       listState.value = { kind: "ready", response };
+      if (current.view === "search") {
+        // The notice follows the answer: `searching` raises it, a later answer
+        // without it (the merge is done) drops it (030 plan §3).
+        setSearchNotice(response.searching === true);
+      }
     } catch (err) {
       if (generation !== gen || sequences.get(key) !== seq) {
         return;
@@ -668,6 +775,14 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
   const applyRoute = async (next: Route, useCache: boolean): Promise<void> => {
     generation++;
+
+    // Leaving a search (or changing the query) ends any notice at once, so a
+    // stale one never outlives the results it described (030 plan §3).
+    const previous = route.value;
+    if (next.view !== "search" || previous.view !== "search" || previous.query !== next.query) {
+      clearSearchNotice();
+    }
+
     route.value = next;
     syncTitle();
 
@@ -892,6 +1007,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     folders,
     route,
     listState,
+    searching,
     detailState,
     title,
     navCollapsed,
@@ -920,6 +1036,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       unsubscribe = undefined;
       eventSource?.close();
       eventSource = undefined;
+      clearSearchNotice();
       compose.value?.dispose();
       for (const retained of retainedSends.values()) {
         retained.dispose();
@@ -959,6 +1076,8 @@ export function viewLabel(route: Route): string {
       return "Spam";
     case "trash":
       return "Trash";
+    case "search":
+      return strings.search.resultsLabel;
     case "folder":
       return route.folderName ?? "Folder";
   }
@@ -1043,6 +1162,10 @@ function viewCoversFolder(route: Route, folder: FoldersResponse["folders"][numbe
       // A flag view over every folder except junk/trash (SPEC §8.3), so any
       // non-junk/trash folder change may add or remove a starred message.
       return folder.role !== "junk" && folder.role !== "trash";
+    case "search":
+      // A search's scope is the query's own; any folder change may reshape the
+      // result set, so it is never assumed unaffected (030).
+      return true;
     case "folder":
       return false;
   }

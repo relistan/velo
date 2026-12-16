@@ -277,7 +277,10 @@ export class FakeApi implements ApiClient {
     return this;
   }
 
-  /** onThreads scripts the GET /api/threads answer for a view. */
+  /**
+   * onThreads scripts the GET /api/threads answer for a view. A search view is
+   * keyed by its query, so `search:<q>` seeds one query's answer (030).
+   */
   onThreads(view: string, answer: ThreadsResponse): this {
     this.threadData.set(view, answer);
     return this;
@@ -316,7 +319,16 @@ export class FakeApi implements ApiClient {
   async threads(query: ThreadsQuery): Promise<ThreadsResponse> {
     this.calls.push({ kind: "threads", query });
 
-    const key = query.view === "folder" ? `folder:${query.folder ?? ""}` : query.view;
+    // A folder view is keyed by id and a search by its query; the rest by view.
+    // The search key mirrors the server's `query` echo so two searches never
+    // share an answer (030 plan §4).
+    const key =
+      query.view === "folder"
+        ? `folder:${query.folder ?? ""}`
+        : query.view === "search"
+          ? `search:${query.q ?? ""}`
+          : query.view;
+
     return this.threadData.get(key) ?? { total: 0, items: [] };
   }
 

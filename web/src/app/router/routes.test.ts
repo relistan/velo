@@ -39,9 +39,26 @@ describe("parseRoute", () => {
 
   it("normalises / and unknown paths to the inbox", () => {
     expect(parseRoute("/")).toEqual({ view: "inbox", page: 1 });
-    expect(parseRoute("/search/foo")).toEqual({ view: "inbox", page: 1 });
+    expect(parseRoute("/search")).toEqual({ view: "inbox", page: 1 });
     expect(parseRoute("/settings/general")).toEqual({ view: "inbox", page: 1 });
     expect(parseRoute("/nonsense")).toEqual({ view: "inbox", page: 1 });
+  });
+
+  it("parses a search query and is never normalised to the inbox", () => {
+    expect(parseRoute("/search/quokka")).toEqual({ view: "search", query: "quokka", page: 1 });
+    // An empty or whitespace-only segment is malformed: the API refuses blank q.
+    expect(parseRoute("/search/")).toEqual({ view: "inbox", page: 1 });
+    expect(parseRoute("/search/%20")).toEqual({ view: "inbox", page: 1 });
+  });
+
+  it("parses a search with a page and a trailing thread key", () => {
+    expect(parseRoute("/search/quokka/p2")).toEqual({ view: "search", query: "quokka", page: 2 });
+    expect(parseRoute("/search/quokka/key-1")).toEqual({
+      view: "search",
+      query: "quokka",
+      page: 1,
+      threadKey: "key-1",
+    });
   });
 
   it("normalises a malformed page to the inbox", () => {
@@ -70,11 +87,29 @@ describe("formatRoute", () => {
     );
   });
 
+  it("percent-encodes the search query", () => {
+    expect(formatRoute({ view: "search", query: "from:ann has:attachment", page: 1 })).toBe(
+      "/search/from%3Aann%20has%3Aattachment",
+    );
+  });
+
+  it("round-trips a search query with quotes, colons, spaces and non-ASCII", () => {
+    const routes = [
+      { view: "search" as const, query: 'from:"Ann Lee" -subject:re', page: 1 },
+      { view: "search" as const, query: "café OR 寿司", page: 3, threadKey: "k" },
+    ];
+
+    for (const route of routes) {
+      expect(parseRoute(formatRoute(route))).toEqual(route);
+    }
+  });
+
   it("round-trips every route", () => {
     const routes = [
       { view: "inbox" as const, page: 1 },
       { view: "inbox" as const, page: 3, threadKey: "k" },
       { view: "folder" as const, folderName: "A/B C", page: 2, threadKey: "thread key" },
+      { view: "search" as const, query: "has:attachment", page: 1 },
     ];
 
     for (const route of routes) {
@@ -88,5 +123,10 @@ describe("normalizePath", () => {
     expect(normalizePath("/")).toBe("/inbox");
     expect(normalizePath("/inbox/p1")).toBe("/inbox");
     expect(normalizePath("/folder/Archive")).toBe("/folder/Archive");
+  });
+
+  it("leaves a search route alone rather than normalising it to the inbox", () => {
+    expect(normalizePath("/search/quokka")).toBe("/search/quokka");
+    expect(normalizePath("/search/from%3Aann%20p1")).toBe("/search/from%3Aann%20p1");
   });
 });

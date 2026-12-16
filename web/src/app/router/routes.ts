@@ -8,14 +8,19 @@
 /** The role views a message list can show (SPEC §15.2). */
 export type RoleView = "inbox" | "starred" | "sent" | "drafts" | "all" | "spam" | "trash";
 
-/** A view is a role view or a named folder. */
-export type ViewName = RoleView | "folder";
+/**
+ * A view is a role view, a named folder or a search (SPEC §15.2). A search
+ * carries its Gmail-syntax query in `query`.
+ */
+export type ViewName = RoleView | "folder" | "search";
 
 /** A parsed route (SPEC §15.2). */
 export interface Route {
   readonly view: ViewName;
   /** The full IMAP folder name, present only when view === "folder". */
   readonly folderName?: string;
+  /** The search text, present only when view === "search" (030, SPEC §11.2). */
+  readonly query?: string;
   /** The 1-based page, defaulting to 1. */
   readonly page: number;
   /** A trailing conversation key, retained for 018/030/031. */
@@ -76,6 +81,7 @@ export function parseRoute(path: string): Route {
   const head = segments[0] ?? "";
   let view: ViewName;
   let folderName: string | undefined;
+  let query: string | undefined;
   let index: number;
 
   if (head === "folder") {
@@ -92,11 +98,28 @@ export function parseRoute(path: string): Route {
     view = "folder";
     folderName = name;
     index = 2;
+  } else if (head === "search") {
+    // /search/<encoded query>: the query segment is the decoded search text.
+    // An absent, empty or undecodable query is malformed, not an empty search
+    // (the API refuses a blank q), so it normalises to the inbox (030, plan §4).
+    const rawQuery = segments[1];
+    if (rawQuery === undefined) {
+      return inboxRoute;
+    }
+
+    const text = decodeSegment(rawQuery);
+    if (text === null || text.trim() === "") {
+      return inboxRoute;
+    }
+
+    view = "search";
+    query = text;
+    index = 2;
   } else if (isRoleView(head)) {
     view = head;
     index = 1;
   } else {
-    // /search, /settings and anything else are not shell routes yet (030/031).
+    // /settings and anything else are not shell routes yet (031).
     return inboxRoute;
   }
 
@@ -127,14 +150,23 @@ export function parseRoute(path: string): Route {
     return inboxRoute;
   }
 
-  return withOptional({ view, page }, folderName, threadKey);
+  return withOptional({ view, page }, folderName, query, threadKey);
 }
 
 /** withOptional attaches the optional fields without leaving `undefined` keys. */
-function withOptional(base: Route, folderName: string | undefined, threadKey: string | undefined): Route {
+function withOptional(
+  base: Route,
+  folderName: string | undefined,
+  query: string | undefined,
+  threadKey: string | undefined,
+): Route {
   const route: { -readonly [K in keyof Route]: Route[K] } = { ...base };
   if (folderName !== undefined) {
     route.folderName = folderName;
+  }
+
+  if (query !== undefined) {
+    route.query = query;
   }
 
   if (threadKey !== undefined) {
@@ -146,13 +178,16 @@ function withOptional(base: Route, folderName: string | undefined, threadKey: st
 
 /**
  * formatRoute renders a Route as a path. Page 1 is elided (`/inbox`, not
- * `/inbox/p1`); a folder name is percent-encoded so its own separators survive.
+ * `/inbox/p1`); a folder name and a search query are percent-encoded so their
+ * own separators, spaces, quotes and colons survive.
  */
 export function formatRoute(route: Route): string {
   const parts: string[] = [];
 
   if (route.view === "folder") {
     parts.push("folder", encodeURIComponent(route.folderName ?? ""));
+  } else if (route.view === "search") {
+    parts.push("search", encodeURIComponent(route.query ?? ""));
   } else {
     parts.push(route.view);
   }

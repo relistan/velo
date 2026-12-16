@@ -111,11 +111,11 @@ describe("Shell chrome", () => {
     await screen.findByRole("navigation", { name: strings.shell.navLabel });
     await waitFor(() => expect(navigation.titleText()).toBe("Inbox (12) – Velo"));
 
-    // The menu button is always present; search/settings/help land later. 026
-    // adds the Compose launcher to the navigation.
+    // The menu button is always present; help lands with 032 and settings with
+    // 031. 026 adds the Compose launcher; 030 adds the search box.
     expect(screen.getByRole("button", { name: strings.shell.menuButton })).toBeTruthy();
     expect(screen.getByRole("button", { name: strings.compose.title })).toBeTruthy();
-    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.getByRole("searchbox", { name: strings.search.label })).toBeTruthy();
   });
 
   it("toggles the navigation with the menu button", async () => {

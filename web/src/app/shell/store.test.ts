@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FakeApi } from "../../testing/FakeApi";
 import { FakeClock } from "../../testing/FakeClock";
+import { FakeEventSourceFactory } from "../../testing/FakeEventSource";
 import { FakeNavigation } from "../../testing/FakeNavigation";
 import { createShellStore } from "./store";
 import type { SessionResponse, ThreadDetail, ThreadsResponse } from "../api/types";
@@ -332,3 +333,206 @@ async function until(predicate: () => boolean): Promise<void> {
 
   throw new Error("until: predicate never became true");
 }
+
+describe("createShellStore search (030)", () => {
+  function searchPage(query: string, searching: boolean, total = 1): ThreadsResponse {
+    return { total, items: [page(total, query).items[0]!], searching, query };
+  }
+
+  function searchStore(api: FakeApi, nav: FakeNavigation, clock = new FakeClock()) {
+    const store = createShellStore({
+      api,
+      navigation: nav,
+      clock,
+      locale: "en-US",
+      timeZone: "UTC",
+      onSignedOut: () => undefined,
+      eventSource: () => ({ addEventListener: () => undefined, close: () => undefined }),
+    });
+    store.setSession(session);
+    return store;
+  }
+
+  it("sends one request per query, keeping two queries in separate cache entries", async () => {
+    const api = new FakeApi()
+      .onFolders({ folders: [], delim: "/" })
+      .onThreads("search:quokka", searchPage("quokka", false))
+      .onThreads("search:wombat", searchPage("wombat", false));
+    const nav = new FakeNavigation("/search/quokka");
+    const store = searchStore(api, nav);
+
+    await store.start();
+    await store.showRoute({ view: "search", query: "wombat", page: 1 });
+    const searches = () => api.calls.filter((c) => c.kind === "threads" && c.query.view === "search");
+
+    // Two distinct queries: two requests, each carrying its own q.
+    expect(searches().map((c) => (c.kind === "threads" ? c.query.q : ""))).toEqual(["quokka", "wombat"]);
+
+    // Back to quokka: served from its own cache entry, no third request.
+    await store.showRoute({ view: "search", query: "quokka", page: 1 });
+    expect(searches()).toHaveLength(2);
+    store.dispose();
+  });
+
+  it("keeps the query through pagination and sends it with each page", async () => {
+    const api = new FakeApi().onFolders({ folders: [], delim: "/" }).onThreads("search:quokka", searchPage("quokka", false));
+    const nav = new FakeNavigation("/search/quokka");
+    const store = searchStore(api, nav);
+
+    await store.start();
+    await store.showRoute({ view: "search", query: "quokka", page: 2 });
+
+    const last = api.calls.filter((c) => c.kind === "threads").at(-1);
+    expect(last?.kind === "threads" ? last.query.q : undefined).toBe("quokka");
+    expect(last?.kind === "threads" ? last.query.page : undefined).toBe(2);
+    store.dispose();
+  });
+
+  it("opens a row with view=search and no q", async () => {
+    const api = new FakeApi()
+      .onFolders({ folders: [], delim: "/" })
+      .onThreads("search:quokka", searchPage("quokka", false))
+      .onThreadDetail("k1", {
+        key: "k1",
+        subject: "Quokka",
+        folders: [],
+        messages: [],
+        unread: false,
+        starred: false,
+        hasAttachment: false,
+      });
+    const nav = new FakeNavigation("/search/quokka");
+    const store = searchStore(api, nav);
+
+    await store.start();
+    await store.showRoute({ view: "search", query: "quokka", page: 1, threadKey: "k1" });
+
+    const detail = api.threadCalls().at(-1);
+    expect(detail?.query).toEqual({ view: "search" });
+    store.dispose();
+  });
+
+  it("raises the notice from the answer and clears it on a matching search_more, refetching once", async () => {
+    const api = new FakeApi().onFolders({ folders: [], delim: "/" });
+    // The first answer reports a running pass; the refetch after search_more
+    // answers with the merged rows and searching=false, as the server does.
+    let calls = 0;
+    api.threads = async (query) => {
+      calls++;
+
+      return searchPage(query.q ?? "", calls === 1);
+    };
+    const nav = new FakeNavigation("/search/quokka");
+    const events = new FakeEventSourceFactory();
+    const store = createShellStore({
+      api,
+      navigation: nav,
+      clock: new FakeClock(),
+      locale: "en-US",
+      timeZone: "UTC",
+      onSignedOut: () => undefined,
+      eventSource: events.open,
+    });
+    store.setSession(session);
+
+    await store.start();
+    expect(store.searching.value).toBe(true);
+    expect(calls).toBe(1);
+
+    events.last()?.push("search_more", { query: "quokka" });
+    await flush();
+
+    // The notice is gone and exactly one refetch ran.
+    expect(store.searching.value).toBe(false);
+    expect(calls).toBe(2);
+    store.dispose();
+  });
+
+  it("ignores a search_more for another query", async () => {
+    const api = new FakeApi().onFolders({ folders: [], delim: "/" }).onThreads("search:quokka", searchPage("quokka", true));
+    const nav = new FakeNavigation("/search/quokka");
+    const events = new FakeEventSourceFactory();
+    const store = createShellStore({
+      api,
+      navigation: nav,
+      clock: new FakeClock(),
+      locale: "en-US",
+      timeZone: "UTC",
+      onSignedOut: () => undefined,
+      eventSource: events.open,
+    });
+    store.setSession(session);
+
+    await store.start();
+    const before = api.calls.filter((c) => c.kind === "threads").length;
+    events.last()?.push("search_more", { query: "wombat" });
+    await flush();
+
+    expect(store.searching.value).toBe(true);
+    expect(api.calls.filter((c) => c.kind === "threads").length).toBe(before);
+    store.dispose();
+  });
+
+  it("clears the notice on a later non-searching answer", async () => {
+    const api = new FakeApi().onFolders({ folders: [], delim: "/" });
+    let calls = 0;
+    api.threads = async (query) => {
+      calls++;
+
+      return searchPage(query.q ?? "", calls === 1, 1);
+    };
+    const nav = new FakeNavigation("/search/quokka");
+    const store = searchStore(api, nav);
+
+    await store.start();
+    expect(store.searching.value).toBe(true);
+
+    await store.refresh();
+    expect(store.searching.value).toBe(false);
+    store.dispose();
+  });
+
+  it("drops the notice at the client deadline with no refetch", async () => {
+    const clock = new FakeClock();
+    const api = new FakeApi().onFolders({ folders: [], delim: "/" }).onThreads("search:quokka", searchPage("quokka", true));
+    const nav = new FakeNavigation("/search/quokka");
+    const store = searchStore(api, nav, clock);
+
+    await store.start();
+    expect(store.searching.value).toBe(true);
+
+    const before = api.calls.filter((c) => c.kind === "threads").length;
+    clock.advance(30_000);
+    await flush();
+
+    expect(store.searching.value).toBe(false);
+    expect(api.calls.filter((c) => c.kind === "threads").length).toBe(before);
+    store.dispose();
+  });
+
+  it("replaces the URL with the canonical key from a stale-key detail and sends no second request", async () => {
+    const api = new FakeApi()
+      .onFolders({ folders: [], delim: "/" })
+      .onThreads("search:quokka", searchPage("quokka", false))
+      .onThreadDetail("old-key", {
+        key: "canonical-key",
+        subject: "Quokka",
+        folders: [],
+        messages: [],
+        unread: false,
+        starred: false,
+        hasAttachment: false,
+      });
+    const nav = new FakeNavigation("/search/quokka/old-key");
+    const store = searchStore(api, nav);
+
+    await store.start();
+    await flush();
+
+    expect(nav.path()).toBe("/search/quokka/canonical-key");
+    expect(store.route.value.threadKey).toBe("canonical-key");
+    // Only the one detail request was made; the replace did not refetch.
+    expect(api.threadCalls()).toHaveLength(1);
+    store.dispose();
+  });
+});

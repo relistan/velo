@@ -83,6 +83,11 @@ export class HttpApiClient implements ApiClient {
     if (query.size !== undefined) {
       params.set("size", String(query.size));
     }
+    if (query.q !== undefined) {
+      // URLSearchParams percent-encodes the Gmail syntax (: " ( ) space), so a
+      // query never breaks the request line (030).
+      params.set("q", query.q);
+    }
 
     const response = await this.request(`/api/threads?${params.toString()}`, { method: "GET" });
 
