@@ -1,7 +1,11 @@
 import { screen, waitFor, within } from "@testing-library/preact";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { render } from "@testing-library/preact";
 import { renderApp } from "../../testing/renderApp";
+import { FakeNavigation } from "../../testing/FakeNavigation";
+import { ToastHost } from "./ToastHost";
+import { createShellStore } from "./store";
 import { FakeApi } from "../../testing/FakeApi";
 import { FakeClock } from "../../testing/FakeClock";
 import { strings } from "../strings";
@@ -89,5 +93,31 @@ describe("toasts", () => {
     await user.click(within(alert).getByRole("button", { name: strings.toast.dismiss }));
 
     await waitFor(() => expect(screen.queryByText("Gone.")).toBeNull());
+  });
+});
+
+describe("toast secondary action", () => {
+  it("renders an action button that runs then dismisses the toast", async () => {
+    const clock = new FakeClock();
+    const store = createShellStore({
+      api: new FakeApi(),
+      navigation: new FakeNavigation("/inbox"),
+      clock,
+      locale: "en-US",
+      timeZone: "UTC",
+      onSignedOut: () => undefined,
+    });
+    let ran = 0;
+    store.showToast("Message sent.", { undo: () => undefined, action: { label: strings.toast.viewMessage, run: () => (ran += 1) } });
+
+    const user = userEvent.setup({ delay: null });
+    render(<ToastHost store={store} />);
+
+    const button = screen.getByRole("button", { name: strings.toast.viewMessage });
+    await user.click(button);
+
+    expect(ran).toBe(1);
+    await waitFor(() => expect(screen.queryByText("Message sent.")).toBeNull());
+    store.dispose();
   });
 });

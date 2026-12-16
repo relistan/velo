@@ -10,6 +10,13 @@ export const strings = {
   toast: {
     undo: "Undo",
     dismiss: "Dismiss notification",
+    // Send and Undo Send toasts (027, SPEC §12.3, §18).
+    sent: "Message sent.",
+    viewMessage: "View message",
+    openDraft: "Open draft",
+    undoSendFailed: "That message was already sent.",
+    openDraftFailed: "The draft couldn't be reopened. It is still in Drafts.",
+    sendBlocked: "Sending is blocked: the mail server refused your sending password. Your sign-in is unaffected.",
   },
 
   actions: {
@@ -131,6 +138,10 @@ export const strings = {
     uploadFailed: "Couldn't upload that file. Please try again.",
     discardFailed: "Couldn't discard this draft. Please try again.",
     discardConfirm: "Discard this draft?",
+    // Autosave size-gate badge and notices (027, SPEC §12.1).
+    attachmentsPending: "Attachments not yet on the server",
+    attachmentsNotice: "Attachments are added when you close or send this draft",
+    conflictNotice: "Draft was changed elsewhere; a copy was kept",
     reply: "Reply",
     replyAll: "Reply all",
     forward: "Forward",

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -420,9 +421,54 @@ func TestSendRefusedKeepsDraft(t *testing.T) {
 		t.Fatal("send{failed} carried no message")
 	}
 
+	if failed.Code != events.SendFailureGeneric {
+		t.Errorf("send{failed} code = %q, want %q", failed.Code, events.SendFailureGeneric)
+	}
+
 	// The draft is still on the server (SPEC §12.3: "the draft stays in Drafts").
 	if drafts := serverDrafts(t, h); len(drafts) != 1 {
 		t.Fatalf("Drafts has %d copies after a refusal, want 1", len(drafts))
+	}
+}
+
+// TestSendRefusedCarriesDraftIdentity proves a refused send's `send{failed}`
+// event carries the draft copy's live identity, so the SPA reopens the draft on
+// that copy and supersedes it instead of claiming a stale pre-send identity and
+// appending a duplicate (027 B3, SPEC §12.1).
+func TestSendRefusedCarriesDraftIdentity(t *testing.T) {
+	t.Parallel()
+
+	h, smtp := sendHarness(t, sendOptions{})
+	_, pub := publishAndWorker(t, h)
+
+	smtp.RefuseRecipient(sendAddr("bob"))
+
+	h.submitSend(t, &DraftSave{Key: "k1", Message: sendDraftMessage(), Full: true}, time.Second)
+	h.advance(2 * time.Second)
+
+	failed := awaitSendState(t, pub, "failed")
+	if failed.Draft == nil {
+		t.Fatal("send{failed} carried no draft identity")
+	}
+
+	// The carried UID is the copy actually on the server, and its Message-ID is
+	// the one that copy bears, so the next save's verified delete matches it.
+	drafts := serverDrafts(t, h)
+	raw, ok := drafts[failed.Draft.UID]
+	if !ok {
+		t.Fatalf("send{failed} draft UID %d is not a copy on the server (%v)", failed.Draft.UID, keysOf(drafts))
+	}
+
+	if failed.Draft.MessageID == "" {
+		t.Error("send{failed} draft identity carried an empty Message-ID")
+	}
+
+	if !strings.Contains(string(raw), "<"+failed.Draft.MessageID+">") {
+		t.Errorf("server draft %d does not bear Message-ID %q", failed.Draft.UID, failed.Draft.MessageID)
+	}
+
+	if failed.Draft.UIDValidity == 0 {
+		t.Error("send{failed} draft identity carried no UIDVALIDITY")
 	}
 }
 
@@ -445,8 +491,37 @@ func TestSendAuthRefusalDoesNotSignOut(t *testing.T) {
 		t.Fatalf("SMTP auth refusal ended sessions %v, want none", ends)
 	}
 
+	failed := awaitSendState(t, pub, "failed")
+	if failed.Code != events.SendFailureAuth {
+		t.Errorf("auth refusal code = %q, want %q", failed.Code, events.SendFailureAuth)
+	}
+
 	if drafts := serverDrafts(t, h); len(drafts) != 1 {
 		t.Fatalf("Drafts has %d copies, want 1 (kept on auth refusal)", len(drafts))
+	}
+}
+
+// TestSendTooLargeCode proves a SIZE refusal publishes the closed too_large code
+// and keeps the draft (027, SPEC §12.3, §18).
+func TestSendTooLargeCode(t *testing.T) {
+	t.Parallel()
+
+	h, _ := sendHarness(t, sendOptions{configure: func(_ *harness, smtp *smtpctest.FakeSMTP) {
+		// One byte is smaller than any message, so every submission overflows.
+		smtp.SetMaxSize(1)
+	}})
+	_, pub := publishAndWorker(t, h)
+
+	h.submitSend(t, &DraftSave{Key: "k1", Message: sendDraftMessage(), Full: true}, time.Second)
+	h.advance(2 * time.Second)
+
+	failed := awaitSendState(t, pub, "failed")
+	if failed.Code != events.SendFailureTooLarge {
+		t.Errorf("SIZE refusal code = %q, want %q", failed.Code, events.SendFailureTooLarge)
+	}
+
+	if drafts := serverDrafts(t, h); len(drafts) != 1 {
+		t.Fatalf("Drafts has %d copies after a SIZE refusal, want 1", len(drafts))
 	}
 }
 

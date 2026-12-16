@@ -43,10 +43,9 @@ function deps(api: FakeApi, clock: FakeClock): Deps {
   };
 }
 
-function renderWindow(seed: ComposeSeed = { mode: "new" }) {
-  const api = new FakeApi();
+function renderWindow(seed: ComposeSeed = { mode: "new" }, api = new FakeApi()) {
   const clock = new FakeClock();
-  const store = createComposeStore(seed, { api, random: new FakeRandom() });
+  const store = createComposeStore(seed, { api, clock, random: new FakeRandom() });
   const d = deps(api, clock);
 
   const { unmount } = render(
@@ -228,7 +227,7 @@ describe("ComposeWindow", () => {
     const user = userEvent.setup({ delay: null });
     const api = new FakeApi();
     const clock = new FakeClock();
-    const store = createComposeStore({ mode: "new" }, { api, random: new FakeRandom() });
+    const store = createComposeStore({ mode: "new" }, { api, clock, random: new FakeRandom() });
     const d = deps(api, clock);
 
     render(
@@ -243,5 +242,24 @@ describe("ComposeWindow", () => {
 
     await waitFor(() => expect(api.deleteDraftCalls()).toHaveLength(1));
     expect(api.deleteDraftCalls()[0]!.key).toBe(store.draftKey);
+  });
+
+  it("renders the size-gate badge and the one-time attachment notice", async () => {
+    const api = new FakeApi().onDraftSaveReply({ omittedAttachments: true });
+    const { store } = renderWindow({ mode: "new" }, api);
+
+    await store.save(false);
+
+    expect(await screen.findByText(strings.compose.attachmentsPending)).toBeTruthy();
+    expect(screen.getByText(strings.compose.attachmentsNotice)).toBeTruthy();
+  });
+
+  it("renders the two-clients conflict notice on a duplicate", async () => {
+    const api = new FakeApi().onDraftSaveReply({ duplicate: true });
+    const { store } = renderWindow({ mode: "new" }, api);
+
+    await store.save(true);
+
+    expect(await screen.findByText(strings.compose.conflictNotice)).toBeTruthy();
   });
 });

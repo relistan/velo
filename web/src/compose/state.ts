@@ -10,9 +10,20 @@
 // its content intact and surfaces the server's safe message (P1, P2).
 
 import { signal, type Signal } from "@preact/signals";
-import type { ApiClient, ApiError, DraftAddress, DraftAttachment, DraftSaveRequest } from "../app/api/types";
+import type {
+  ApiClient,
+  ApiError,
+  DraftAddress,
+  DraftAttachment,
+  DraftSaveRequest,
+  SendResponse,
+} from "../app/api/types";
+import type { Clock } from "../app/clock";
 import { hexToken, type RandomSource } from "../app/random";
 import { strings } from "../app/strings";
+
+/** autosaveDelay is the quiet period before an autosave fires (SPEC §12.1). */
+export const autosaveDelay = 2_000;
 
 /** RecipientField is one of the three recipient rows. */
 export type RecipientField = "to" | "cc" | "bcc";
@@ -39,8 +50,12 @@ export interface ComposeSeed {
 export interface ComposeDeps {
   readonly api: ApiClient;
   readonly random: RandomSource;
+  /** clock drives the 2 s autosave debounce (TESTING §3.1, §12.4). */
+  readonly clock: Clock;
   /** signature is the session's signature, inserted below the body (§15.5). */
   readonly signature?: string;
+  /** onSendAccepted runs after a successful send, with the armed send id (027). */
+  readonly onSendAccepted?: (res: SendResponse) => void;
 }
 
 /** ComposeStore is one compose window's state and behaviour. */
@@ -61,6 +76,14 @@ export interface ComposeStore {
   readonly showBcc: Signal<boolean>;
   readonly sending: Signal<boolean>;
   readonly error: Signal<string | null>;
+  /** saving is true while a save is in flight (a quiet "Saving…" in the window). */
+  readonly saving: Signal<boolean>;
+  /** omittedAttachments mirrors the server's size-gate flag (SPEC §12.1). */
+  readonly omittedAttachments: Signal<boolean>;
+  /** attachmentNotice is the one-time size-gate warning; it clears once shown. */
+  readonly attachmentNotice: Signal<boolean>;
+  /** conflictNotice is shown after a save reports the draft changed elsewhere. */
+  readonly conflictNotice: Signal<boolean>;
   /** title is the window title: "New Message" or the subject. */
   readonly title: Signal<string>;
   /** setBody records the editor's current HTML. */
@@ -83,8 +106,24 @@ export interface ComposeStore {
   removeAttachment(uploadId: string): void;
   /** save persists the draft; full is true on close/minimize/attachment change. */
   save(full: boolean): Promise<boolean>;
-  /** send full-saves and sends, returning whether the send was accepted. */
-  send(): Promise<boolean>;
+  /**
+   * adoptIdentity adopts a server draft copy's identity as the one the next save
+   * supersedes (027 B3). Undo Send reopens the copy the send appended, and a
+   * failed-send recovery reopens the copy the refusal left; either way the store
+   * must claim that copy or the next save appends a duplicate (SPEC §12.1).
+   */
+  adoptIdentity(identity: { messageId: string; uid: number; uidValidity: number }): void;
+  /**
+   * send full-saves and sends, returning the armed SendResponse on success or
+   * null on a synchronous refusal (which keeps the window and its content).
+   */
+  send(): Promise<SendResponse | null>;
+  /** cancelPendingAutosave cancels any pending autosave timer but keeps the
+   * store re-activatable. Used when a newer window supersedes this one, which
+   * may still be reopened by Undo Send or an Open-draft recovery (027). */
+  cancelPendingAutosave(): void;
+  /** dispose tears the store down permanently and cancels any pending timer. */
+  dispose(): void;
   /** discard deletes the server draft (if saved) and closes, returning success. */
   discard(): Promise<boolean>;
   /** minimize keeps the window open but collapses it, saving a full draft. */
@@ -166,6 +205,10 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
   const showBcc = signal<boolean>(false);
   const sending = signal<boolean>(false);
   const error = signal<string | null>(null);
+  const saving = signal<boolean>(false);
+  const omittedAttachments = signal<boolean>(false);
+  const attachmentNotice = signal<boolean>(false);
+  const conflictNotice = signal<boolean>(false);
 
   // The server returns an identity on the first save; later saves reuse its
   // Message-ID and supersede its copy (the client-held identity 024 designed).
@@ -176,6 +219,11 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
   const forwardedFrom = seed.forwardedFrom ?? "";
 
   const title = signal<string>("");
+
+  // saveSeq guards the identity a save writes back: a full save cancels the
+  // pending timer but not a request already in flight, so the last reply to
+  // arrive must not clobber a newer one (027 review note 1).
+  let saveSeq = 0;
 
   // The signature block sits below the typed body and above any quote (§15.5).
   // It is seeded once so a new message opens with it in place.
@@ -195,8 +243,43 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
 
   syncTitle();
 
-  // Track subject changes to keep the title live without a computed import.
-  subject.subscribe(syncTitle);
+  // The 2 s autosave debounce (SPEC §12.1). It goes through the injected clock,
+  // never a global timer; a full save, close, send or dispose cancels it first
+  // so two saves never race (TESTING §3.1, §12.4).
+  let autosaveHandle: number | null = null;
+  let disposed = false;
+
+  const cancelAutosave = (): void => {
+    if (autosaveHandle !== null) {
+      deps.clock.clearTimeout(autosaveHandle);
+      autosaveHandle = null;
+    }
+  };
+
+  const scheduleAutosave = (): void => {
+    if (disposed || !open.value) {
+      return;
+    }
+
+    cancelAutosave();
+    autosaveHandle = deps.clock.setTimeout(() => {
+      autosaveHandle = null;
+      if (!disposed && open.value) {
+        void store.save(false);
+      }
+    }, autosaveDelay);
+  };
+
+  // Track subject changes to keep the title live and to schedule an autosave.
+  // The first subscription call only initialises the title, so guard scheduling.
+  let seeded = false;
+  subject.subscribe(() => {
+    syncTitle();
+    if (seeded) {
+      scheduleAutosave();
+    }
+  });
+  seeded = true;
 
   const store: ComposeStore = {
     draftKey,
@@ -215,9 +298,14 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
     showBcc,
     sending,
     error,
+    saving,
+    omittedAttachments,
+    attachmentNotice,
+    conflictNotice,
     title,
     setBody: (value) => {
       html.value = value;
+      scheduleAutosave();
     },
     seedQuote: (quoteHtml) => {
       html.value = `<p></p>${signatureBlock}${quoteHtml}`;
@@ -262,34 +350,69 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       void store.save(true);
     },
     save: async (full) => {
+      // A full save always cancels the pending autosave first: one save never
+      // races another (SPEC §12.1).
+      if (full) {
+        cancelAutosave();
+      }
+
+      // Requests may still overlap (an autosave already in flight when a full
+      // save starts), so only the newest reply applies its identity or flags.
+      const seq = ++saveSeq;
+      saving.value = true;
+
       try {
         const res = await deps.api.saveDraft(draftKey, buildRequest(full));
+        if (seq !== saveSeq) {
+          return true;
+        }
+
         messageId = res.draft.messageId;
         replace = { uid: res.draft.uid, uidValidity: res.draft.uidValidity, messageId: res.draft.messageId };
         error.value = null;
 
+        // Reflect the server's size-gate flag. The badge stays while the server
+        // copy lacks attachments (a full save clears it); the notice shows once
+        // (SPEC §12.1).
+        const omitted = res.draft.omittedAttachments;
+        omittedAttachments.value = omitted;
+        if (omitted && !attachmentNotice.value) {
+          attachmentNotice.value = true;
+        }
+
+        conflictNotice.value = res.draft.duplicate;
+
         return true;
       } catch (err) {
-        error.value = messageOf(err, strings.compose.saveFailed);
+        if (seq === saveSeq) {
+          error.value = messageOf(err, strings.compose.saveFailed);
+        }
 
         return false;
+      } finally {
+        if (seq === saveSeq) {
+          saving.value = false;
+        }
       }
     },
     send: async () => {
+      // A send is a full save: cancel the pending autosave first.
+      cancelAutosave();
       sending.value = true;
       error.value = null;
 
       try {
-        await deps.api.sendDraft(draftKey, buildRequest(true));
+        const res = await deps.api.sendDraft(draftKey, buildRequest(true));
         open.value = false;
+        deps.onSendAccepted?.(res);
 
-        return true;
+        return res;
       } catch (err) {
         // A refusal keeps the window and its content intact (P1); the server's
         // safe message is shown inline, never a dial (P2).
         error.value = messageOf(err, strings.compose.sendFailed);
 
-        return false;
+        return null;
       } finally {
         sending.value = false;
       }
@@ -303,6 +426,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
         }
 
         open.value = false;
+        cancelAutosave();
 
         return true;
       } catch (err) {
@@ -319,8 +443,35 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       fullscreen.value = !fullscreen.value;
     },
     close: async () => {
+      cancelAutosave();
       await store.save(true);
       open.value = false;
+    },
+    cancelPendingAutosave: () => {
+      cancelAutosave();
+    },
+    adoptIdentity: (identity) => {
+      // Adopt a live server copy as the one the next save supersedes (027 B3):
+      // Undo Send and a failed-send recovery each reopen the copy the send
+      // appended, so the next save must replace it, not orphan it and append a
+      // duplicate. Any reply already in flight is stale after this, so bump the
+      // sequence to keep it from clobbering the adopted identity.
+      saveSeq++;
+      messageId = identity.messageId;
+      replace = { uid: identity.uid, uidValidity: identity.uidValidity, messageId: identity.messageId };
+      // Any save in flight is now stale and will not touch `saving`; clear it so a
+      // quiet "Saving…" cannot stick after the adopt.
+      saving.value = false;
+      // The reopened copy is the server's draft, not one changed elsewhere, so a
+      // stale conflict notice from before the send is no longer true.
+      conflictNotice.value = false;
+    },
+    dispose: () => {
+      // Permanent teardown (shell unmount): scheduleAutosave stays a no-op. A
+      // window merely superseded by a newer one is only cancelled, never
+      // disposed, so Undo Send can reopen it and keep autosaving (027 B1).
+      disposed = true;
+      cancelAutosave();
     },
   };
 

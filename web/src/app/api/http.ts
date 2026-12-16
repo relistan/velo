@@ -13,6 +13,7 @@ import type {
   FolderRenameRequest,
   FoldersResponse,
   SendResponse,
+  SendUndoResponse,
   SignInRequest,
   SignInResponse,
   ThreadDetail,
@@ -206,6 +207,15 @@ export class HttpApiClient implements ApiClient {
     });
 
     return (await this.readBody(response)) as SendResponse;
+  }
+
+  async undoSend(id: string): Promise<SendUndoResponse> {
+    const response = await this.request(`/api/sends/${encodeURIComponent(id)}/undo`, {
+      method: "POST",
+      headers: { "X-Velo": "1" },
+    });
+
+    return (await this.readBody(response)) as SendUndoResponse;
   }
 
   async deleteDraft(key: string, identity: DraftIdentity): Promise<void> {

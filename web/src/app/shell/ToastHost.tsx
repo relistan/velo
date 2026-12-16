@@ -1,5 +1,6 @@
 import type { JSX } from "preact";
 import { strings } from "../strings";
+import type { ToastAction } from "../toast/toasts";
 import type { ShellStore } from "./store";
 import "./toast.css";
 
@@ -21,12 +22,26 @@ export function ToastHost({ store }: { readonly store: ShellStore }): JSX.Elemen
     <div class="toasts">
       <div class="toasts__region" role="status" aria-live="polite">
         {polite.map((t) => (
-          <ToastItem key={t.id} id={t.id} message={t.message} undo={t.undo} onDismiss={store.dismissToast} />
+          <ToastItem
+            key={t.id}
+            id={t.id}
+            message={t.message}
+            undo={t.undo}
+            action={t.action}
+            onDismiss={store.dismissToast}
+          />
         ))}
       </div>
       <div class="toasts__region" role="alert" aria-live="assertive">
         {assertive.map((t) => (
-          <ToastItem key={t.id} id={t.id} message={t.message} undo={t.undo} onDismiss={store.dismissToast} />
+          <ToastItem
+            key={t.id}
+            id={t.id}
+            message={t.message}
+            undo={t.undo}
+            action={t.action}
+            onDismiss={store.dismissToast}
+          />
         ))}
       </div>
     </div>
@@ -38,6 +53,7 @@ function ToastItem(props: {
   readonly id: number;
   readonly message: string;
   readonly undo?: () => void;
+  readonly action?: ToastAction;
   readonly onDismiss: (id: number) => void;
 }): JSX.Element {
   return (
@@ -53,6 +69,18 @@ function ToastItem(props: {
           }}
         >
           {strings.toast.undo}
+        </button>
+      ) : null}
+      {props.action !== undefined ? (
+        <button
+          type="button"
+          class="toast__action"
+          onClick={() => {
+            props.action?.run();
+            props.onDismiss(props.id);
+          }}
+        >
+          {props.action.label}
         </button>
       ) : null}
       <button

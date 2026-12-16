@@ -16,6 +16,7 @@ import type {
   ThreadDetail,
   ThreadDetailQuery,
   ThreadsResponse,
+  SendResponse,
 } from "../api/types";
 import type { Clock } from "../clock";
 import type { RandomSource } from "../random";
@@ -23,7 +24,7 @@ import { createComposeStore, type ComposeSeed, type ComposeStore } from "../../c
 import { seedForward, seedReply } from "../../compose/seed";
 import type { DetailMessage } from "../api/types";
 import { eventNames, type EventSourceFactory, type EventSourceLike } from "../events";
-import { createToastStore, type Toast } from "../toast/toasts";
+import { createToastStore, type Toast, type ToastAction } from "../toast/toasts";
 import { strings } from "../strings";
 import { formatRoute, parseRoute, type Route } from "../router/routes";
 import type { Navigation } from "../router/navigation";
@@ -99,7 +100,7 @@ export interface ShellStore {
   /** closeCompose hides the window (used after a discard). */
   closeCompose(): void;
   /** showToast adds a toast; the caller may attach Undo. */
-  showToast(message: string, options?: { tone?: "info" | "error"; undo?: () => void }): number;
+  showToast(message: string, options?: { tone?: "info" | "error"; undo?: () => void; action?: ToastAction }): number;
   /** dismissToast removes a toast (never throws on an unknown id). */
   dismissToast(id: number): void;
   /** toggleNav flips the navigation's visibility (033 refines it to a rail). */
@@ -116,6 +117,8 @@ export interface ShellStore {
   performAction(req: ActionRequest): Promise<void>;
   /** undoAction inverts a previously applied action (021). */
   undoAction(id: string): Promise<void>;
+  /** undoSend cancels an armed send and reopens its retained draft (027). */
+  undoSend(id: string): Promise<void>;
   /** dispose unsubscribes from navigation. */
   dispose(): void;
 }
@@ -151,16 +154,95 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // the window itself owns its state, the shell only holds the reference.
   const compose = signal<ComposeStore | null>(null);
 
+  // Accepted send stores are retained, keyed by send_id, so Undo Send and an
+  // "Open draft" recovery reopen the exact content without a parse-back (027,
+  // SPEC §12.3, P1). Bounded to the recent few and dropped on undo, on sent, or
+  // when superseded by a newer send.
+  const maxRetainedSends = 5;
+  const retainedSends = new Map<string, ComposeStore>();
+
+  const retainSend = (store: ComposeStore, sendID: string): void => {
+    retainedSends.set(sendID, store);
+    while (retainedSends.size > maxRetainedSends) {
+      const oldest = retainedSends.keys().next().value;
+      if (oldest === undefined) {
+        break;
+      }
+
+      retainedSends.delete(oldest);
+    }
+  };
+
+  const reopenRetained = (sendID: string, identity?: { messageId: string; uid: number; uidValidity: number }): boolean => {
+    const retained = retainedSends.get(sendID);
+    if (retained === undefined) {
+      return false;
+    }
+
+    retainedSends.delete(sendID);
+
+    // If another window is open, file it with a full save before showing the
+    // retained one, so the user's in-progress text is saved and the visible
+    // window is coherent (027 review note 1).
+    const current = compose.value;
+    if (current !== null && current !== retained && current.open.value) {
+      void current.save(true);
+    }
+
+    // Adopt the server's live draft copy before any further save, so the next
+    // save supersedes the copy the send appended rather than claiming a stale
+    // identity and manufacturing a duplicate (027 B3, SPEC §12.1).
+    if (identity !== undefined) {
+      retained.adoptIdentity(identity);
+    }
+
+    retained.open.value = true;
+    retained.minimized.value = false;
+    compose.value = retained;
+
+    return true;
+  };
+
+  // acceptSend runs when a send is armed: it retains the store, closes the
+  // window and shows the arm-time toast (SPEC §12.3 step 3). Undo is valid only
+  // now, so the toast is driven by this response, not the later `sent` event.
+  const acceptSend = (store: ComposeStore, res: SendResponse): void => {
+    retainSend(store, res.send_id);
+    const sendID = res.send_id;
+    showToast(strings.toast.sent, {
+      undo: () => void undoSend(sendID),
+      action: { label: strings.toast.viewMessage, run: () => void showRoute({ view: "sent", page: 1 }) },
+    });
+  };
+
   const openCompose = (seed: ComposeSeed = { mode: "new" }): void => {
     if (deps.random === undefined) {
       return;
     }
 
-    compose.value = createComposeStore(seed, {
+    // A new window supersedes the one it replaces. File the in-progress message
+    // with a full save, exactly as a close would, so any text typed inside the
+    // 2 s autosave window is not silently discarded (027 B2, P1, SPEC §12.1). Do
+    // not dispose it: a sent window is retained by send_id for Undo Send and must
+    // stay re-activatable (027 B1). An already-sent or closed store has
+    // `open === false` and is not re-saved, which would append a draft copy.
+    const prev = compose.value;
+    if (prev !== null) {
+      if (prev.open.value) {
+        void prev.save(true);
+      } else {
+        prev.cancelPendingAutosave();
+      }
+    }
+
+    const store = createComposeStore(seed, {
       api: deps.api,
       random: deps.random,
+      clock: deps.clock,
       signature: session.value?.settings.signature ?? "",
+      onSendAccepted: (res) => acceptSend(store, res),
     });
+    compose.value = store;
   };
 
   const replyTo = (message: DetailMessage, mode: "reply" | "reply_all" | "forward"): void => {
@@ -193,7 +275,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
   const toastStore = createToastStore(deps.clock);
   const toasts = toastStore.toasts;
-  const showToast = (message: string, options: { tone?: "info" | "error"; undo?: () => void } = {}): number =>
+  const showToast = (message: string, options: { tone?: "info" | "error"; undo?: () => void; action?: ToastAction } = {}): number =>
     toastStore.show(message, options);
   const dismissToast = (id: number): void => toastStore.dismiss(id);
   const disposeToasts = (): void => toastStore.dispose();
@@ -270,6 +352,72 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
   };
 
+  // refreshSentAndDrafts invalidates the Sent and Drafts cache entries and
+  // reloads the visible one, so a delivered send files into view (027).
+  const refreshSentAndDrafts = (): void => {
+    for (const key of [...cache.keys()]) {
+      if (key.startsWith("sent|") || key.startsWith("drafts|")) {
+        cache.delete(key);
+      }
+    }
+
+    if (route.value.view === "sent" || route.value.view === "drafts") {
+      void loadList(route.value, false);
+    }
+  };
+
+  // handleSendEvent reacts to a `send` transition (027, SPEC §12.3, §18). A
+  // `failed` event is a toast whose Open draft reopens the retained store; the
+  // closed code selects the recovery wording, never the server's raw text (P2).
+  // A `sent` event confirms delivery and refreshes Sent/Drafts with no second
+  // toast, because the arm-time toast already showed "Message sent."
+  const handleSendEvent = (payload: {
+    state?: string;
+    message?: string;
+    send_id?: string;
+    code?: string;
+    draft?: { message_id?: string; uid?: number; uidValidity?: number };
+  } | null): void => {
+    if (payload === null) {
+      return;
+    }
+
+    if (payload.state === "sent") {
+      if (payload.send_id !== undefined) {
+        retainedSends.delete(payload.send_id);
+      }
+
+      refreshSentAndDrafts();
+
+      return;
+    }
+
+    if (payload.state !== "failed") {
+      return;
+    }
+
+    // The closed code wins over the server's message: an auth refusal says
+    // sending is blocked (sign-in untouched, §18), while any other code shows
+    // the server's already-safe text (P2). No raw SMTP text reaches the user.
+    const message =
+      payload.code === "smtp_auth" ? strings.toast.sendBlocked : payload.message !== undefined && payload.message !== ""
+        ? payload.message
+        : strings.actions.failed;
+    const sendID = payload.send_id;
+    // The failure event carries the draft copy the send left behind, so Open
+    // draft reopens it on that copy rather than a stale identity (027 B3).
+    const identity = draftIdentityOf(payload.draft);
+    const canReopen = sendID !== undefined && retainedSends.has(sendID);
+    showToast(message, {
+      tone: "error",
+      ...(canReopen && sendID !== undefined
+        ? { action: { label: strings.toast.openDraft, run: () => reopenRetained(sendID, identity) } }
+        : {}),
+    });
+
+    refreshSentAndDrafts();
+  };
+
   // handleEvent dispatches one §14.3 event. A malformed payload is ignored rather
   // than thrown: events are hints and one bad frame must not break the stream.
   const handleEvent = (type: string, data: string): void => {
@@ -319,10 +467,14 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         return;
       }
       case "send": {
-        const payload = parseJSON<{ state?: string; message?: string; send_id?: string }>(data);
-        if (payload?.state === "failed") {
-          showToast(payload.message ?? "", { tone: "error" });
-        }
+        const payload = parseJSON<{
+          state?: string;
+          message?: string;
+          send_id?: string;
+          code?: string;
+          draft?: { message_id?: string; uid?: number; uidValidity?: number };
+        }>(data);
+        handleSendEvent(payload);
 
         return;
       }
@@ -688,6 +840,50 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     await refresh();
   };
 
+  const undoSend = async (id: string): Promise<void> => {
+    try {
+      const res = await deps.api.undoSend(id);
+      // Reopen the retained store on the copy the undo returns, so its next save
+      // supersedes that copy instead of orphaning it (027 B3).
+      const reopened = reopenRetained(id, {
+        messageId: res.message_id,
+        uid: res.uid,
+        uidValidity: res.uidValidity,
+      });
+      if (!reopened) {
+        // The window was evicted after the send; the undo still succeeded, so
+        // say why no window opened rather than failing silently (027 note 3).
+        showToast(strings.toast.openDraftFailed, { tone: "error" });
+      }
+    } catch (err) {
+      if (isSignedOut(err)) {
+        signedOutOnce();
+        return;
+      }
+
+      const apiErr = err as Partial<ApiError>;
+      // At or after the deadline the API is 404: the message was delivered, so
+      // report it and refresh rather than pretending the undo worked (027).
+      if (apiErr.status === 404) {
+        // The retained store is for a message that is now delivered: drop it so
+        // a later `send{failed}` cannot reopen a stale window (027 note 2).
+        retainedSends.delete(id);
+        showToast(strings.toast.undoSendFailed, { tone: "error" });
+      } else {
+        showToast(apiErr.message ?? strings.actions.undoFailed, { tone: "error" });
+      }
+
+      // The message was likely delivered: refresh what the user sees so the
+      // screen returns to the truth (027).
+      refreshSentAndDrafts();
+      await refresh();
+
+      return;
+    }
+
+    refreshSentAndDrafts();
+  };
+
   let unsubscribe: (() => void) | undefined;
   let eventSource: EventSourceLike | undefined;
 
@@ -718,11 +914,18 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     refresh,
     performAction,
     undoAction,
+    undoSend,
     dispose: () => {
       unsubscribe?.();
       unsubscribe = undefined;
       eventSource?.close();
       eventSource = undefined;
+      compose.value?.dispose();
+      for (const retained of retainedSends.values()) {
+        retained.dispose();
+      }
+
+      retainedSends.clear();
       disposeToasts();
     },
   };
@@ -800,6 +1003,22 @@ function parseJSON<T>(data: string): T | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * draftIdentityOf turns a send{failed} event's draft field into the identity a
+ * reopened store adopts (027 B3), or undefined when the event carried none (a
+ * send that appended no copy, or a malformed frame). A zero uid or empty
+ * Message-ID is not an identity, so the store falls back to a fresh save.
+ */
+function draftIdentityOf(
+  draft: { message_id?: string; uid?: number; uidValidity?: number } | undefined,
+): { messageId: string; uid: number; uidValidity: number } | undefined {
+  if (draft === undefined || draft.message_id === undefined || draft.message_id === "" || draft.uid === undefined || draft.uid === 0) {
+    return undefined;
+  }
+
+  return { messageId: draft.message_id, uid: draft.uid, uidValidity: draft.uidValidity ?? 0 };
 }
 
 /**

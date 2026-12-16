@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ApiClient, DraftSaveRequest } from "../app/api/types";
 import { FakeApi } from "../testing/FakeApi";
+import { FakeClock } from "../testing/FakeClock";
 import { FakeRandom } from "../testing/FakeRandom";
 import { createComposeStore, isEmail, parseAddress } from "./state";
 
@@ -14,7 +15,7 @@ function addr(local: string): string {
 }
 
 function newStore(api: ApiClient = new FakeApi()) {
-  return createComposeStore({ mode: "new" }, { api, random: new FakeRandom(), signature: "-- \nAnn" });
+  return createComposeStore({ mode: "new" }, { api, clock: new FakeClock(), random: new FakeRandom(), signature: "-- \nAnn" });
 }
 
 describe("parseAddress", () => {
@@ -69,10 +70,10 @@ describe("createComposeStore", () => {
     const api = new FakeApi();
     const store = createComposeStore(
       { mode: "new", to: [{ name: "Bob", addr: addr("bob") }], subject: "Hi", body: "<p>Hey</p>" },
-      { api, random: new FakeRandom() },
+      { api, clock: new FakeClock(), random: new FakeRandom() },
     );
 
-    expect(await store.send()).toBe(true);
+    expect(await store.send()).not.toBeNull();
 
     const calls = api.sendDraftCalls();
     expect(calls).toHaveLength(1);
@@ -91,10 +92,10 @@ describe("createComposeStore", () => {
     const api = new FakeApi().onSendError({ status: 502, code: "smtp_refused", message: "The mail server refused." });
     const store = createComposeStore(
       { mode: "new", to: [{ name: "", addr: addr("bob") }], subject: "Hi", body: "<p>Hey</p>" },
-      { api, random: new FakeRandom() },
+      { api, clock: new FakeClock(), random: new FakeRandom() },
     );
 
-    expect(await store.send()).toBe(false);
+    expect(await store.send()).toBeNull();
     expect(store.open.value).toBe(true);
     expect(store.error.value).toBe("The mail server refused.");
     expect(store.subject.value).toBe("Hi");
@@ -103,7 +104,7 @@ describe("createComposeStore", () => {
 
   it("full-saves on close and closes", async () => {
     const api = new FakeApi();
-    const store = createComposeStore({ mode: "new", subject: "Hi" }, { api, random: new FakeRandom() });
+    const store = createComposeStore({ mode: "new", subject: "Hi" }, { api, clock: new FakeClock(), random: new FakeRandom() });
 
     await store.close();
 
@@ -116,7 +117,7 @@ describe("createComposeStore", () => {
 
   it("full-saves on minimize and keeps the window open, minimized", async () => {
     const api = new FakeApi();
-    const store = createComposeStore({ mode: "new" }, { api, random: new FakeRandom() });
+    const store = createComposeStore({ mode: "new" }, { api, clock: new FakeClock(), random: new FakeRandom() });
 
     await store.minimize();
 
@@ -127,7 +128,7 @@ describe("createComposeStore", () => {
 
   it("uploads an attachment and references it by upload id", async () => {
     const api = new FakeApi();
-    const store = createComposeStore({ mode: "new" }, { api, random: new FakeRandom() });
+    const store = createComposeStore({ mode: "new" }, { api, clock: new FakeClock(), random: new FakeRandom() });
 
     const file = new File(["hello"], "notes.txt", { type: "text/plain" });
     await store.addAttachment(file);
@@ -156,7 +157,7 @@ describe("createComposeStore", () => {
         inReplyTo: "<m1@test>",
         references: ["<m0@test>"],
       },
-      { api: new FakeApi(), random: new FakeRandom() },
+      { api: new FakeApi(), clock: new FakeClock(), random: new FakeRandom() },
     );
 
     expect(store.mode).toBe("reply_all");
@@ -167,14 +168,14 @@ describe("createComposeStore", () => {
   });
 
   it("seeds a new message with the signature below the typed line", () => {
-    const store = createComposeStore({ mode: "new" }, { api: new FakeApi(), random: new FakeRandom(), signature: "Ann\nEngineer" });
+    const store = createComposeStore({ mode: "new" }, { api: new FakeApi(), clock: new FakeClock(), random: new FakeRandom(), signature: "Ann\nEngineer" });
 
     expect(store.html.value).toContain("-- ");
     expect(store.html.value).toContain("Ann<br>Engineer");
   });
 
   it("places the signature above the reply quote", () => {
-    const store = createComposeStore({ mode: "reply" }, { api: new FakeApi(), random: new FakeRandom(), signature: "Ann" });
+    const store = createComposeStore({ mode: "reply" }, { api: new FakeApi(), clock: new FakeClock(), random: new FakeRandom(), signature: "Ann" });
 
     store.seedQuote('<div class="gmail_quote">quoted</div>');
 
@@ -185,7 +186,7 @@ describe("createComposeStore", () => {
 
   it("deletes the server draft on discard after a save", async () => {
     const api = new FakeApi();
-    const store = createComposeStore({ mode: "new", subject: "Hi" }, { api, random: new FakeRandom() });
+    const store = createComposeStore({ mode: "new", subject: "Hi" }, { api, clock: new FakeClock(), random: new FakeRandom() });
 
     await store.save(true);
     expect(await store.discard()).toBe(true);
@@ -199,7 +200,7 @@ describe("createComposeStore", () => {
 
   it("does not call the server when discarding a never-saved draft", async () => {
     const api = new FakeApi();
-    const store = createComposeStore({ mode: "new" }, { api, random: new FakeRandom() });
+    const store = createComposeStore({ mode: "new" }, { api, clock: new FakeClock(), random: new FakeRandom() });
 
     expect(await store.discard()).toBe(true);
     expect(api.deleteDraftCalls()).toHaveLength(0);
@@ -208,7 +209,7 @@ describe("createComposeStore", () => {
 
   it("keeps the window open when a discard fails", async () => {
     const api = new FakeApi().onDeleteDraftError({ status: 502, code: "discard_failed", message: "Couldn't discard." });
-    const store = createComposeStore({ mode: "new" }, { api, random: new FakeRandom() });
+    const store = createComposeStore({ mode: "new" }, { api, clock: new FakeClock(), random: new FakeRandom() });
 
     await store.save(true);
     expect(await store.discard()).toBe(false);
@@ -218,7 +219,7 @@ describe("createComposeStore", () => {
 
   it("reuses the server Message-ID across saves", async () => {
     const api = new FakeApi();
-    const store = createComposeStore({ mode: "new" }, { api, random: new FakeRandom() });
+    const store = createComposeStore({ mode: "new" }, { api, clock: new FakeClock(), random: new FakeRandom() });
 
     await store.save(true);
     await store.save(true);
@@ -229,5 +230,200 @@ describe("createComposeStore", () => {
     expect(calls[0]!.request.messageId).toBeUndefined();
     expect(calls[1]!.request.messageId).toBeTruthy();
     expect(calls[1]!.request.replace).toBeDefined();
+  });
+});
+
+describe("autosave debounce and server flags (027)", () => {
+  function timed(api: FakeApi = new FakeApi()) {
+    const clock = new FakeClock();
+    const store = createComposeStore({ mode: "new" }, { api, clock, random: new FakeRandom() });
+    return { api, clock, store };
+  }
+
+  it("autosaves 2 s after the last edit, not before", () => {
+    const { api, clock, store } = timed();
+
+    store.setBody("<p>hello</p>");
+    clock.advance(1_999);
+    expect(api.saveDraftCalls()).toHaveLength(0);
+
+    clock.advance(1);
+    expect(api.saveDraftCalls()).toHaveLength(1);
+    expect(api.saveDraftCalls()[0]!.request.full).toBe(false);
+  });
+
+  it("reschedules on a further edit so only the last one autosaves", () => {
+    const { api, clock, store } = timed();
+
+    store.setBody("<p>a</p>");
+    clock.advance(1_000);
+    store.setBody("<p>ab</p>");
+    clock.advance(1_999);
+    expect(api.saveDraftCalls()).toHaveLength(0);
+
+    clock.advance(1);
+    const calls = api.saveDraftCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.request.body.html).toBe("<p>ab</p>");
+  });
+
+  it("schedules an autosave on a subject edit", () => {
+    const { api, clock, store } = timed();
+
+    store.subject.value = "Hello";
+    clock.advance(2_000);
+    expect(api.saveDraftCalls()).toHaveLength(1);
+  });
+
+  it("cancels the pending autosave when a full save runs (close)", async () => {
+    const { api, clock, store } = timed();
+
+    store.setBody("<p>a</p>");
+    await store.close();
+
+    // The close's full save happened; the pending autosave must not fire later.
+    clock.advance(5_000);
+    const calls = api.saveDraftCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.request.full).toBe(true);
+    expect(clock.pending()).toBe(0);
+  });
+
+  it("cancels the pending autosave when tearing the window down", () => {
+    const { clock, store } = timed();
+
+    store.setBody("<p>a</p>");
+    store.dispose();
+    expect(clock.pending()).toBe(0);
+  });
+
+  it("sets the badge and warns once, then a full save clears it", async () => {
+    const api = new FakeApi().onDraftSaveReply({ omittedAttachments: true }).onDraftSaveReply({ omittedAttachments: false });
+    const clock = new FakeClock();
+    const store = createComposeStore({ mode: "new" }, { api, clock, random: new FakeRandom() });
+
+    await store.save(false);
+    expect(store.omittedAttachments.value).toBe(true);
+    expect(store.attachmentNotice.value).toBe(true);
+
+    // A second autosave warns only once; a full save clears the badge.
+    await store.save(true);
+    expect(store.omittedAttachments.value).toBe(false);
+    expect(store.attachmentNotice.value).toBe(true);
+  });
+
+  it("shows the two-clients conflict notice on a duplicate", async () => {
+    const api = new FakeApi().onDraftSaveReply({ duplicate: true });
+    const clock = new FakeClock();
+    const store = createComposeStore({ mode: "new" }, { api, clock, random: new FakeRandom() });
+
+    await store.save(true);
+    expect(store.conflictNotice.value).toBe(true);
+  });
+
+  it("returns the send response on success and keeps the window on a synchronous refusal", async () => {
+    const api = new FakeApi();
+    const clock = new FakeClock();
+    const store = createComposeStore({ mode: "new", subject: "Hi" }, { api, clock, random: new FakeRandom() });
+
+    const res = await store.send();
+    expect(res).not.toBeNull();
+    expect(res?.send_id).toBe("send-1");
+
+    const failing = new FakeApi().onSendError({ status: 502, code: "mail_server_error", message: "No." });
+    const blocked = createComposeStore({ mode: "new" }, { api: failing, clock: new FakeClock(), random: new FakeRandom() });
+    expect(await blocked.send()).toBeNull();
+    expect(blocked.open.value).toBe(true);
+  });
+
+  it("calls onSendAccepted with the armed response", async () => {
+    const api = new FakeApi();
+    const clock = new FakeClock();
+    const seen: string[] = [];
+    const store = createComposeStore(
+      { mode: "new", subject: "Hi" },
+      { api, clock, random: new FakeRandom(), onSendAccepted: (res) => seen.push(res.send_id) },
+    );
+
+    await store.send();
+    expect(seen).toEqual(["send-1"]);
+  });
+});
+
+describe("adoptIdentity and overlapping saves (027 B3, review note 1)", () => {
+  it("adopts a live copy so the next save supersedes it", async () => {
+    const api = new FakeApi();
+    const store = createComposeStore({ mode: "new" }, { api, clock: new FakeClock(), random: new FakeRandom() });
+
+    await store.save(true);
+    store.adoptIdentity({ messageId: "<undo-copy@example.test>", uid: 77, uidValidity: 44 });
+
+    await store.save(true);
+    const last = api.saveDraftCalls()[api.saveDraftCalls().length - 1]!;
+    expect(last.request.messageId).toBe("<undo-copy@example.test>");
+    expect(last.request.replace).toEqual({ messageId: "<undo-copy@example.test>", uid: 77, uidValidity: 44 });
+  });
+
+  it("adopting clears a stale conflict notice from before the send", async () => {
+    const api = new FakeApi().onDraftSaveReply({ duplicate: true });
+    const store = createComposeStore({ mode: "new" }, { api, clock: new FakeClock(), random: new FakeRandom() });
+
+    await store.save(true);
+    expect(store.conflictNotice.value).toBe(true);
+
+    store.adoptIdentity({ messageId: "<undo-copy@example.test>", uid: 77, uidValidity: 44 });
+    expect(store.conflictNotice.value).toBe(false);
+  });
+
+  it("adopting clears a stuck Saving state left by a stale in-flight save", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const api = new FakeApi();
+    api.saveDraft = async (key, request) => {
+      api.calls.push({ kind: "saveDraft", key, request });
+      await gate;
+      return { draft: { uid: 11, uidValidity: 44, messageId: "<[REDACTED_EMAIL]>", omittedAttachments: false, duplicate: false } };
+    };
+
+    const store = createComposeStore({ mode: "new" }, { api, clock: new FakeClock(), random: new FakeRandom() });
+    const pending = store.save(false);
+    expect(store.saving.value).toBe(true);
+
+    store.adoptIdentity({ messageId: "<[REDACTED_EMAIL]>", uid: 77, uidValidity: 44 });
+    expect(store.saving.value).toBe(false);
+
+    release?.();
+    await pending;
+    // The stale reply never flips it back on.
+    expect(store.saving.value).toBe(false);
+  });
+
+  it("a slow autosave reply does not clobber a newer full save's identity", async () => {
+    let releaseAutosave: (() => void) | undefined;
+    const autosaveGate = new Promise<void>((resolve) => (releaseAutosave = resolve));
+    const api = new FakeApi();
+    api.saveDraft = async (key, request) => {
+      api.calls.push({ kind: "saveDraft", key, request });
+      if (request.full === false) {
+        // The autosave hangs; a full save runs and its reply lands first.
+        await autosaveGate;
+        return { draft: { uid: 11, uidValidity: 44, messageId: "<autosave@example.test>", omittedAttachments: false, duplicate: false } };
+      }
+
+      return { draft: { uid: 77, uidValidity: 44, messageId: "<full@example.test>", omittedAttachments: false, duplicate: false } };
+    };
+
+    const store = createComposeStore({ mode: "new" }, { api, clock: new FakeClock(), random: new FakeRandom() });
+
+    const auto = store.save(false);
+    await store.save(true);
+    releaseAutosave?.();
+    await auto;
+
+    // The next save claims the full save's identity, not the stale autosave's.
+    await store.save(true);
+    const last = api.saveDraftCalls()[api.saveDraftCalls().length - 1]!;
+    expect(last.request.messageId).toBe("<full@example.test>");
+    expect(last.request.replace!.uid).toBe(77);
   });
 });

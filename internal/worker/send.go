@@ -58,6 +58,10 @@ const (
 	sendFailedTooLarge = "This message is too large for the mail server. It's still in Drafts."
 )
 
+// The closed failure codes a send{failed} event carries live in the events
+// package (027), shared with the SPA so it selects recovery wording from a code,
+// never the human text (P2).
+
 // SendResult is a send job's reply: the id an undo targets and the instant the
 // message will be submitted (now + the user's Undo Send delay).
 type SendResult struct {
@@ -303,12 +307,28 @@ func (w *worker) finishSend(ctx context.Context, out sendOutcome) {
 	w.requestSync()
 }
 
-// publishSendFailure publishes the safe failure reason for a refused send and
-// leaves the draft in place (SPEC §12.3, §18).
+// publishSendFailure publishes the safe failure reason and its closed code for a
+// refused send and leaves the draft in place (SPEC §12.3, §18). It also carries
+// the draft copy's identity, so the SPA reopens the draft with the copy the send
+// appended and supersedes it, rather than claiming a stale pre-send identity and
+// manufacturing a duplicate (027 B3).
 func (w *worker) publishSendFailure(entry *outboxEntry, err error) {
 	w.publish(events.Event{Name: events.NameSend, Data: events.Send{
-		SendID: entry.id, State: "failed", Message: sendFailureMessage(err),
+		SendID: entry.id, State: "failed", Message: sendFailureMessage(err), Code: sendFailureCode(err),
+		Draft: sendDraftIdentity(entry.draft),
 	}})
+}
+
+// sendDraftIdentity returns the draft identity a failure event carries, or nil
+// when the send appended no copy. A zero UID or empty Message-ID is not an
+// identity, so the SPA falls back to a fresh save instead of claiming nothing
+// (027 B3).
+func sendDraftIdentity(d DraftIdentity) *events.SendDraft {
+	if d.UID == 0 || d.MessageID == "" {
+		return nil
+	}
+
+	return &events.SendDraft{MessageID: d.MessageID, UID: d.UID, UIDValidity: d.UIDValidity}
 }
 
 // sendFailureMessage maps a submission sentinel to a fixed, safe text (P2).
@@ -320,6 +340,19 @@ func sendFailureMessage(err error) string {
 		return sendFailedTooLarge
 	default:
 		return sendFailedGeneric
+	}
+}
+
+// sendFailureCode maps a submission sentinel to the closed code the SPA selects
+// its recovery wording from (027, mirroring api.writeSendError).
+func sendFailureCode(err error) string {
+	switch {
+	case errors.Is(err, smtpc.ErrAuthFailed), errors.Is(err, smtpc.ErrNoAuth):
+		return events.SendFailureAuth
+	case errors.Is(err, smtpc.ErrTooLarge):
+		return events.SendFailureTooLarge
+	default:
+		return events.SendFailureGeneric
 	}
 }
 

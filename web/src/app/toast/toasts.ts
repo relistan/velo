@@ -13,18 +13,26 @@ export const toastLifetime = 10_000;
 /** ToastTone decides whether a toast is polite (info) or assertive (error). */
 export type ToastTone = "info" | "error";
 
-/** One visible toast. undo is present only when the caller supplied a callback. */
+/** ToastAction is a secondary button beside Undo ("View message", "Open draft"). */
+export interface ToastAction {
+  readonly label: string;
+  readonly run: () => void;
+}
+
+/** One visible toast. undo/action are present only when the caller supplied them. */
 export interface Toast {
   readonly id: number;
   readonly message: string;
   readonly tone: ToastTone;
   readonly undo?: () => void;
+  readonly action?: ToastAction;
 }
 
-/** ShowOptions configures a toast's tone and optional Undo. */
+/** ShowOptions configures a toast's tone, optional Undo and secondary action. */
 export interface ShowOptions {
   readonly tone?: ToastTone;
   readonly undo?: () => void;
+  readonly action?: ToastAction;
 }
 
 /** ToastStore is the shell's toast state and behaviour. */
@@ -56,7 +64,7 @@ export function createToastStore(clock: Clock): ToastStore {
 
   const show = (message: string, options: ShowOptions = {}): number => {
     const id = nextId++;
-    const toast: Toast = { id, message, tone: options.tone ?? "info", undo: options.undo };
+    const toast: Toast = { id, message, tone: options.tone ?? "info", undo: options.undo, action: options.action };
 
     toasts.value = [...toasts.value, toast];
     timers.set(

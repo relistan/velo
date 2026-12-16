@@ -21,4 +21,6 @@ node_modules/
 # probe that is not ignored rides into an item commit via `git add -A`.
 probe_*_test.go
 zz_*_test.go
+probe-*.test.ts
+probe-*.test.tsx
 SUPERVISOR.md

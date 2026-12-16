@@ -44,6 +44,17 @@ export interface SendEvent {
   readonly send_id: string;
   readonly state: string;
   readonly message?: string;
+  /** code is the closed failure reason (027): `smtp_auth`, `too_large` or `mail_server_error`. */
+  readonly code?: string;
+  /** draft is the copy a refused send left behind, so a reopen can adopt it (027). */
+  readonly draft?: SendDraftIdentity;
+}
+
+/** SendDraftIdentity is the identity of the draft copy a refused send left. */
+export interface SendDraftIdentity {
+  readonly message_id: string;
+  readonly uid: number;
+  readonly uidValidity: number;
 }
 
 /** SearchMore reports uncached server-side results are ready (029). */

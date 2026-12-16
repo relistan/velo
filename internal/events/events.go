@@ -62,11 +62,39 @@ type ActionFailed struct {
 	Message  string `json:"message"`
 }
 
+// Send failure codes are a closed vocabulary shared with the SPA (027,
+// SPEC §18).
+const (
+	// SendFailureAuth marks an SMTP authentication refusal: sending is blocked,
+	// sign-in is untouched.
+	SendFailureAuth = "smtp_auth"
+	// SendFailureTooLarge marks a message over the server's SIZE limit.
+	SendFailureTooLarge = "too_large"
+	// SendFailureGeneric marks every other submission refusal.
+	SendFailureGeneric = "mail_server_error"
+)
+
+// SendDraft is the server draft copy a refused send left in place: the identity
+// its next save must claim. A failure event carries it so the SPA can adopt it
+// when it reopens the draft, superseding that copy instead of appending a
+// duplicate (027 B3, SPEC §12.1). Its shape matches the undo reply.
+type SendDraft struct {
+	MessageID   string `json:"message_id"`
+	UID         uint32 `json:"uid"`
+	UIDValidity uint32 `json:"uidValidity"`
+}
+
 // Send reports an outbox transition (025 produces it). Message is optional.
+// Code is a stable, closed reason a send failed (027); the SPA selects its
+// recovery wording from it instead of matching the server's text (P2). It is
+// empty for a successful send. Draft is present on a failure, carrying the
+// draft copy the send left behind (027 B3); it is nil for a successful send.
 type Send struct {
-	SendID  string `json:"send_id"`
-	State   string `json:"state"`
-	Message string `json:"message,omitempty"`
+	SendID  string     `json:"send_id"`
+	State   string     `json:"state"`
+	Message string     `json:"message,omitempty"`
+	Code    string     `json:"code,omitempty"`
+	Draft   *SendDraft `json:"draft,omitempty"`
 }
 
 // SearchMore reports that uncached server-side results are ready (029).

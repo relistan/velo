@@ -260,6 +260,24 @@ export function ComposeWindow({ store, api, clock, onDiscard }: ComposeWindowPro
             onRemove={(id) => store.removeAttachment(id)}
           />
 
+          {store.omittedAttachments.value ? (
+            <p class="compose__badge" role="status">
+              {strings.compose.attachmentsPending}
+            </p>
+          ) : null}
+
+          {store.attachmentNotice.value ? (
+            <p class="compose__notice" role="status">
+              {strings.compose.attachmentsNotice}
+            </p>
+          ) : null}
+
+          {store.conflictNotice.value ? (
+            <p class="compose__notice" role="status">
+              {strings.compose.conflictNotice}
+            </p>
+          ) : null}
+
           {store.error.value !== null ? (
             <p class="compose__error" role="alert">
               {store.error.value}
@@ -267,6 +285,8 @@ export function ComposeWindow({ store, api, clock, onDiscard }: ComposeWindowPro
           ) : null}
 
           <p class="compose__status">
+            {store.saving.value ? strings.compose.saving : null}
+            {store.saving.value && store.plain.value ? " " : null}
             {store.plain.value ? strings.compose.plain : null}
           </p>
 

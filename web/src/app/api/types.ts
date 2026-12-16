@@ -152,6 +152,13 @@ export interface SendResponse {
   readonly deadline: string;
 }
 
+/** The POST /api/sends/{id}/undo answer: the draft to reopen (027). */
+export interface SendUndoResponse {
+  readonly message_id: string;
+  readonly uid: number;
+  readonly uidValidity: number;
+}
+
 /** The POST /api/uploads answer (024). */
 export interface UploadResponse {
   readonly upload_id: string;
@@ -193,6 +200,8 @@ export interface ApiClient {
   saveDraft(key: string, req: DraftSaveRequest): Promise<DraftSaveResponse>;
   /** Send a draft (026): POST /api/drafts/{key}/send. */
   sendDraft(key: string, req: DraftSaveRequest): Promise<SendResponse>;
+  /** Undo an armed send before its deadline (027): POST /api/sends/{id}/undo. */
+  undoSend(id: string): Promise<SendUndoResponse>;
   /** Delete a saved draft (026): DELETE /api/drafts/{key} with its identity. */
   deleteDraft(key: string, identity: DraftIdentity): Promise<void>;
   /** Upload one attachment file (026): POST /api/uploads. */

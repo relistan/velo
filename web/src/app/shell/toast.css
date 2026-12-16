@@ -35,6 +35,7 @@
 }
 
 .toast__undo,
+.toast__action,
 .toast__dismiss {
   border: none;
   background: transparent;

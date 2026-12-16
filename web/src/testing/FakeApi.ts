@@ -18,6 +18,7 @@ import type {
   SignInRequest,
   SignInResponse,
   SendResponse,
+  SendUndoResponse,
   ThreadDetail,
   ThreadDetailQuery,
   ThreadsQuery,
@@ -56,6 +57,7 @@ export type RecordedCall =
   | { readonly kind: "contacts"; readonly q: string }
   | { readonly kind: "saveDraft"; readonly key: string; readonly request: DraftSaveRequest }
   | { readonly kind: "sendDraft"; readonly key: string; readonly request: DraftSaveRequest }
+  | { readonly kind: "undoSend"; readonly id: string }
   | { readonly kind: "deleteDraft"; readonly key: string; readonly identity: DraftIdentity }
   | { readonly kind: "upload"; readonly name: string };
 
@@ -141,12 +143,24 @@ export class FakeApi implements ApiClient {
   private draftSaveError: ApiError | null = null;
   /** The next send failure (null: succeed). */
   private sendError: ApiError | null = null;
+  /** The next undo-send failure (null: succeed). */
+  private undoSendError: ApiError | null = null;
+  /** Scripted draft-save reply flags, consumed one per save (027). */
+  private draftSaveReplies: { omittedAttachments: boolean; duplicate: boolean }[] = [];
   /** The next discard failure (null: succeed). */
   private deleteDraftError: ApiError | null = null;
   /** The next upload failure (null: succeed). */
   private uploadError: ApiError | null = null;
   /** A counter so successive saves/sends get distinct identities. */
   private draftSeq = 0;
+  /** A counter so successive sends get distinct ids, as the server mints one. */
+  private sendSeq = 0;
+  /**
+   * sendCopies maps a send id to the draft copy the send appended, so undo
+   * returns the identity the server's send job minted (027 B3, mirroring the
+   * real worker) and a test can script a `send{failed}` event carrying it.
+   */
+  private sendCopies = new Map<string, SendUndoResponse>();
   /** Scripted body fragments keyed by message id (026 quoting). */
   private messageHTMLData = new Map<number, string>();
 
@@ -446,6 +460,25 @@ export class FakeApi implements ApiClient {
     return this;
   }
 
+  /** onUndoSendError scripts the next undo-send failure (404 after the deadline). */
+  onUndoSendError(error: ApiError | null): this {
+    this.undoSendError = error;
+    return this;
+  }
+
+  /**
+   * onDraftSaveReply scripts one draft-save reply's flags; calls are consumed in
+   * order, so a test can make an autosave omit attachments then a full save
+   * clear them (027, plan-review note 6).
+   */
+  onDraftSaveReply(reply: { omittedAttachments?: boolean; duplicate?: boolean }): this {
+    this.draftSaveReplies.push({
+      omittedAttachments: reply.omittedAttachments ?? false,
+      duplicate: reply.duplicate ?? false,
+    });
+    return this;
+  }
+
   /** onDeleteDraftError scripts the next discard failure. */
   onDeleteDraftError(error: ApiError | null): this {
     this.deleteDraftError = error;
@@ -475,6 +508,19 @@ export class FakeApi implements ApiClient {
     return this.calls
       .filter((c): c is { kind: "sendDraft"; key: string; request: DraftSaveRequest } => c.kind === "sendDraft")
       .map((c) => ({ key: c.key, request: c.request }));
+  }
+
+  /** undoSendCalls returns the recorded undo-send ids. */
+  undoSendCalls(): string[] {
+    return this.calls.filter((c): c is { kind: "undoSend"; id: string } => c.kind === "undoSend").map((c) => c.id);
+  }
+
+  /**
+   * sendDraftCopy returns the draft copy a send appended, the identity the undo
+   * reply and a `send{failed}` event carry (027 B3). Undefined before the send.
+   */
+  sendDraftCopy(sendID: string): SendUndoResponse | undefined {
+    return this.sendCopies.get(sendID);
   }
 
   /** deleteDraftCalls returns the recorded discards. */
@@ -525,7 +571,36 @@ export class FakeApi implements ApiClient {
       throw this.sendError;
     }
 
-    return { send_id: "send-1", deadline: "2023-11-14T22:13:25Z" };
+    // Each send mints its own id and appends its own draft copy, as the worker
+    // does: the copy is a fresh identity, distinct from the pre-send save's
+    // (027 B3). Undo and a failure event both return this copy's identity.
+    const sendID = `send-${++this.sendSeq}`;
+    this.draftSeq++;
+    this.sendCopies.set(sendID, {
+      message_id: `draft-${this.draftSeq}@example.test`,
+      uid: this.draftSeq,
+      uidValidity: 44,
+    });
+
+    return { send_id: sendID, deadline: "2023-11-14T22:13:25Z" };
+  }
+
+  async undoSend(id: string): Promise<SendUndoResponse> {
+    this.calls.push({ kind: "undoSend", id });
+
+    if (this.undoSendError !== null) {
+      throw this.undoSendError;
+    }
+
+    // Return the copy the send appended, exactly as the worker's undo does.
+    const copy = this.sendCopies.get(id);
+    if (copy !== undefined) {
+      return copy;
+    }
+
+    this.draftSeq++;
+
+    return { message_id: `draft-${this.draftSeq}@example.test`, uid: this.draftSeq, uidValidity: 44 };
   }
 
   async deleteDraft(key: string, identity: DraftIdentity): Promise<void> {
@@ -557,13 +632,15 @@ export class FakeApi implements ApiClient {
   private draftIdentityResponse(): DraftSaveResponse {
     this.draftSeq++;
 
+    const scripted = this.draftSaveReplies.shift();
+
     return {
       draft: {
         uid: this.draftSeq,
         uidValidity: 44,
         messageId: `draft-${this.draftSeq}@example.test`,
-        omittedAttachments: false,
-        duplicate: false,
+        omittedAttachments: scripted?.omittedAttachments ?? false,
+        duplicate: scripted?.duplicate ?? false,
       },
     };
   }

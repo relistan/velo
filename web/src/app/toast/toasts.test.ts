@@ -49,6 +49,19 @@ describe("toast store", () => {
     expect(clock.pending()).toBe(0);
   });
 
+  it("carries a secondary action beside Undo", () => {
+    const clock = new FakeClock();
+    const store = createToastStore(clock);
+    let ran = 0;
+
+    store.show("Message sent.", { undo: () => undefined, action: { label: "View message", run: () => (ran += 1) } });
+
+    const toast = store.toasts.value[0];
+    expect(toast?.action?.label).toBe("View message");
+    toast?.action?.run();
+    expect(ran).toBe(1);
+  });
+
   it("dispose clears every toast and pending timer", () => {
     const clock = new FakeClock();
     const store = createToastStore(clock);
