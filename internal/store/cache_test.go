@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -637,5 +638,73 @@ func TestOpenCacheRebuildsOnDowngrade(t *testing.T) {
 
 	if version != strconv.Itoa(cacheSchemaVersion) {
 		t.Errorf("version = %q, want %q after downgrade rebuild", version, strconv.Itoa(cacheSchemaVersion))
+	}
+}
+
+// TestRemoveUserCache proves RemoveUserCache deletes cache.db and its sidecars
+// but leaves velo.db and uploads/ untouched, and a missing cache is a success
+// (031, SPEC §9.5).
+func TestRemoveUserCache(t *testing.T) {
+	t.Parallel()
+
+	paths, hash := newCachePaths(t)
+
+	// Create a cache and some sidecar files plus an upload and a velo.db stand-in.
+	if err := paths.EnsureUserDir(hash); err != nil {
+		t.Fatalf("EnsureUserDir: %v", err)
+	}
+
+	if err := paths.ensureCacheDB(hash); err != nil {
+		t.Fatalf("ensureCacheDB: %v", err)
+	}
+
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := os.WriteFile(paths.CacheDB(hash)+suffix, []byte("x"), 0o600); err != nil {
+			t.Fatalf("write sidecar: %v", err)
+		}
+	}
+
+	upload := filepath.Join(paths.UploadsDir(hash), "keep.bin")
+	if err := os.WriteFile(upload, []byte("data"), 0o600); err != nil {
+		t.Fatalf("write upload: %v", err)
+	}
+
+	velo := filepath.Join(paths.DataDir(), "velo.db")
+	if err := os.WriteFile(velo, []byte("db"), 0o600); err != nil {
+		t.Fatalf("write velo.db: %v", err)
+	}
+
+	if err := paths.RemoveUserCache(hash); err != nil {
+		t.Fatalf("RemoveUserCache: %v", err)
+	}
+
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if _, err := os.Stat(paths.CacheDB(hash) + suffix); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("cache file %q still present (err %v)", suffix, err)
+		}
+	}
+
+	if _, err := os.Stat(upload); err != nil {
+		t.Errorf("uploads/ must survive clear-cache: %v", err)
+	}
+
+	if _, err := os.Stat(velo); err != nil {
+		t.Errorf("velo.db must survive clear-cache: %v", err)
+	}
+
+	// Idempotent: a second remove of an already-missing cache is a success.
+	if err := paths.RemoveUserCache(hash); err != nil {
+		t.Errorf("second RemoveUserCache: %v", err)
+	}
+}
+
+// TestRemoveUserCacheRefusesForgedHash proves a malformed hash is refused rather
+// than deleting an arbitrary path (031).
+func TestRemoveUserCacheRefusesForgedHash(t *testing.T) {
+	t.Parallel()
+
+	paths := NewPaths(t.TempDir())
+	if err := paths.RemoveUserCache(UserHash("../escape")); err == nil {
+		t.Error("RemoveUserCache accepted a forged hash")
 	}
 }

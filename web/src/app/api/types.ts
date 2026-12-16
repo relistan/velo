@@ -56,6 +56,23 @@ export interface SessionResponse {
   readonly smtpCredentialsSet: boolean;
 }
 
+/**
+ * SettingsPatch is the PARTIAL PATCH /api/settings body (031, SPEC §14.2). Every
+ * field is optional; an omitted field is untouched. The server echoes the saved
+ * `SettingsSummary` back.
+ */
+export interface SettingsPatch {
+  readonly signature?: string;
+  readonly senderName?: string;
+  readonly conversationView?: boolean;
+  readonly density?: SettingsSummary["density"];
+  readonly pageSize?: number;
+  readonly undoSendSeconds?: number;
+  readonly images?: SettingsSummary["images"];
+  readonly theme?: SettingsSummary["theme"];
+  readonly shortcuts?: boolean;
+}
+
 /** A successful sign-in response. */
 export interface SignInResponse {
   readonly user: UserSummary;
@@ -210,6 +227,21 @@ export interface ApiClient {
   performAction(req: ActionRequest): Promise<ActionResponse>;
   /** Undo a previously applied action within its 30 s window (021). */
   undoAction(id: string): Promise<void>;
+  /** GET /api/settings: the current user's settings (031, SPEC §14.2). */
+  settings(): Promise<SettingsSummary>;
+  /** PATCH /api/settings: change some settings, echo the saved settings (031). */
+  patchSettings(patch: SettingsPatch): Promise<SettingsSummary>;
+  /**
+   * DELETE /api/session: sign out this session, or with `others` sign out every
+   * other session of the user (031, SPEC §5.5).
+   */
+  signOut(others: boolean): Promise<void>;
+  /** DELETE /api/cache: clear Velo's copy of this user's mail (031, SPEC §9.5). */
+  clearCache(): Promise<void>;
+  /** PUT /api/smtp_credentials: set this session's separate sending password (031). */
+  setSMTPCredentials(password: string): Promise<void>;
+  /** DELETE /api/smtp_credentials: clear it, returning to "same as IMAP" (031). */
+  clearSMTPCredentials(): Promise<void>;
 }
 
 /** The §8.4 action vocabulary (SPEC §8.4). */

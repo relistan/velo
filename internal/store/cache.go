@@ -395,6 +395,19 @@ func (p Paths) removeCacheFiles(h UserHash) error {
 	return nil
 }
 
+// RemoveUserCache deletes one user's cache.db and its WAL sidecars (031, SPEC
+// §9.5). It leaves uploads/ and velo.db untouched, and a missing cache is a
+// success (idempotent), so DELETE /api/cache can retry safely. The caller must
+// stop the user's worker first so no writer recreates the file mid-remove; the
+// next cache open rebuilds it.
+func (p Paths) RemoveUserCache(h UserHash) error {
+	if _, err := ParseUserHash(string(h)); err != nil {
+		return fmt.Errorf("store: remove cache: %w", err)
+	}
+
+	return p.removeCacheFiles(h)
+}
+
 // cacheReadOnlyDSN builds the read-only DSN the idle sweep uses to probe
 // last_used. It writes nothing (so it never refreshes the marker); SQLite may
 // still create -wal/-shm sidecars, which the delete path removes.

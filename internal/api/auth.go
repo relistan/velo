@@ -19,19 +19,27 @@ import (
 // and answers an opaque 401 signed_out when the session is gone.
 
 // Authenticator is the slice of *auth.Manager the edge needs (013): resolve a
-// cookie, and replace or clear one session's separate SMTP password (025,
-// SPEC §5.6).
+// cookie, replace or clear one session's separate SMTP password (025, SPEC
+// §5.6), and sign a session out (031, SPEC §5.5).
 type Authenticator interface {
 	Authenticate(ctx context.Context, raw string) (auth.Authenticated, error)
 	UpdateSMTPCredentials(ctx context.Context, raw string, password *string) error
+	// SignOut deletes the session behind raw and is idempotent for an unknown
+	// cookie (031, SPEC §5.5).
+	SignOut(ctx context.Context, raw string) error
+	// SignOutOthers deletes every other session of the user behind raw, keeping
+	// the current one (031, SPEC §5.5).
+	SignOutOthers(ctx context.Context, raw string) error
 }
 
 // AccountStore reads the rows an authenticated request needs: the user (its key
 // and connection mode, to start a worker) and the user's settings (page size and
-// conversation view).
+// conversation view), and writes a user's settings (031, SPEC §14.2).
 type AccountStore interface {
 	UserByID(ctx context.Context, id int64) (store.User, error)
 	Settings(ctx context.Context, userID int64) (store.Settings, error)
+	// SaveSettings validates and persists a user's settings (031, SPEC §14.2).
+	SaveSettings(ctx context.Context, userID int64, s store.Settings) error
 	Paths() store.Paths
 	// ImageSenders, AddImageSender and RemoveImageSender are the per-sender
 	// remote-image allowlist (016, SPEC §13.3, plan §2.6). The store normalizes
@@ -52,6 +60,9 @@ type Workers interface {
 	// SetSMTPCredentials updates a live worker's SMTP password so PUT/DELETE
 	// /api/smtp_credentials takes effect without a restart (025, SPEC §5.6).
 	SetSMTPCredentials(userID int64, password string, set bool)
+	// Stop joins and removes the user's worker so DELETE /api/cache can delete
+	// the cache without a writer recreating it (031, SPEC §9.5).
+	Stop(ctx context.Context, userID int64) error
 }
 
 // authResult is the resolved session carried on the request for handlers that

@@ -69,7 +69,17 @@ const noGlobalMutationInTests = [
   { selector: "MemberExpression[object.name='vi'][property.name='mock']", message: "No module mocking." },
   { selector: "MemberExpression[object.name='vi'][property.name='stubGlobal']", message: "No global stubbing." },
   { selector: "MemberExpression[object.name='vi'][property.name='useFakeTimers']", message: "Use the FakeClock." },
-  { selector: "AssignmentExpression[left.object.name='window']", message: "No window mutation." },
+  {
+    // Matches any assignment whose target chain reaches `window`, including a
+    // cast form like `(window as …).confirm = …`, which a bare
+    // `left.object.name` selector misses (031 review B1).
+    selector: "AssignmentExpression > MemberExpression.left Identifier[name='window']",
+    message: "No window mutation.",
+  },
+  {
+    selector: "UnaryExpression[operator='delete'] MemberExpression Identifier[name='window']",
+    message: "No window mutation.",
+  },
   { selector: "AssignmentExpression[left.object.name='process']", message: "No process mutation." },
   { selector: "AssignmentExpression[left.object.name='document']", message: "No document global mutation." },
 ];

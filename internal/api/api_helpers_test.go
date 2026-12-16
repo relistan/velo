@@ -33,6 +33,9 @@ type fakeAuth struct {
 	smtpSet          bool
 	updateCalls      int
 	lastSMTPPassword string
+	// signOutCalls and signOutOthersCalls record DELETE /api/session (031).
+	signOutCalls       int
+	signOutOthersCalls int
 }
 
 func (f *fakeAuth) Authenticate(_ context.Context, raw string) (auth.Authenticated, error) {
@@ -78,6 +81,32 @@ func (f *fakeAuth) UpdateSMTPCredentials(_ context.Context, raw string, password
 	return nil
 }
 
+// SignOut records a self sign-out (031).
+func (f *fakeAuth) SignOut(_ context.Context, raw string) error {
+	f.calls++
+
+	if raw != testSessionValue && raw != "" {
+		return auth.ErrSignedOut
+	}
+
+	f.signOutCalls++
+
+	return nil
+}
+
+// SignOutOthers records a sign-out-everywhere (031).
+func (f *fakeAuth) SignOutOthers(_ context.Context, raw string) error {
+	f.calls++
+
+	if raw != testSessionValue && raw != "" {
+		return auth.ErrSignedOut
+	}
+
+	f.signOutOthersCalls++
+
+	return nil
+}
+
 // fakeAccounts implements AccountStore over in-memory values (the cache it backs
 // with real SQLite is opened separately per test through store.OpenCacheRead).
 type fakeAccounts struct {
@@ -86,8 +115,9 @@ type fakeAccounts struct {
 	err      error
 	paths    store.Paths
 
-	sendersMu sync.Mutex
-	senders   []string
+	settingsMu sync.Mutex
+	sendersMu  sync.Mutex
+	senders    []string
 }
 
 func (f *fakeAccounts) UserByID(_ context.Context, id int64) (store.User, error) {
@@ -103,7 +133,21 @@ func (f *fakeAccounts) UserByID(_ context.Context, id int64) (store.User, error)
 }
 
 func (f *fakeAccounts) Settings(_ context.Context, _ int64) (store.Settings, error) {
+	f.settingsMu.Lock()
+	defer f.settingsMu.Unlock()
+
 	return f.settings, nil
+}
+
+// SaveSettings records the saved settings so a test can assert the PATCH landed
+// (031).
+func (f *fakeAccounts) SaveSettings(_ context.Context, _ int64, s store.Settings) error {
+	f.settingsMu.Lock()
+	defer f.settingsMu.Unlock()
+
+	f.settings = s
+
+	return nil
 }
 
 func (f *fakeAccounts) Paths() store.Paths { return f.paths }
@@ -171,6 +215,8 @@ type fakeWorkers struct {
 	smtpPassword string
 	smtpSet      bool
 	smtpUpdates  int
+	// stops records Stop calls (031, DELETE /api/cache).
+	stops []int64
 }
 
 // SetSMTPCredentials records a live-worker credential change (025).
@@ -181,6 +227,24 @@ func (f *fakeWorkers) SetSMTPCredentials(_ int64, password string, set bool) {
 	f.smtpPassword = password
 	f.smtpSet = set
 	f.smtpUpdates++
+}
+
+// Stop records a worker stop (031).
+func (f *fakeWorkers) Stop(_ context.Context, userID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.stops = append(f.stops, userID)
+
+	return nil
+}
+
+// stopCount returns how many Stop calls were made (031).
+func (f *fakeWorkers) stopCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return len(f.stops)
 }
 
 func (f *fakeWorkers) Touch(userID int64) {

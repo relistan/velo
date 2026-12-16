@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { SessionResponse, ThreadDetail, ThreadsResponse } from "../api/types";
 import { FakeApi } from "../../testing/FakeApi";
+import { FakeConfirm } from "../../testing/FakeConfirm";
 import { renderApp } from "../../testing/renderApp";
 import { strings } from "../strings";
 
@@ -109,6 +110,39 @@ describe("ActionToolbar", () => {
 
     expect(await screen.findByRole("button", { name: strings.actions.deleteForever })).toBeTruthy();
     expect(screen.queryByRole("button", { name: strings.actions.delete })).toBeNull();
+  });
+
+  it("dispatches delete-forever once the injected confirmation is accepted", async () => {
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("trash", emptyInbox)
+      .onThreadDetail("t1", detail("t1", { folders: [{ id: 3, name: "Trash", role: "trash" }] }));
+    const confirm = new FakeConfirm(true);
+
+    renderApp({ api, signedIn: true, path: "/trash/t1", confirm });
+
+    await userEvent.click(await screen.findByRole("button", { name: strings.actions.deleteForever }));
+
+    await waitFor(() => expect(api.actionCalls()).toHaveLength(1));
+    expect(api.actionCalls()[0]).toMatchObject({ op: "delete_forever", threads: ["t1"] });
+    expect(confirm.messages()).toEqual([strings.actions.confirmDelete]);
+  });
+
+  it("does not delete forever when the confirmation is dismissed", async () => {
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("trash", emptyInbox)
+      .onThreadDetail("t1", detail("t1", { folders: [{ id: 3, name: "Trash", role: "trash" }] }));
+    const confirm = new FakeConfirm(false);
+
+    renderApp({ api, signedIn: true, path: "/trash/t1", confirm });
+
+    await userEvent.click(await screen.findByRole("button", { name: strings.actions.deleteForever }));
+
+    expect(confirm.messages()).toEqual([strings.actions.confirmDelete]);
+    expect(api.actionCalls()).toHaveLength(0);
   });
 });
 

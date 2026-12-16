@@ -8,12 +8,15 @@ import { Navigation } from "./Navigation";
 import { MessageList } from "./MessageList";
 import { ToastHost } from "./ToastHost";
 import { ComposeWindow } from "../../compose/ComposeWindow";
+import { SettingsScreen } from "../settings/SettingsScreen";
 import type { ShellStore } from "./store";
 import "./shell.css";
 
 // ShellBody binds the shell store to the chrome (014, SPEC §15.1/§15.2). It
 // starts the store on mount and disposes it on unmount, renders the top bar and
-// navigation once, and lets the list area react to the store's signals.
+// navigation once, and lets the main area react to the store's signals. The
+// settings route swaps the list for the settings screen (031); theme and density
+// apply through data attributes on the shell root.
 export interface ShellBodyProps {
   readonly store: ShellStore;
   readonly session: SessionResponse;
@@ -30,14 +33,21 @@ export function ShellBody({ store, session, api, clock, locale, timeZone }: Shel
   }, [store]);
 
   const sync = store.syncProgress.value;
+  const route = store.route.value;
+  const currentSession = store.session.value ?? session;
+  const settings = currentSession.settings;
 
   return (
-    <div class="shell">
-      <TopBar store={store} session={session} clock={clock} />
+    <div class="shell" data-theme={settings.theme} data-density={settings.density}>
+      <TopBar store={store} session={currentSession} clock={clock} />
       <div class="shell__body">
         <Navigation store={store} />
-        <main class="shell__main" aria-label={strings.shell.listLabel}>
-          <MessageList store={store} clock={clock} locale={locale} timeZone={timeZone} />
+        <main class="shell__main" aria-label={route.view === "settings" ? strings.settings.title : strings.shell.listLabel}>
+          {route.view === "settings" ? (
+            <SettingsScreen store={store} session={currentSession} api={api} />
+          ) : (
+            <MessageList store={store} clock={clock} locale={locale} timeZone={timeZone} />
+          )}
         </main>
       </div>
       {sync !== null ? (

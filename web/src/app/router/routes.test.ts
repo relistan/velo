@@ -40,8 +40,20 @@ describe("parseRoute", () => {
   it("normalises / and unknown paths to the inbox", () => {
     expect(parseRoute("/")).toEqual({ view: "inbox", page: 1 });
     expect(parseRoute("/search")).toEqual({ view: "inbox", page: 1 });
-    expect(parseRoute("/settings/general")).toEqual({ view: "inbox", page: 1 });
     expect(parseRoute("/nonsense")).toEqual({ view: "inbox", page: 1 });
+  });
+
+  it("parses a settings tab and defaults to general; unknown tabs fall back", () => {
+    expect(parseRoute("/settings/general")).toEqual({ view: "settings", tab: "general", page: 1 });
+    expect(parseRoute("/settings/accounts")).toEqual({ view: "settings", tab: "accounts", page: 1 });
+    // An absent tab defaults to general and is never normalised to the inbox.
+    expect(parseRoute("/settings")).toEqual({ view: "settings", tab: "general", page: 1 });
+    // An unknown tab falls back to general rather than inbox.
+    expect(parseRoute("/settings/bogus")).toEqual({ view: "settings", tab: "general", page: 1 });
+  });
+
+  it("normalises a settings path with extra segments to the inbox", () => {
+    expect(parseRoute("/settings/general/key")).toEqual({ view: "inbox", page: 1 });
   });
 
   it("parses a search query and is never normalised to the inbox", () => {
@@ -104,12 +116,18 @@ describe("formatRoute", () => {
     }
   });
 
+  it("renders a settings route", () => {
+    expect(formatRoute({ view: "settings", tab: "general", page: 1 })).toBe("/settings/general");
+    expect(formatRoute({ view: "settings", tab: "accounts", page: 1 })).toBe("/settings/accounts");
+  });
+
   it("round-trips every route", () => {
     const routes = [
       { view: "inbox" as const, page: 1 },
       { view: "inbox" as const, page: 3, threadKey: "k" },
       { view: "folder" as const, folderName: "A/B C", page: 2, threadKey: "thread key" },
       { view: "search" as const, query: "has:attachment", page: 1 },
+      { view: "settings" as const, tab: "accounts" as const, page: 1 },
     ];
 
     for (const route of routes) {
@@ -128,5 +146,10 @@ describe("normalizePath", () => {
   it("leaves a search route alone rather than normalising it to the inbox", () => {
     expect(normalizePath("/search/quokka")).toBe("/search/quokka");
     expect(normalizePath("/search/from%3Aann%20p1")).toBe("/search/from%3Aann%20p1");
+  });
+
+  it("leaves a settings route alone rather than normalising it to the inbox", () => {
+    expect(normalizePath("/settings/general")).toBe("/settings/general");
+    expect(normalizePath("/settings/accounts")).toBe("/settings/accounts");
   });
 });

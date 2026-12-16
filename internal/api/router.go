@@ -205,6 +205,10 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/session":
 		s.serveSessionRoute(w, r)
+	case r.URL.Path == "/api/settings":
+		s.serveSettingsRoute(w, r)
+	case r.URL.Path == "/api/cache":
+		s.serveCacheRoute(w, r)
 	case r.URL.Path == "/api/discover":
 		if !methodAllowed(r, http.MethodGet, http.MethodHead) {
 			s.writeMethodNotAllowed(w, r, http.MethodGet, http.MethodHead)
@@ -266,8 +270,10 @@ func (s *server) serveSessionRoute(w http.ResponseWriter, r *http.Request) {
 		s.serveSession(w, r)
 	case http.MethodPost:
 		s.serveProtected(w, r, s.deps.SignIn)
+	case http.MethodDelete:
+		s.serveProtectedAPI(w, r, http.HandlerFunc(s.deleteSession))
 	default:
-		s.writeMethodNotAllowed(w, r, http.MethodGet, http.MethodHead, http.MethodPost)
+		s.writeMethodNotAllowed(w, r, http.MethodGet, http.MethodHead, http.MethodPost, http.MethodDelete)
 	}
 }
 

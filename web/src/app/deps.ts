@@ -2,6 +2,7 @@ import { createContext } from "preact";
 import { useContext } from "preact/hooks";
 import type { ApiClient } from "./api/types";
 import type { Clock } from "./clock";
+import type { ConfirmFn } from "./confirm";
 import type { EventSourceFactory } from "./events";
 import type { Navigation } from "./router/navigation";
 import type { RandomSource } from "./random";
@@ -42,6 +43,12 @@ export interface Deps {
    * a seeded source so a compose window's key is deterministic.
    */
   readonly random: RandomSource;
+  /**
+   * confirm asks the user before a destructive action (031, TESTING §4.5). It is
+   * the one seam that owns `window.confirm`, so tests script both branches with
+   * a fake and never mutate the global (TESTING §12.5).
+   */
+  readonly confirm: ConfirmFn;
 }
 
 export const DepsContext = createContext<Deps | null>(null);

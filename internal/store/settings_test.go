@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // TestSettingsDefaults proves a user with no stored row gets exactly the
@@ -155,5 +157,92 @@ func TestSettingsPerUser(t *testing.T) {
 
 	if got != DefaultSettings() {
 		t.Errorf("bob's settings = %+v, want defaults (ann's must not leak)", got)
+	}
+}
+
+// TestNormalizeSettings proves the free-text hygiene: trim, CR/LF/NUL handling,
+// the single-line sender name, and the rune bounds (031, plan §3.3).
+func TestNormalizeSettings(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		in   Settings
+		want Settings
+	}{
+		"trims surrounding whitespace": {
+			in:   Settings{Signature: "  -- sent from Velo  ", SenderName: "  Ann Lee  "},
+			want: Settings{Signature: "-- sent from Velo", SenderName: "Ann Lee"},
+		},
+		"signature keeps internal newlines, CRLF tidied": {
+			in:   Settings{Signature: "line one\r\nline two\rline three"},
+			want: Settings{Signature: "line one\nline two\nline three"},
+		},
+		"sender name strips CR/LF and NUL": {
+			in:   Settings{SenderName: "Ann\r\nLee\x00"},
+			want: Settings{SenderName: "AnnLee"},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got := NormalizeSettings(tc.in)
+			if got.Signature != tc.want.Signature || got.SenderName != tc.want.SenderName {
+				t.Errorf("NormalizeSettings = %+v, want signature %q sender %q",
+					got, tc.want.Signature, tc.want.SenderName)
+			}
+		})
+	}
+}
+
+// TestNormalizeSettingsBounds proves each free-text field is bounded by runes
+// without splitting a multi-byte character.
+func TestNormalizeSettingsBounds(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("é", MaxSenderNameRunes+50)
+	got := NormalizeSettings(Settings{SenderName: long})
+
+	if n := utf8.RuneCountInString(got.SenderName); n != MaxSenderNameRunes {
+		t.Errorf("sender name runes = %d, want %d", n, MaxSenderNameRunes)
+	}
+
+	sig := strings.Repeat("x", MaxSignatureRunes+10)
+	got = NormalizeSettings(Settings{Signature: sig})
+
+	if n := utf8.RuneCountInString(got.Signature); n != MaxSignatureRunes {
+		t.Errorf("signature runes = %d, want %d", n, MaxSignatureRunes)
+	}
+}
+
+// TestSaveSettingsNormalizes proves SaveSettings normalizes before persisting, so
+// a direct caller cannot store untrimmed or over-long text (031).
+func TestSaveSettingsNormalizes(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	v := openTestStore(t)
+	user := mustUser(t, v)
+
+	s := DefaultSettings()
+	s.Signature = "  hello  "
+	s.SenderName = "Ann\r\nLee"
+
+	if err := v.SaveSettings(ctx, user.ID, s); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+
+	got, err := v.Settings(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+
+	if got.Signature != "hello" {
+		t.Errorf("signature = %q, want %q", got.Signature, "hello")
+	}
+
+	if got.SenderName != "AnnLee" {
+		t.Errorf("sender name = %q, want %q", got.SenderName, "AnnLee")
 	}
 }

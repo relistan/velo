@@ -5,6 +5,19 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode/utf8"
+)
+
+// Free-text bounds (031, SPEC §14.2). The signature keeps internal newlines (a
+// multi-line sign-off); the sender name is a single display line, so CR/LF/NUL
+// are stripped so it cannot corrupt a `From` header. Both are bounded and
+// measured in runes, so a multi-byte character is one unit.
+const (
+	// MaxSignatureRunes bounds the stored signature.
+	MaxSignatureRunes = 10000
+	// MaxSenderNameRunes bounds the stored sender display name.
+	MaxSenderNameRunes = 200
 )
 
 // Settings is one user's Velo settings (SPEC §12.3, §13.3, §15.6, §15.7).
@@ -65,6 +78,47 @@ func DefaultSettings() Settings {
 		Theme:            ThemeSystem,
 		Shortcuts:        true,
 	}
+}
+
+// NormalizeSettings applies the free-text hygiene the store deliberately leaves
+// out of Validate (031, plan §3.3). It trims surrounding whitespace, normalizes
+// CR/CRLF to LF and strips NUL bytes, then bounds each field by runes. The
+// sender name is a single line, so any residual CR/LF is stripped from it. It
+// never touches the enumerated or numeric fields.
+func NormalizeSettings(s Settings) Settings {
+	s.Signature = normalizeText(s.Signature, MaxSignatureRunes, true)
+	s.SenderName = normalizeText(s.SenderName, MaxSenderNameRunes, false)
+
+	return s
+}
+
+// normalizeText trims, tidies newlines, strips NUL (and CR/LF when multiline is
+// false) and truncates to maxRunes without splitting a rune.
+func normalizeText(value string, maxRunes int, multiline bool) string {
+	value = strings.ReplaceAll(value, "\x00", "")
+
+	if !multiline {
+		value = strings.Map(func(r rune) rune {
+			if r == '\r' || r == '\n' {
+				return -1
+			}
+
+			return r
+		}, value)
+	} else {
+		// Tidy CRLF/CR to a single LF so stored text is stable.
+		value = strings.ReplaceAll(value, "\r\n", "\n")
+		value = strings.ReplaceAll(value, "\r", "\n")
+	}
+
+	value = strings.TrimSpace(value)
+
+	if utf8.RuneCountInString(value) > maxRunes {
+		runes := []rune(value)
+		value = strings.TrimSpace(string(runes[:maxRunes]))
+	}
+
+	return value
 }
 
 // Validate reports whether every enumerated field holds a permitted value.
@@ -136,8 +190,11 @@ func (v *Velo) Settings(ctx context.Context, userID int64) (Settings, error) {
 }
 
 // SaveSettings validates and persists a user's settings in one upsert. The row
-// is written in full, lazily, on first save.
+// is written in full, lazily, on first save. Free-text fields are normalized
+// first (031), so a direct caller cannot persist untrimmed or over-long text.
 func (v *Velo) SaveSettings(ctx context.Context, userID int64, s Settings) error {
+	s = NormalizeSettings(s)
+
 	if err := s.Validate(); err != nil {
 		return err
 	}

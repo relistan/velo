@@ -36,6 +36,49 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 40vw;
+  position: relative;
+}
+
+.topbar__settings {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: var(--space-1);
+}
+
+.topbar__account-button {
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar__menu-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + var(--space-1));
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  padding: var(--space-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius, 6px);
+  background: var(--color-surface);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+
+.topbar__menu-item {
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: var(--space-2) var(--space-3);
+  color: var(--color-text);
+  cursor: pointer;
 }
 
 /* The top-bar search (030, SPEC §11.2/§11.3). */

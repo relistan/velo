@@ -1,4 +1,5 @@
 import type { JSX } from "preact";
+import { useState } from "preact/hooks";
 import type { SessionResponse } from "../api/types";
 import type { Clock } from "../clock";
 import { strings } from "../strings";
@@ -6,9 +7,9 @@ import { SearchBar } from "./SearchBar";
 import type { ShellStore } from "./store";
 
 // The top bar (014, SPEC §15.9, plan §1). It carries the menu button (a working
-// nav show/hide), the wordmark, the search field (030) and the account name;
-// help with 032, and settings/sign-out with 031. No dead control is shown
-// before its item gives it behaviour.
+// nav show/hide), the wordmark, the search field (030), a settings gear and an
+// account menu with Sign out (031, SPEC §15.2). Help lands with 032. No dead
+// control is shown before its item gives it behaviour.
 export function TopBar({
   store,
   session,
@@ -18,6 +19,8 @@ export function TopBar({
   readonly session: SessionResponse;
   readonly clock: Clock;
 }): JSX.Element {
+  const [menuOpen, setMenuOpen] = useState(false);
+
   return (
     <header class="topbar">
       <button
@@ -32,9 +35,52 @@ export function TopBar({
       </button>
       <span class="topbar__wordmark">{strings.appName}</span>
       <SearchBar store={store} clock={clock} />
-      <span class="topbar__account" title={session.user.username}>
-        {session.user.username}
-      </span>
+      <button
+        type="button"
+        class="topbar__settings"
+        aria-label={strings.settings.title}
+        onClick={() => void store.showRoute({ view: "settings", tab: "general", page: 1 })}
+      >
+        <span aria-hidden="true">⚙</span>
+      </button>
+      <div class="topbar__account">
+        <button
+          type="button"
+          class="topbar__account-button"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          title={session.user.username}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          {session.user.username}
+        </button>
+        {menuOpen ? (
+          <div class="topbar__menu-list" role="menu">
+            <button
+              type="button"
+              role="menuitem"
+              class="topbar__menu-item"
+              onClick={() => {
+                setMenuOpen(false);
+                void store.showRoute({ view: "settings", tab: "general", page: 1 });
+              }}
+            >
+              {strings.settings.title}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              class="topbar__menu-item"
+              onClick={() => {
+                setMenuOpen(false);
+                void store.signOut(false);
+              }}
+            >
+              {strings.settings.signOutHeading}
+            </button>
+          </div>
+        ) : null}
+      </div>
     </header>
   );
 }

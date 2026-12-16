@@ -17,6 +17,7 @@ import type {
   ThreadDetailQuery,
   ThreadsResponse,
   SendResponse,
+  ViewKind,
 } from "../api/types";
 import type { Clock } from "../clock";
 import type { RandomSource } from "../random";
@@ -124,6 +125,11 @@ export interface ShellStore {
   undoAction(id: string): Promise<void>;
   /** undoSend cancels an armed send and reopens its retained draft (027). */
   undoSend(id: string): Promise<void>;
+  /**
+   * signOut signs this session out (collapsing to sign-in) or, with others,
+   * every other session while keeping this one (031, SPEC §5.5).
+   */
+  signOut(others: boolean): Promise<void>;
   /** dispose unsubscribes from navigation. */
   dispose(): void;
 }
@@ -600,9 +606,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   };
 
   // detailQueryFor builds the same view/folder the list uses, so an open from
-  // Spam or a folder scopes the detail request too (plan §4.4).
+  // Spam or a folder scopes the detail request too (plan §4.4). A settings route
+  // never opens a conversation, so it is not reachable here.
   const detailQueryFor = (current: Route): ThreadDetailQuery => {
-    const base = { view: current.view } as const;
+    const base = { view: current.view as ViewKind } as const;
     if (current.view !== "folder") {
       return base;
     }
@@ -667,7 +674,9 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   };
 
   const queryFor = (current: Route): Parameters<ApiClient["threads"]>[0] => {
-    const base = { view: current.view, page: current.page, size: pageSize() } as const;
+    // A settings route is a shell screen, never a list: applyRoute branches
+    // before this is reached, so this cast is safe (031).
+    const base = { view: current.view as ViewKind, page: current.page, size: pageSize() } as const;
     if (current.view === "search") {
       // The query always travels with the request; the server refuses a blank q
       // (029), so a search route never reaches here without one.
@@ -785,6 +794,12 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
     route.value = next;
     syncTitle();
+
+    // Settings is a shell screen, not a list: it loads no threads (031).
+    if (next.view === "settings") {
+      listState.value = { kind: "ready", response: { total: 0, items: [] } };
+      return;
+    }
 
     if (next.threadKey !== undefined) {
       await loadDetail(next, useCache);
@@ -1002,6 +1017,24 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   let unsubscribe: (() => void) | undefined;
   let eventSource: EventSourceLike | undefined;
 
+  // signOut signs this session out (collapsing to sign-in) or all others while
+  // keeping this one (031, SPEC §5.5). A 401 on self sign-out is still success.
+  const signOut = async (others: boolean): Promise<void> => {
+    try {
+      await deps.api.signOut(others);
+    } catch (err) {
+      if (!isSignedOut(err)) {
+        const apiErr = err as Partial<ApiError>;
+        showToast(apiErr.message ?? strings.settings.signOutOthersFailed, { tone: "error" });
+        return;
+      }
+    }
+
+    if (!others) {
+      signedOutOnce();
+    }
+  };
+
   return {
     session,
     folders,
@@ -1031,6 +1064,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     performAction,
     undoAction,
     undoSend,
+    signOut,
     dispose: () => {
       unsubscribe?.();
       unsubscribe = undefined;
@@ -1080,6 +1114,8 @@ export function viewLabel(route: Route): string {
       return strings.search.resultsLabel;
     case "folder":
       return route.folderName ?? "Folder";
+    case "settings":
+      return strings.settings.title;
   }
 }
 
@@ -1167,6 +1203,9 @@ function viewCoversFolder(route: Route, folder: FoldersResponse["folders"][numbe
       // result set, so it is never assumed unaffected (030).
       return true;
     case "folder":
+      return false;
+    case "settings":
+      // A settings screen shows no mail, so no folder change affects it (031).
       return false;
   }
 }

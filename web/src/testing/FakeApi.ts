@@ -19,6 +19,8 @@ import type {
   SignInResponse,
   SendResponse,
   SendUndoResponse,
+  SettingsPatch,
+  SettingsSummary,
   ThreadDetail,
   ThreadDetailQuery,
   ThreadsQuery,
@@ -59,7 +61,13 @@ export type RecordedCall =
   | { readonly kind: "sendDraft"; readonly key: string; readonly request: DraftSaveRequest }
   | { readonly kind: "undoSend"; readonly id: string }
   | { readonly kind: "deleteDraft"; readonly key: string; readonly identity: DraftIdentity }
-  | { readonly kind: "upload"; readonly name: string };
+  | { readonly kind: "upload"; readonly name: string }
+  | { readonly kind: "settings" }
+  | { readonly kind: "patchSettings"; readonly patch: SettingsPatch }
+  | { readonly kind: "signOut"; readonly others: boolean }
+  | { readonly kind: "clearCache" }
+  | { readonly kind: "setSMTPCredentials"; readonly password: string }
+  | { readonly kind: "clearSMTPCredentials" };
 
 // Literal strings the server sends, copied from SPEC.md §5.1 / §14.1 so a test
 // asserting them is asserting the contract, not the fake's convenience.
@@ -119,6 +127,11 @@ export class FakeApi implements ApiClient {
   private sessionData: SessionResponse = defaultSession;
   /** The next session failure (null: succeed). */
   private sessionError: ApiError | null = null;
+
+  /** The scripted settings answer, initialized from the default session (031). */
+  private settingsData: SettingsSummary = defaultSession.settings;
+  /** The next PATCH /api/settings failure (null: succeed) (031). */
+  private settingsError: ApiError | null = null;
 
   /** The scripted folders answer (default: empty list). */
   private folderData: FoldersResponse = { folders: [], delim: "/" };
@@ -238,6 +251,7 @@ export class FakeApi implements ApiClient {
   /** onSession scripts the GET /api/session answer. */
   onSession(answer: SessionResponse): this {
     this.sessionData = answer;
+    this.settingsData = answer.settings;
     return this;
   }
 
@@ -638,6 +652,61 @@ export class FakeApi implements ApiClient {
       size: file.size,
       type: file.type === "" ? "application/octet-stream" : file.type,
     };
+  }
+
+  /** onSettings scripts the GET /api/settings answer (defaults to the session's). */
+  onSettings(answer: SettingsSummary): this {
+    this.settingsData = answer;
+    return this;
+  }
+
+  /** onSettingsError scripts the next PATCH /api/settings failure (031). */
+  onSettingsError(error: ApiError | null): this {
+    this.settingsError = error;
+    return this;
+  }
+
+  /** settingsCalls returns the recorded PATCH bodies (031). */
+  settingsPatches(): SettingsPatch[] {
+    return this.calls
+      .filter((c): c is { kind: "patchSettings"; patch: SettingsPatch } => c.kind === "patchSettings")
+      .map((c) => c.patch);
+  }
+
+  async settings(): Promise<SettingsSummary> {
+    this.calls.push({ kind: "settings" });
+
+    return this.settingsData;
+  }
+
+  async patchSettings(patch: SettingsPatch): Promise<SettingsSummary> {
+    this.calls.push({ kind: "patchSettings", patch });
+
+    if (this.settingsError !== null) {
+      throw this.settingsError;
+    }
+
+    this.settingsData = { ...this.settingsData, ...patch };
+
+    return this.settingsData;
+  }
+
+  async signOut(others: boolean): Promise<void> {
+    this.calls.push({ kind: "signOut", others });
+  }
+
+  async clearCache(): Promise<void> {
+    this.calls.push({ kind: "clearCache" });
+  }
+
+  async setSMTPCredentials(password: string): Promise<void> {
+    this.calls.push({ kind: "setSMTPCredentials", password });
+    this.sessionData = { ...this.sessionData, smtpCredentialsSet: true };
+  }
+
+  async clearSMTPCredentials(): Promise<void> {
+    this.calls.push({ kind: "clearSMTPCredentials" });
+    this.sessionData = { ...this.sessionData, smtpCredentialsSet: false };
   }
 
   /** draftIdentityResponse mints a fresh identity, mirroring the server's shape. */

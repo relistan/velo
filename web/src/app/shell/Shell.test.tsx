@@ -111,11 +111,32 @@ describe("Shell chrome", () => {
     await screen.findByRole("navigation", { name: strings.shell.navLabel });
     await waitFor(() => expect(navigation.titleText()).toBe("Inbox (12) – Velo"));
 
-    // The menu button is always present; help lands with 032 and settings with
-    // 031. 026 adds the Compose launcher; 030 adds the search box.
+    // The menu button is always present; help lands with 032. 026 adds the
+    // Compose launcher; 030 adds the search box; 031 adds the settings gear and
+    // the account menu.
     expect(screen.getByRole("button", { name: strings.shell.menuButton })).toBeTruthy();
     expect(screen.getByRole("button", { name: strings.compose.title })).toBeTruthy();
     expect(screen.getByRole("searchbox", { name: strings.search.label })).toBeTruthy();
+    expect(screen.getByRole("button", { name: strings.settings.title })).toBeTruthy();
+    expect(screen.getByRole("button", { name: session.user.username })).toBeTruthy();
+  });
+
+  it("navigates to settings from the account menu and signs out", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = new FakeApi().onSession(session).onFolders(folders).onThreads("inbox", inboxPage([]));
+    const { navigation } = signedInApp(api);
+
+    await user.click(await screen.findByRole("button", { name: session.user.username }));
+    const settingsItem = await screen.findByRole("menuitem", { name: strings.settings.title });
+    await user.click(settingsItem);
+
+    await waitFor(() => expect(navigation.path()).toBe("/settings/general"));
+
+    // The account menu's Sign out calls signOut(false).
+    await user.click(screen.getByRole("button", { name: session.user.username }));
+    await user.click(await screen.findByRole("menuitem", { name: strings.settings.signOutHeading }));
+
+    await waitFor(() => expect(api.calls.some((c) => c.kind === "signOut")).toBe(true));
   });
 
   it("toggles the navigation with the menu button", async () => {

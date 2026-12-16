@@ -1,5 +1,5 @@
 import type { JSX } from "preact";
-import type { DetailMessage, Participant, ThreadFolderChip } from "../api/types";
+import type { DetailMessage, Participant, ThreadFolderChip, ViewKind } from "../api/types";
 import { useDeps } from "../deps";
 import { formatListDate } from "../format";
 import type { Clock } from "../clock";
@@ -58,7 +58,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
         <ConversationFolderChips folders={detail.folders} />
         <ReplyButtons store={store} messages={detail.messages} />
       </header>
-      <ActionToolbar store={store} detail={detail} view={store.route.value.view} folders={store.folders.value} />
+      <ActionToolbar store={store} detail={detail} view={store.route.value.view as ViewKind} folders={store.folders.value} />
       <div class="conversation__messages">
         {collapseMessages(detail.messages).map((item) => (
           <ConversationItemView

@@ -13,6 +13,8 @@ import type {
   FolderRenameRequest,
   FoldersResponse,
   SendResponse,
+  SettingsPatch,
+  SettingsSummary,
   SendUndoResponse,
   SignInRequest,
   SignInResponse,
@@ -262,6 +264,54 @@ export class HttpApiClient implements ApiClient {
   async undoAction(id: string): Promise<void> {
     const response = await this.request(`/api/actions/${encodeURIComponent(id)}/undo`, {
       method: "POST",
+      headers: { "X-Velo": "1" },
+    });
+
+    await this.readBody(response);
+  }
+
+  async settings(): Promise<SettingsSummary> {
+    const response = await this.request("/api/settings", { method: "GET" });
+
+    return (await this.readBody(response)) as SettingsSummary;
+  }
+
+  async patchSettings(patch: SettingsPatch): Promise<SettingsSummary> {
+    const response = await this.request("/api/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "X-Velo": "1" },
+      body: JSON.stringify(patch),
+    });
+
+    return (await this.readBody(response)) as SettingsSummary;
+  }
+
+  async signOut(others: boolean): Promise<void> {
+    const path = others ? "/api/session?others=1" : "/api/session";
+    const response = await this.request(path, { method: "DELETE", headers: { "X-Velo": "1" } });
+
+    await this.readBody(response);
+  }
+
+  async clearCache(): Promise<void> {
+    const response = await this.request("/api/cache", { method: "DELETE", headers: { "X-Velo": "1" } });
+
+    await this.readBody(response);
+  }
+
+  async setSMTPCredentials(password: string): Promise<void> {
+    const response = await this.request("/api/smtp_credentials", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Velo": "1" },
+      body: JSON.stringify({ password }),
+    });
+
+    await this.readBody(response);
+  }
+
+  async clearSMTPCredentials(): Promise<void> {
+    const response = await this.request("/api/smtp_credentials", {
+      method: "DELETE",
       headers: { "X-Velo": "1" },
     });
 

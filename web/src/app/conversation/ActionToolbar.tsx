@@ -1,5 +1,6 @@
 import type { JSX } from "preact";
 import type { ActionKind, ActionRequest, FoldersResponse, ThreadDetail, ViewKind } from "../api/types";
+import { useDeps } from "../deps";
 import { strings } from "../strings";
 import type { ShellStore } from "../shell/store";
 
@@ -26,7 +27,7 @@ function baseRequest(store: ShellStore, detail: ThreadDetail): Pick<ActionReques
   const route = store.route.value;
   const base: Pick<ActionRequest, "threads" | "view" | "folder"> = {
     threads: [detailKey(detail)],
-    view: route.view,
+    view: route.view as ViewKind,
   };
 
   if (route.view === "folder") {
@@ -63,6 +64,14 @@ function moveTargets(folders: FoldersResponse | null, detail: ThreadDetail): { i
 }
 
 export function ActionToolbar({ store, detail, view, folders }: ActionToolbarProps): JSX.Element {
+  // Destructive actions confirm through the injected seam, never window.confirm
+  // (031 review B1, TESTING §4.5/§12.5).
+  const { confirm } = useDeps();
+  const confirmThen = (action: () => void): void => {
+    if (confirm(strings.actions.confirmDelete)) {
+      action();
+    }
+  };
   const spam = view === "spam";
   const destructive = isTrashOrSpam(view);
 
@@ -167,16 +176,4 @@ function MoveMenu({
       </select>
     </label>
   );
-}
-
-/** confirmThen asks for confirmation before a destructive, non-undoable action. */
-function confirmThen(action: () => void): void {
-  if (typeof window === "undefined" || typeof window.confirm !== "function") {
-    action();
-    return;
-  }
-
-  if (window.confirm(strings.actions.confirmDelete)) {
-    action();
-  }
 }

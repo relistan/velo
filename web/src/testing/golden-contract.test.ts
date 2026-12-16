@@ -13,6 +13,8 @@ import type {
   FolderRenameRequest,
   FoldersResponse,
   SessionResponse,
+  SettingsPatch,
+  SettingsSummary,
   SignInRequest,
   ThreadDetail,
   ThreadDetailQuery,
@@ -376,4 +378,27 @@ describe("FakeApi matches the folder-mutation goldens", () => {
       message: err.message,
     });
   });
+});
+
+describe("FakeApi matches the settings golden", () => {
+  const settingsGoldens = loadGoldens("settings_");
+
+  it("found exactly the settings_patch golden", () => {
+    expect(settingsGoldens.map((g) => g.name).sort()).toEqual(["settings_patch.golden"]);
+  });
+
+  for (const { name, golden } of settingsGoldens) {
+    it(`replays ${name}`, async () => {
+      const patch = golden.request as SettingsPatch;
+      const expected = golden.response as SettingsSummary;
+      const api = new FakeApi();
+
+      const body = await api.patchSettings(patch);
+
+      expect(golden.status).toBe(200);
+      // The web shape follows the server's: the same keys and the patched values.
+      expect(Object.keys(body).sort()).toEqual(Object.keys(expected).sort());
+      expect(body).toEqual(expected);
+    });
+  }
 });

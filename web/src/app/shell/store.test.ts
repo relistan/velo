@@ -536,3 +536,46 @@ describe("createShellStore search (030)", () => {
     store.dispose();
   });
 });
+
+describe("createShellStore settings (031)", () => {
+  it("loads no threads for a settings route", async () => {
+    const api = new FakeApi().onFolders({ folders: [], delim: "/" }).onThreads("inbox", { total: 0, items: [] });
+    const nav = new FakeNavigation("/settings/general");
+    const store = newStore(api, nav);
+
+    await store.start();
+
+    // No /api/threads request is made for a shell screen.
+    expect(api.calls.some((c) => c.kind === "threads")).toBe(false);
+    expect(store.route.value).toEqual({ view: "settings", tab: "general", page: 1 });
+    store.dispose();
+  });
+
+  it("signOut(false) collapses to sign-in via onSignedOut", async () => {
+    const api = new FakeApi();
+    let signedOut = 0;
+    const store = newStore(api, new FakeNavigation("/inbox"), () => {
+      signedOut++;
+    });
+
+    await store.signOut(false);
+
+    expect(api.calls.some((c) => c.kind === "signOut" && c.others === false)).toBe(true);
+    expect(signedOut).toBe(1);
+    store.dispose();
+  });
+
+  it("signOut(true) keeps the session (no onSignedOut)", async () => {
+    const api = new FakeApi();
+    let signedOut = 0;
+    const store = newStore(api, new FakeNavigation("/inbox"), () => {
+      signedOut++;
+    });
+
+    await store.signOut(true);
+
+    expect(api.calls.some((c) => c.kind === "signOut" && c.others === true)).toBe(true);
+    expect(signedOut).toBe(0);
+    store.dispose();
+  });
+});

@@ -1,0 +1,367 @@
+import type { JSX } from "preact";
+import { useState } from "preact/hooks";
+import type { ApiClient, SessionResponse, SettingsPatch, SettingsSummary } from "../api/types";
+import type { ApiError } from "../api/types";
+import { strings } from "../strings";
+import { useDeps } from "../deps";
+import type { SettingsTab } from "../router/routes";
+import type { ShellStore } from "../shell/store";
+import "./settings.css";
+
+// The settings screen (031, SPEC §15.2). It is a shell screen, not a list: it
+// renders a section nav and the active tab, and it owns the general form and the
+// account maintenance actions. It reads the session signal the shell holds, so a
+// saved setting is reflected everywhere immediately (no second source of truth).
+export interface SettingsScreenProps {
+  readonly store: ShellStore;
+  readonly session: SessionResponse;
+  readonly api: ApiClient;
+}
+
+export function SettingsScreen({ store, session, api }: SettingsScreenProps): JSX.Element {
+  const tab: SettingsTab = store.route.value.tab ?? "general";
+
+  return (
+    <div class="settings">
+      <h1 class="settings__title">{strings.settings.title}</h1>
+      <nav class="settings__nav" aria-label={strings.settings.navLabel}>
+        <SettingsTabLink store={store} tab="general" current={tab} label={strings.settings.generalTab} />
+        <SettingsTabLink store={store} tab="accounts" current={tab} label={strings.settings.accountsTab} />
+      </nav>
+      <div class="settings__panel">
+        {tab === "accounts" ? (
+          <AccountsPanel store={store} session={session} api={api} />
+        ) : (
+          <GeneralPanel store={store} session={session} api={api} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** SettingsTabLink is one section link that navigates by route. */
+function SettingsTabLink(props: {
+  store: ShellStore;
+  tab: SettingsTab;
+  current: SettingsTab;
+  label: string;
+}): JSX.Element {
+  return (
+    <button
+      type="button"
+      class={`settings__tab${props.tab === props.current ? " settings__tab--current" : ""}`}
+      aria-current={props.tab === props.current ? "page" : undefined}
+      onClick={() => void props.store.showRoute({ view: "settings", tab: props.tab, page: 1 })}
+    >
+      {props.label}
+    </button>
+  );
+}
+
+/** GeneralPanel is the preferences form (031, plan §1). */
+function GeneralPanel({ store, session, api }: SettingsScreenProps): JSX.Element {
+  return <SettingsForm store={store} session={session} api={api} />;
+}
+
+/** AccountsPanel is account maintenance: sign out everywhere and clear cache. */
+function AccountsPanel({ store, session, api }: SettingsScreenProps): JSX.Element {
+  // Destructive actions confirm through the injected seam, never window.confirm
+  // (031 review B1, TESTING §4.5/§12.5).
+  const { confirm } = useDeps();
+  const [smtpSet, setSMTPSet] = useState(session.smtpCredentialsSet);
+  const [smtpPassword, setSMTPPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const runAccountAction = async (
+    action: () => Promise<void>,
+    done: string,
+    failed: string,
+  ): Promise<void> => {
+    setBusy(true);
+    try {
+      await action();
+      store.showToast(done);
+    } catch (err) {
+      store.showToast((err as Partial<ApiError>).message || failed, { tone: "error" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const setPassword = (): void => {
+    if (smtpPassword.trim() === "") {
+      return;
+    }
+
+    void runAccountAction(
+      async () => {
+        await api.setSMTPCredentials(smtpPassword);
+        setSMTPSet(true);
+        setSMTPPassword("");
+      },
+      strings.settings.saved,
+      strings.settings.sendingPasswordFailed,
+    );
+  };
+
+  const clearPassword = (): void => {
+    void runAccountAction(
+      async () => {
+        await api.clearSMTPCredentials();
+        setSMTPSet(false);
+      },
+      strings.settings.sendingPasswordCleared,
+      strings.settings.sendingPasswordFailed,
+    );
+  };
+
+  return (
+    <div class="settings__accounts">
+      <section class="settings__section" aria-labelledby="settings-sending">
+        <h2 id="settings-sending" class="settings__heading">
+          {strings.settings.sendingPasswordHeading}
+        </h2>
+        <p class="settings__hint">{strings.settings.sendingPasswordHint}</p>
+        {smtpSet ? (
+          <p class="settings__status">{strings.settings.sendingPasswordSet}</p>
+        ) : null}
+        <label class="settings__field">
+          <span class="settings__label">{strings.settings.sendingPasswordLabel}</span>
+          <input
+            type="password"
+            class="settings__input"
+            value={smtpPassword}
+            autoComplete="new-password"
+            onInput={(e) => setSMTPPassword((e.target as HTMLInputElement).value)}
+          />
+        </label>
+        <div class="settings__buttons">
+          <button type="button" class="settings__button" disabled={busy} onClick={setPassword}>
+            {strings.settings.setSendingPassword}
+          </button>
+          {smtpSet ? (
+            <button type="button" class="settings__button" disabled={busy} onClick={clearPassword}>
+              {strings.settings.clearSendingPassword}
+            </button>
+          ) : null}
+        </div>
+      </section>
+
+      <section class="settings__section" aria-labelledby="settings-signout">
+        <h2 id="settings-signout" class="settings__heading">
+          {strings.settings.signOutHeading}
+        </h2>
+        <button
+          type="button"
+          class="settings__button"
+          disabled={busy}
+          onClick={() => {
+            if (!confirm(strings.settings.signOutOthersConfirm)) {
+              return;
+            }
+
+            void runAccountAction(
+              () => api.signOut(true),
+              strings.settings.signOutOthersDone,
+              strings.settings.signOutOthersFailed,
+            );
+          }}
+        >
+          {strings.settings.signOutOthers}
+        </button>
+      </section>
+
+      <section class="settings__section" aria-labelledby="settings-cache">
+        <h2 id="settings-cache" class="settings__heading">
+          {strings.settings.clearCacheHeading}
+        </h2>
+        <p class="settings__hint">{strings.settings.clearCacheHint}</p>
+        <button
+          type="button"
+          class="settings__button"
+          disabled={busy}
+          onClick={() => {
+            if (!confirm(strings.settings.clearCacheConfirm)) {
+              return;
+            }
+
+            void runAccountAction(
+              () => api.clearCache(),
+              strings.settings.clearCacheDone,
+              strings.settings.clearCacheFailed,
+            );
+          }}
+        >
+          {strings.settings.clearCache}
+        </button>
+      </section>
+    </div>
+  );
+}
+
+/** SettingsForm is the preferences form, bound to the session settings. */
+export function SettingsForm({ store, session, api }: SettingsScreenProps): JSX.Element {
+  const [form, setForm] = useState<SettingsSummary>(session.settings);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const update = <K extends keyof SettingsSummary>(key: K, value: SettingsSummary[K]): void => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const save = async (): Promise<void> => {
+    setBusy(true);
+    setNotice(null);
+
+    const patch: SettingsPatch = {
+      signature: form.signature,
+      senderName: form.senderName,
+      conversationView: form.conversationView,
+      density: form.density,
+      pageSize: form.pageSize,
+      undoSendSeconds: form.undoSendSeconds,
+      images: form.images,
+      theme: form.theme,
+      shortcuts: form.shortcuts,
+    };
+
+    try {
+      const saved = await api.patchSettings(patch);
+      // Update the shell's session signal from the server's truth, so every
+      // consumer (page size, conversation view, theme) reads one value.
+      store.setSession({ ...session, settings: saved });
+      setForm(saved);
+      setNotice(strings.settings.saved);
+    } catch (err) {
+      setNotice((err as Partial<ApiError>).message || strings.settings.saveFailed);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form
+      class="settings__form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <label class="settings__field">
+        <span class="settings__label">{strings.settings.senderNameLabel}</span>
+        <input
+          type="text"
+          class="settings__input"
+          value={form.senderName}
+          onInput={(e) => update("senderName", (e.target as HTMLInputElement).value)}
+        />
+      </label>
+
+      <label class="settings__field">
+        <span class="settings__label">{strings.settings.signatureLabel}</span>
+        <textarea
+          class="settings__input settings__textarea"
+          aria-label={strings.settings.signatureLabel}
+          value={form.signature}
+          onInput={(e) => update("signature", (e.target as HTMLTextAreaElement).value)}
+        />
+        <span class="settings__hint">{strings.settings.signatureHint}</span>
+      </label>
+
+      <label class="settings__field settings__field--row">
+        <input
+          type="checkbox"
+          checked={form.conversationView}
+          onChange={(e) => update("conversationView", (e.target as HTMLInputElement).checked)}
+        />
+        <span class="settings__label">{strings.settings.conversationViewLabel}</span>
+      </label>
+
+      <label class="settings__field settings__field--row">
+        <input
+          type="checkbox"
+          checked={form.shortcuts}
+          onChange={(e) => update("shortcuts", (e.target as HTMLInputElement).checked)}
+        />
+        <span class="settings__label">{strings.settings.shortcutsLabel}</span>
+      </label>
+
+      <label class="settings__field">
+        <span class="settings__label">{strings.settings.densityLabel}</span>
+        <select
+          class="settings__input"
+          value={form.density}
+          onChange={(e) => update("density", (e.target as HTMLSelectElement).value as SettingsSummary["density"])}
+        >
+          <option value="default">{strings.settings.densityDefault}</option>
+          <option value="comfortable">{strings.settings.densityComfortable}</option>
+          <option value="compact">{strings.settings.densityCompact}</option>
+        </select>
+      </label>
+
+      <label class="settings__field">
+        <span class="settings__label">{strings.settings.pageSizeLabel}</span>
+        <select
+          class="settings__input"
+          value={String(form.pageSize)}
+          onChange={(e) => update("pageSize", Number((e.target as HTMLSelectElement).value))}
+        >
+          <option value="25">25</option>
+          <option value="50">50</option>
+          <option value="100">100</option>
+        </select>
+      </label>
+
+      <label class="settings__field">
+        <span class="settings__label">{strings.settings.undoSendLabel}</span>
+        <select
+          class="settings__input"
+          value={String(form.undoSendSeconds)}
+          onChange={(e) => update("undoSendSeconds", Number((e.target as HTMLSelectElement).value))}
+        >
+          <option value="5">{strings.settings.seconds.replace("{n}", "5")}</option>
+          <option value="10">{strings.settings.seconds.replace("{n}", "10")}</option>
+          <option value="20">{strings.settings.seconds.replace("{n}", "20")}</option>
+          <option value="30">{strings.settings.seconds.replace("{n}", "30")}</option>
+        </select>
+      </label>
+
+      <label class="settings__field">
+        <span class="settings__label">{strings.settings.imagesLabel}</span>
+        <select
+          class="settings__input"
+          value={form.images}
+          onChange={(e) => update("images", (e.target as HTMLSelectElement).value as SettingsSummary["images"])}
+        >
+          <option value="ask">{strings.settings.imagesAsk}</option>
+          <option value="always">{strings.settings.imagesAlways}</option>
+        </select>
+      </label>
+
+      <label class="settings__field">
+        <span class="settings__label">{strings.settings.themeLabel}</span>
+        <select
+          class="settings__input"
+          value={form.theme}
+          onChange={(e) => update("theme", (e.target as HTMLSelectElement).value as SettingsSummary["theme"])}
+        >
+          <option value="system">{strings.settings.themeSystem}</option>
+          <option value="light">{strings.settings.themeLight}</option>
+          <option value="dark">{strings.settings.themeDark}</option>
+        </select>
+      </label>
+
+      <div class="settings__buttons">
+        <button type="submit" class="settings__button settings__button--primary" disabled={busy}>
+          {busy ? strings.settings.saving : strings.settings.save}
+        </button>
+      </div>
+
+      {notice !== null ? (
+        <p class="settings__notice" role="status">
+          {notice}
+        </p>
+      ) : null}
+    </form>
+  );
+}

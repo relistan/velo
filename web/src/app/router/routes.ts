@@ -9,10 +9,22 @@
 export type RoleView = "inbox" | "starred" | "sent" | "drafts" | "all" | "spam" | "trash";
 
 /**
- * A view is a role view, a named folder or a search (SPEC §15.2). A search
- * carries its Gmail-syntax query in `query`.
+ * A view is a role view, a named folder, a search (SPEC §15.2) or the settings
+ * screen (031). A search carries its Gmail-syntax query in `query`; settings
+ * carries its tab in `tab`.
  */
-export type ViewName = RoleView | "folder" | "search";
+export type ViewName = RoleView | "folder" | "search" | "settings";
+
+/** The settings tabs (031, SPEC §15.2). */
+export type SettingsTab = "general" | "accounts";
+
+/** The settings tabs in order; an unknown tab falls back to the first. */
+export const settingsTabs: readonly SettingsTab[] = ["general", "accounts"];
+
+/** isSettingsTab narrows a string to a SettingsTab. */
+export function isSettingsTab(value: string): value is SettingsTab {
+  return (settingsTabs as readonly string[]).includes(value);
+}
 
 /** A parsed route (SPEC §15.2). */
 export interface Route {
@@ -21,6 +33,8 @@ export interface Route {
   readonly folderName?: string;
   /** The search text, present only when view === "search" (030, SPEC §11.2). */
   readonly query?: string;
+  /** The settings tab, present only when view === "settings" (031). */
+  readonly tab?: SettingsTab;
   /** The 1-based page, defaulting to 1. */
   readonly page: number;
   /** A trailing conversation key, retained for 018/030/031. */
@@ -115,11 +129,24 @@ export function parseRoute(path: string): Route {
     view = "search";
     query = text;
     index = 2;
+  } else if (head === "settings") {
+    // /settings/<tab>: an absent or unknown tab falls back to general. A
+    // settings path is a shell screen, never normalised to the inbox (031).
+    const rawTab = segments[1];
+    let tab: SettingsTab = "general";
+    if (rawTab !== undefined && isSettingsTab(rawTab)) {
+      tab = rawTab;
+    }
+
+    view = "settings";
+    index = segments[1] !== undefined ? 2 : 1;
+
+    return withSettings({ view, tab, page: 1 }, segments.slice(index));
   } else if (isRoleView(head)) {
     view = head;
     index = 1;
   } else {
-    // /settings and anything else are not shell routes yet (031).
+    // Anything else is not a shell route.
     return inboxRoute;
   }
 
@@ -177,6 +204,19 @@ function withOptional(
 }
 
 /**
+ * withSettings finishes a settings route: a settings screen has no page, thread
+ * key or further segment, so any such segment is malformed and normalises to the
+ * inbox. The tab defaults to general.
+ */
+function withSettings(base: Route, rest: string[]): Route {
+  if (rest.length > 0) {
+    return inboxRoute;
+  }
+
+  return base;
+}
+
+/**
  * formatRoute renders a Route as a path. Page 1 is elided (`/inbox`, not
  * `/inbox/p1`); a folder name and a search query are percent-encoded so their
  * own separators, spaces, quotes and colons survive.
@@ -188,6 +228,8 @@ export function formatRoute(route: Route): string {
     parts.push("folder", encodeURIComponent(route.folderName ?? ""));
   } else if (route.view === "search") {
     parts.push("search", encodeURIComponent(route.query ?? ""));
+  } else if (route.view === "settings") {
+    parts.push("settings", route.tab ?? "general");
   } else {
     parts.push(route.view);
   }

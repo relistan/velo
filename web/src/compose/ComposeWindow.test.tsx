@@ -40,6 +40,7 @@ function deps(api: FakeApi, clock: FakeClock): Deps {
       onopen: null,
     }),
     random: new FakeRandom(),
+    confirm: () => true,
   };
 }
 
