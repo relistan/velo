@@ -286,6 +286,12 @@ func (s *server) actionView(w http.ResponseWriter, body actionRequest) (store.Vi
 	case store.ViewInbox, store.ViewStarred, store.ViewSent, store.ViewDrafts,
 		store.ViewSpam, store.ViewTrash, store.ViewAll:
 		return v, true
+	case store.ViewSearch:
+		// Search acts like Starred/All (029 plan §2.6): the planner's ViewSearch
+		// behaves per-message from each message's own folder. The store never
+		// sees a search predicate here — the selection is resolved by key/id with
+		// the default display (internal/store's detailDisplay).
+		return v, true
 	case store.ViewFolder:
 		if body.Folder == 0 {
 			s.writeInvalidRequest(w, "That folder is not valid.")

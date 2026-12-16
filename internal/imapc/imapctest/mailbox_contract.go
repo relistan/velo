@@ -539,6 +539,65 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 		}
 	})
 
+	t.Run("search distinguishes TEXT from BODY", func(t *testing.T) {
+		t.Parallel()
+
+		srv := newServer()
+		srv.SeedFolder(folder)
+
+		// subjectword appears in the Subject header and in the body; bodyword
+		// appears only in the body. TEXT covers header and body, BODY only body
+		// (RFC 3501) — 029's server pass relies on this to find text a cached
+		// header cannot prove (029 plan §3).
+		both := srv.Append(folder, []byte("From: Sender <[REDACTED_EMAIL]>\r\n"+
+			"Subject: subjectword\r\n"+
+			"Message-ID: <t1@test>\r\n"+
+			"Content-Type: text/plain; charset=utf-8\r\n"+
+			"\r\n"+
+			"bodyword here\r\n"))
+		headerOnly := srv.Append(folder, []byte("From: Sender <[REDACTED_EMAIL]>\r\n"+
+			"Subject: subjectword\r\n"+
+			"Message-ID: <t2@test>\r\n"+
+			"Content-Type: text/plain; charset=utf-8\r\n"+
+			"\r\n"+
+			"nothing else\r\n"))
+
+		sess := open(t, srv)
+
+		if _, err := sess.Select(context.Background(), folder, nil); err != nil {
+			t.Fatalf("Select: %v", err)
+		}
+
+		tByText, err := sess.Search(context.Background(), &imapc.SearchCriteria{Text: []string{"subjectword"}})
+		if err != nil {
+			t.Fatalf("Search(TEXT): %v", err)
+		}
+
+		if !containsUID(tByText, both) || !containsUID(tByText, headerOnly) {
+			t.Fatalf("Search(TEXT subjectword) = %v, want both %d and %d", tByText, both, headerOnly)
+		}
+
+		byBody, err := sess.Search(context.Background(), &imapc.SearchCriteria{Body: []string{"bodyword"}})
+		if err != nil {
+			t.Fatalf("Search(BODY): %v", err)
+		}
+
+		if !containsUID(byBody, both) || containsUID(byBody, headerOnly) {
+			t.Fatalf("Search(BODY bodyword) = %v, want only %d", byBody, both)
+		}
+
+		// A TEXT value present nowhere matches nothing, so a text pass against a
+		// fake that ignored TEXT would fail this row rather than 'match everything'.
+		none, err := sess.Search(context.Background(), &imapc.SearchCriteria{Text: []string{"absentword"}})
+		if err != nil {
+			t.Fatalf("Search(TEXT absent): %v", err)
+		}
+
+		if !none.IsEmpty() {
+			t.Fatalf("Search(TEXT absentword) = %v, want empty", none)
+		}
+	})
+
 	t.Run("append returns a uid", func(t *testing.T) {
 		t.Parallel()
 

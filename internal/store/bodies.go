@@ -22,6 +22,14 @@ import (
 // never handed a PutBody value, and a body that fails to inflate is treated as
 // uncached by the caller, never a 500. bodies.text is untouched by
 // PutRawMessage, so 029's body-text work is not clobbered by a later open.
+//
+// bodies.text has three states, and 029's pass depends on the difference: NULL
+// means "this body has never been searched for text" (a header-only sync row,
+// or a row an open cached raw bytes for), the empty string means "searched and
+// there is no text part" (MarkSearchChecked), and any other value is the
+// extracted text the local FTS query matches. PutRawMessage/PutTextBody
+// therefore insert NULL, not the empty string, so opening a message never makes
+// it look already searched and hides it from search for good.
 
 // Body-state values recorded in messages.body_state. "none" is the ingest
 // default (spec'd by the schema); "full" means a complete raw message is cached
@@ -51,7 +59,7 @@ func (c *Cache) PutRawMessage(ctx context.Context, messageRowID int64, raw []byt
 	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO bodies (message_rowid, text, mime) VALUES (?, '', ?)
+		INSERT INTO bodies (message_rowid, text, mime) VALUES (?, NULL, ?)
 		ON CONFLICT(message_rowid) DO UPDATE SET mime = excluded.mime`,
 		messageRowID, deflated); err != nil {
 		return fmt.Errorf("store: put raw message: %w", err)
@@ -123,7 +131,7 @@ func (c *Cache) PutTextBody(ctx context.Context, messageRowID int64, raw []byte)
 	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO bodies (message_rowid, text, mime) VALUES (?, '', ?)
+		INSERT INTO bodies (message_rowid, text, mime) VALUES (?, NULL, ?)
 		ON CONFLICT(message_rowid) DO UPDATE SET mime = excluded.mime`,
 		messageRowID, deflated); err != nil {
 		return fmt.Errorf("store: put text body: %w", err)

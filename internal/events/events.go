@@ -97,7 +97,9 @@ type Send struct {
 	Draft   *SendDraft `json:"draft,omitempty"`
 }
 
-// SearchMore reports that uncached server-side results are ready (029).
+// SearchMore reports that the server pass finished its query's scope, so the
+// SPA may drop its "Searching older mail…" notice and refetch; it is not
+// published by a pass a cap truncated (029 review B9).
 type SearchMore struct {
 	Query string `json:"query"`
 }

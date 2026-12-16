@@ -748,6 +748,16 @@ func matchesCriteria(msg *fakeMessage, c *imapc.SearchCriteria) bool {
 	}
 
 	for _, text := range c.Body {
+		// BODY matches the body only: the header block is excluded.
+		if !bytes.Contains(bytes.ToLower(messageBody(msg.raw)), []byte(strings.ToLower(text))) {
+			return false
+		}
+	}
+
+	// TEXT matches the header block and the body alike, as RFC 3501 defines it.
+	// Without this the fake matched every message for a text pass, which would
+	// hide exactly the bug 029's server pass exists to avoid (029 plan §3).
+	for _, text := range c.Text {
 		if !bytes.Contains(bytes.ToLower(msg.raw), []byte(strings.ToLower(text))) {
 			return false
 		}
@@ -791,6 +801,18 @@ func matchesCriteria(msg *fakeMessage, c *imapc.SearchCriteria) bool {
 	}
 
 	return true
+}
+
+// messageBody returns a message's body bytes, the part after the first empty
+// line, so BODY excludes the header block.
+func messageBody(raw []byte) []byte {
+	norm := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+
+	if idx := bytes.Index(norm, []byte("\n\n")); idx >= 0 {
+		return norm[idx+2:]
+	}
+
+	return norm
 }
 
 // partEntity returns a MIME part's headers plus its raw body, mirroring

@@ -75,7 +75,9 @@
 // a negation, dropping would narrow or mislead, so ServerPass is false and 029
 // must not run a server pass. `bcc:` is IMAP-expressible (HEADER Bcc) but is not
 // cached, so its SQL predicate matches nothing and the query is incomplete
-// locally.
+// locally: 029's pass finds and caches such hits, but its never-matching local
+// predicate still hides them until 030 merges server hits into the local page,
+// so `bcc:` alone shows no results in 029 (a known, recorded limitation).
 //
 // # Decisions the spec leaves open
 //

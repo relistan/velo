@@ -1,0 +1,40 @@
+{
+  "method": "GET",
+  "path": "/api/threads",
+  "request": {
+    "q": "Quokka",
+    "view": "search"
+  },
+  "status": 200,
+  "content_type": "application/json",
+  "response": {
+    "total": 1,
+    "items": [
+      {
+        "key": "keygolden@test",
+        "subject": "Quokka report",
+        "participants": [
+          {
+            "name": "Ann",
+            "addr": "[REDACTED_EMAIL]"
+          }
+        ],
+        "messageCount": 1,
+        "snippet": "Quokka report",
+        "date": "2023-11-14T22:15:00Z",
+        "folders": [
+          {
+            "id": 1,
+            "name": "INBOX",
+            "role": "inbox"
+          }
+        ],
+        "unread": true,
+        "starred": false,
+        "hasAttachment": false
+      }
+    ],
+    "searching": true,
+    "query": "Quokka"
+  }
+}

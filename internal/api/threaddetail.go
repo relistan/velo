@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -105,9 +106,15 @@ func (s *server) serveThreadDetail(w http.ResponseWriter, r *http.Request) {
 
 	detail, err := c.ThreadByKey(r.Context(), key, view)
 	if err != nil {
-		s.writeStoreError(w, r, err)
-
-		return
+		// An unknown key is a stale bookmark (SPEC §10, §14.1): a merge
+		// re-points the losing conversation, so the old key still resolves
+		// through thread_refs. Answer 200 with the conversation it resolves to
+		// and its *current* key in the body; 030 replaces the URL. An
+		// unresolvable key stays 404.
+		detail, ok = s.resolveStaleKey(w, r, c, key, view, err)
+		if !ok {
+			return
+		}
 	}
 
 	writeJSON(w, s.apiLogger(), http.StatusOK, detailToJSON(detail))
@@ -116,6 +123,42 @@ func (s *server) serveThreadDetail(w http.ResponseWriter, r *http.Request) {
 	if len(unread) > 0 {
 		s.submitMarkRead(user, sess.auth, unread)
 	}
+}
+
+// resolveStaleKey maps an unknown thread key onto its conversation's current
+// key and reads that conversation, writing the matching error and reporting
+// false when nothing resolves (029 plan §2.5). A 200 with the current key is the
+// JSON-API answer: no 3xx, no new endpoint.
+func (s *server) resolveStaleKey(
+	w http.ResponseWriter, r *http.Request, c *store.Cache, key string, view store.View, cause error,
+) (store.ThreadDetail, bool) {
+	if !errors.Is(cause, store.ErrNotFound) {
+		s.writeStoreError(w, r, cause)
+
+		return store.ThreadDetail{}, false
+	}
+
+	current, ok, err := c.CanonicalThreadKey(r.Context(), key)
+	if err != nil {
+		s.writeInternal(w, r, err)
+
+		return store.ThreadDetail{}, false
+	}
+
+	if !ok {
+		s.writeStoreError(w, r, cause)
+
+		return store.ThreadDetail{}, false
+	}
+
+	detail, err := c.ThreadByKey(r.Context(), current, view)
+	if err != nil {
+		s.writeStoreError(w, r, err)
+
+		return store.ThreadDetail{}, false
+	}
+
+	return detail, true
 }
 
 // parseDetailView decodes the optional view/folder query. An absent view means

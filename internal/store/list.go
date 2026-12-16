@@ -15,10 +15,10 @@ import (
 // conversation-off message rows. It reads only; the worker stays the sole
 // writer.
 
-// ViewKind is the §8.3 view vocabulary, minus search (028–030).
+// ViewKind is the §8.3 view vocabulary, plus the §11 search view (029).
 type ViewKind string
 
-// The named views (SPEC §8.3). ViewFolder requires View.FolderID.
+// The named views (SPEC §8.3, §11). ViewFolder requires View.FolderID.
 const (
 	ViewInbox   ViewKind = "inbox"
 	ViewStarred ViewKind = "starred"
@@ -28,13 +28,29 @@ const (
 	ViewTrash   ViewKind = "trash"
 	ViewAll     ViewKind = "all"
 	ViewFolder  ViewKind = "folder"
+	// ViewSearch is §11.2: a search query's predicate over the cache. It
+	// requires View.Search.
+	ViewSearch ViewKind = "search"
 )
 
+// SearchPredicate is a plain SQL fragment over the messages m / folders f
+// aliases plus its bound arguments. The api compiles search.Query.SQL() into
+// one and hands it here, so the store never imports internal/search (§029 plan
+// §2.1).
+type SearchPredicate struct {
+	SQL  string
+	Args []any
+}
+
 // View is one list request's predicate: a named view and, for ViewFolder, the
-// folder row id to scope to.
+// folder row id to scope to. For ViewSearch, Search is the compiled query and
+// LiftJunkTrash says whether the query's own scope reaches junk/trash, which
+// lifts the default display exclusion (§029 plan §2.4).
 type View struct {
-	Kind     ViewKind
-	FolderID int64
+	Kind          ViewKind
+	FolderID      int64
+	Search        *SearchPredicate
+	LiftJunkTrash bool
 }
 
 // ThreadFolder is one folder chip on a conversation row.
@@ -137,6 +153,19 @@ func (c *Cache) viewPredicates(ctx context.Context, v View) (match, display pred
 				excludeTrash = false
 			}
 		}
+	case ViewSearch:
+		// Matching is the query's own predicate, which already carries its
+		// folder scope (plan §3 "double scoping": the store must not add a
+		// junk/trash test to matching). Junk/trash only affect display, and are
+		// lifted when the query's scope reaches them so matching and display
+		// cannot disagree (plan §2.4).
+		if v.Search == nil {
+			return predicate{}, predicate{}, fmt.Errorf("store: search view needs a predicate")
+		}
+
+		match = predicate{sql: v.Search.SQL, args: append([]any{}, v.Search.Args...)}
+		excludeJunk = !v.LiftJunkTrash
+		excludeTrash = !v.LiftJunkTrash
 	default:
 		return predicate{}, predicate{}, fmt.Errorf("store: unknown view %q", v.Kind)
 	}

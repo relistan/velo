@@ -80,6 +80,10 @@ const (
 	JobSend
 	// JobSendUndo cancels an armed send before its deadline (025).
 	JobSendUndo
+	// JobSearch runs a search's server pass: UID SEARCH per folder in scope on
+	// the foreground lane, ingesting and text-storing unknown hits, then
+	// publishing `search_more` (029, SPEC §11.2).
+	JobSearch
 )
 
 // Job is one state-changing folder command routed to a user's worker (013, plan
@@ -121,6 +125,9 @@ type Job struct {
 	SendDelay time.Duration
 	// SendID is the id JobSendUndo cancels (025).
 	SendID string
+	// SearchQuery is the query text as typed JobSearch re-parses and runs
+	// (029, SPEC §11.2).
+	SearchQuery string
 
 	result chan JobResult
 }
@@ -240,6 +247,15 @@ func NewSendUndoJob(sendID string) *Job {
 	return j
 }
 
+// NewSearchJob builds a search server-pass job for the query text as typed
+// (029, SPEC §11.2). The worker re-parses it, so one package owns parsing.
+func NewSearchJob(query string) *Job {
+	j := newJob(JobSearch)
+	j.SearchQuery = query
+
+	return j
+}
+
 // enqueue hands j to the loop and pokes its wake channel. It reports false only
 // when the worker has stopped, so the caller can fail the request rather than
 // block forever (013, plan §3).
@@ -288,6 +304,8 @@ func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
 		return w.sendDraft(ctx, j.Draft, j.SendDelay)
 	case JobSendUndo:
 		return w.undoSend(j.SendID)
+	case JobSearch:
+		return w.runSearchPass(ctx, j.SearchQuery)
 	default:
 		return JobResult{Err: fmt.Errorf("worker: unknown job kind %d", j.Kind)}
 	}

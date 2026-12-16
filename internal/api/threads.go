@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"velo/internal/search"
 	"velo/internal/store"
 )
 
@@ -148,9 +149,13 @@ type messageJSON struct {
 }
 
 // threadsResponse is the GET /api/threads answer: total plus one page of items.
+// Searching is present only while a server pass for `q` is running (029 plan
+// §2.2); omitempty keeps every list golden byte-identical.
 type threadsResponse struct {
-	Total int   `json:"total"`
-	Items []any `json:"items"`
+	Total     int    `json:"total"`
+	Items     []any  `json:"items"`
+	Searching bool   `json:"searching,omitempty"`
+	Query     string `json:"query,omitempty"`
 }
 
 // serveThreads answers GET /api/threads?view=&page=&size= (013, SPEC §8.3).
@@ -161,7 +166,7 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, user, ok := s.withSession(w, r)
+	sess, user, ok := s.withSession(w, r)
 	if !ok {
 		return
 	}
@@ -173,6 +178,17 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 
 	page := parsePage(r.URL.Query().Get("page"))
 	size := parseSize(r.URL.Query().Get("size"))
+
+	// view=search compiles the query before touching the cache, so a blank q is
+	// refused without a cache read (029 plan §2.6).
+	var searchQuery *search.Query
+
+	if view.Kind == store.ViewSearch {
+		searchQuery, ok = s.searchView(w, r, &view)
+		if !ok {
+			return
+		}
+	}
 
 	c, ok, err := s.openReadCache(r.Context(), user)
 	if err != nil {
@@ -188,6 +204,17 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 	}
 
 	defer func() { _ = c.Close() }()
+
+	// A `label:` naming a junk/trash folder reaches it just as `in:junk` does,
+	// so the display exclusion lifts here where the folder roles are known
+	// (029 review B2).
+	if searchQuery != nil {
+		if err := s.applyLabelLift(r.Context(), c, &view, searchQuery); err != nil {
+			s.writeInternal(w, r, err)
+
+			return
+		}
+	}
 
 	settings, err := s.deps.Accounts.Settings(r.Context(), user.ID)
 	if err != nil {
@@ -215,7 +242,13 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 			items = append(items, threadToJSON(t))
 		}
 
-		writeJSON(w, s.apiLogger(), http.StatusOK, threadsResponse{Total: page.Total, Items: items})
+		resp := threadsResponse{Total: page.Total, Items: items}
+		if searchQuery != nil {
+			resp.Searching = s.submitSearchPass(user, sess, searchQuery)
+			resp.Query = searchQuery.Input()
+		}
+
+		writeJSON(w, s.apiLogger(), http.StatusOK, resp)
 
 		return
 	}
@@ -232,7 +265,13 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 		items = append(items, messageToJSON(m))
 	}
 
-	writeJSON(w, s.apiLogger(), http.StatusOK, threadsResponse{Total: pageMsgs.Total, Items: items})
+	resp := threadsResponse{Total: pageMsgs.Total, Items: items}
+	if searchQuery != nil {
+		resp.Searching = s.submitSearchPass(user, sess, searchQuery)
+		resp.Query = searchQuery.Input()
+	}
+
+	writeJSON(w, s.apiLogger(), http.StatusOK, resp)
 }
 
 // parseView decodes the view query, writing a 400 invalid_request on a bad
@@ -260,6 +299,10 @@ func (s *server) parseView(w http.ResponseWriter, r *http.Request) (store.View, 
 
 		v.FolderID = id
 
+		return v, true
+	case store.ViewSearch:
+		// The predicate itself is filled by searchView, which needs the request
+		// clock; parseView only vouches for the kind.
 		return v, true
 	default:
 		writeFailure(w, s.apiLogger(), Failure{

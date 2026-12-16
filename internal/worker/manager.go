@@ -423,6 +423,7 @@ func cloneJob(j *Job) *Job {
 	clone.DraftClaim = j.DraftClaim
 	clone.SendDelay = j.SendDelay
 	clone.SendID = j.SendID
+	clone.SearchQuery = j.SearchQuery
 
 	return clone
 }

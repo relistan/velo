@@ -4,8 +4,13 @@ package store
 // cache does not migrate: a cache stamped with any other version is disposable
 // and rebuilt from scratch (SPEC §9.2). Version 2 adds the messages(message_id)
 // index (012) so the per-message "is this Message-ID already cached" check is
-// an index lookup, not a full table scan over a backfilled mailbox.
-const cacheSchemaVersion = 2
+// an index lookup, not a full table scan over a backfilled mailbox. Version 3
+// (029) makes bodies.text NULL mean "never searched for text": an open writes
+// NULL rather than the empty string, so 029's pass can tell a message whose body
+// it has never extracted text from one it searched and found nothing in. A
+// version-2 cache wrote the empty string on every open, so it cannot be read as
+// searched-or-not and is rebuilt.
+const cacheSchemaVersion = 3
 
 // cacheSchema is the whole cache.db schema in one transaction: every table,
 // index, the FTS5 virtual table and the triggers that keep it in step with the

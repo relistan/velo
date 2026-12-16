@@ -68,8 +68,21 @@
 //     publishes a safe send{failed}; the SMTP password is in memory beside the
 //     IMAP one and is replaced live by PUT /api/smtp_credentials (§5.6).
 //
-// Deliberately later: raw QRESYNC (036); body/snippet fetching and MIME parsing
-// (015/016); the event hub (020); search (028/029).
+//   - Search's server pass (029, SPEC §11.2): runSearchPass re-parses the query
+//     text the job carries (one package owns parsing), turns 028's ServerPlan
+//     into UID SEARCH on the foreground lane, one folder in scope at a time, and
+//     ingests the hits the cache has never seen through the one atomic ingest
+//     primitive. Each hit is stored with its whole extracted text — the union of
+//     every readable text part, including one bounded descent into a
+//     message/rfc822 forward, so no term IMAP matched is dropped — and a snippet
+//     from the part a reader sees, so the local FTS query matches it afterwards;
+//     only then is `search_more` published with the query as typed. A refused plan
+//     runs no pass, a refused folder is skipped, a transport failure still ends
+//     the pass, and identical submissions in one drain coalesce to a single UID
+//     SEARCH.
+//
+// Deliberately later: raw QRESYNC (036); body/snippet prefetch across the
+// mailbox (029 plan §6 handoff); the event hub's transport (020).
 //
 // # Address counters (SPEC §12.4/§12.5)
 //

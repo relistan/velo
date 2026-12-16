@@ -154,10 +154,20 @@ func (c *Cache) ThreadByKey(ctx context.Context, key string, v View) (ThreadDeta
 }
 
 // detailDisplay resolves the display predicate for a detail request. An empty
-// view is the list default: the whole conversation minus junk and trash.
+// view is the list default: the whole conversation minus junk and trash. A
+// search view shows the conversation whole, junk and trash included: the SPA
+// sends view=search (without q) for detail and actions, so the api cannot
+// recompute the query's scope here; the conversation the user opened from a
+// search is opened as itself, and its own copies decide what is shown (029
+// review B5). This matches the list, which lifts the display exclusion whenever
+// the search reaches junk/trash, so a hit shown by a search is also openable and
+// actionable.
 func (c *Cache) detailDisplay(ctx context.Context, v View) (predicate, error) {
-	if v.Kind == "" {
+	switch v.Kind {
+	case "":
 		return andPredicate(displayPredicate(true, true), notPendingSQL()), nil
+	case ViewSearch:
+		return andPredicate(displayPredicate(false, false), notPendingSQL()), nil
 	}
 
 	_, display, err := c.viewPredicates(ctx, v)

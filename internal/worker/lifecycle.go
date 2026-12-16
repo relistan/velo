@@ -85,6 +85,12 @@ type worker struct {
 	window      int
 	inboxWindow int
 
+	// searchHits and searchTextBytes are the per-pass search caps (029). They
+	// are fields for the same reason window is: a test shrinks them to prove the
+	// cap stops a pass without seeding 500 messages (TESTING §4.5).
+	searchHits      int
+	searchTextBytes int
+
 	// synced reports whether this worker has completed a sync pass, so `sync`
 	// progress is published only for the first one (020, plan §2). passChanges
 	// accumulates the folders and threads the current pass touched, so the
@@ -143,29 +149,31 @@ func newWorker(cfg Config, p StartParams, cache *store.Cache) *worker {
 	}
 
 	w := &worker{
-		cfg:          cfg,
-		params:       p,
-		cache:        cache,
-		log:          cfg.Logger,
-		hash:         hash,
-		ctx:          ctx,
-		cancel:       cancel,
-		done:         make(chan struct{}),
-		lastActivity: cfg.Clock.Now(),
-		touchCh:      make(chan struct{}, 1),
-		syncCh:       make(chan struct{}, 1),
-		idleCh:       make(chan struct{}, 1),
-		jobs:         make(chan *Job, 16),
-		jobNotify:    make(chan struct{}, 1),
-		window:       defaultWindow,
-		inboxWindow:  inboxFirstWindow,
-		undo:         make(map[string]*undoEntry),
-		ids:          draftIDs(cfg, string(p.UserKey.Hash())),
-		outbox:       make(map[string]*outboxEntry),
-		sendDone:     make(chan sendOutcome, 16),
-		sendNotify:   make(chan struct{}, 1),
-		flushCh:      make(chan flushRequest),
-		smtpSet:      p.SMTPPasswordSet,
+		cfg:             cfg,
+		params:          p,
+		cache:           cache,
+		log:             cfg.Logger,
+		hash:            hash,
+		ctx:             ctx,
+		cancel:          cancel,
+		done:            make(chan struct{}),
+		lastActivity:    cfg.Clock.Now(),
+		touchCh:         make(chan struct{}, 1),
+		syncCh:          make(chan struct{}, 1),
+		idleCh:          make(chan struct{}, 1),
+		jobs:            make(chan *Job, 16),
+		jobNotify:       make(chan struct{}, 1),
+		window:          defaultWindow,
+		inboxWindow:     inboxFirstWindow,
+		searchHits:      searchPassHitCap,
+		searchTextBytes: searchPassTextBytes,
+		undo:            make(map[string]*undoEntry),
+		ids:             draftIDs(cfg, string(p.UserKey.Hash())),
+		outbox:          make(map[string]*outboxEntry),
+		sendDone:        make(chan sendOutcome, 16),
+		sendNotify:      make(chan struct{}, 1),
+		flushCh:         make(chan flushRequest),
+		smtpSet:         p.SMTPPasswordSet,
 	}
 
 	w.initSMTPPassword()
@@ -422,12 +430,28 @@ func (w *worker) run() {
 // drainJobs runs every queued folder mutation, then reports whether any ran.
 // It is only called from the loop goroutine, and each job's result channel is
 // buffered, so a caller that gave up never blocks the worker (013, plan §3).
+//
+// Search passes for one query coalesce within a drain (029 plan §5): a refetch
+// burst (the SPA re-requesting after `search_more`, say) queues several
+// identical jobs, and running the same UID SEARCH once is enough. The loop is
+// the only caller, so the seen-query set needs no lock.
 func (w *worker) drainJobs() bool {
 	drained := false
+	searched := make(map[string]struct{})
 
 	for {
 		select {
 		case j := <-w.jobs:
+			if j.Kind == JobSearch {
+				if _, done := searched[j.SearchQuery]; done {
+					j.result <- JobResult{}
+
+					continue
+				}
+
+				searched[j.SearchQuery] = struct{}{}
+			}
+
 			j.result <- w.executeJob(w.ctx, j)
 			drained = true
 		default:
