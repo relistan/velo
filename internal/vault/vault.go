@@ -78,6 +78,17 @@ func NewSession(r io.Reader) (Session, error) {
 	return Session{sid: sid, key: key, rand: r}, nil
 }
 
+// WithRandom returns a copy of s that can also Seal, using r for GCM nonces. A
+// session parsed from a cookie carries no random source because a read needs
+// only Open; re-sealing a session's secret (SPEC §5.6's in-Settings update) needs
+// one, and it must not mint a new sid or key — that would rotate the cookie. The
+// copy keeps sid and key, so the row key and the browser's cookie are unchanged.
+func (s Session) WithRandom(r io.Reader) Session {
+	s.rand = r
+
+	return s
+}
+
 // IDHash returns sha256(sid): the only key the store holds a session under.
 func (s Session) IDHash() []byte {
 	h := sha256.Sum256(s.sid)

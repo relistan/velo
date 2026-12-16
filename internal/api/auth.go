@@ -8,6 +8,7 @@ import (
 
 	"velo/internal/auth"
 	"velo/internal/imapc"
+	"velo/internal/smtpc"
 	"velo/internal/store"
 	"velo/internal/worker"
 )
@@ -17,9 +18,12 @@ import (
 // cookie, starts/touches the user's worker (the first-request start §7 promised)
 // and answers an opaque 401 signed_out when the session is gone.
 
-// Authenticator is the slice of *auth.Manager the edge needs (013).
+// Authenticator is the slice of *auth.Manager the edge needs (013): resolve a
+// cookie, and replace or clear one session's separate SMTP password (025,
+// SPEC §5.6).
 type Authenticator interface {
 	Authenticate(ctx context.Context, raw string) (auth.Authenticated, error)
+	UpdateSMTPCredentials(ctx context.Context, raw string, password *string) error
 }
 
 // AccountStore reads the rows an authenticated request needs: the user (its key
@@ -45,6 +49,9 @@ type Workers interface {
 	Submit(
 		ctx context.Context, userID int64, j *worker.Job, ensure func(context.Context) error,
 	) (worker.JobResult, error)
+	// SetSMTPCredentials updates a live worker's SMTP password so PUT/DELETE
+	// /api/smtp_credentials takes effect without a restart (025, SPEC §5.6).
+	SetSMTPCredentials(userID int64, password string, set bool)
 }
 
 // authResult is the resolved session carried on the request for handlers that
@@ -100,7 +107,7 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request) (*http.Req
 		return nil, false
 	}
 
-	params := startParams(user, authed)
+	params := s.startParams(user, authed)
 
 	// The first-request start §7 promised (011 deferred it here): an idle-stopped
 	// or restart-lost worker restarts from the session's sealed password.
@@ -124,7 +131,7 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request) (*http.Req
 // startParams maps a stored user plus the resolved session onto the worker's
 // StartParams (013). The plaintext password is reached only through the session's
 // lazy decode hook and never logged (SPEC §5.2, P2).
-func startParams(user store.User, authed auth.Authenticated) worker.StartParams {
+func (s *server) startParams(user store.User, authed auth.Authenticated) worker.StartParams {
 	return worker.StartParams{
 		UserID:  user.ID,
 		UserKey: user.Key,
@@ -134,8 +141,28 @@ func startParams(user store.User, authed auth.Authenticated) worker.StartParams 
 			Security: imapc.Security(user.IMAPSecurity),
 			Trusted:  user.IMAPTrusted,
 		},
-		Password: authed.IMAPPassword,
+		Password:        authed.IMAPPassword,
+		SMTP:            s.smtpConfig(user),
+		SMTPPassword:    authed.SMTPPassword,
+		SMTPPasswordSet: authed.SMTPCredentialsSet,
 	}
+}
+
+// smtpConfig resolves the submission endpoint for a user: the user's own server
+// when the row carries one (a custom server or a restart start of one), otherwise
+// the operator's default (025, SPEC §5.6, §12.3). Trust travels with the source,
+// so a user-entered server stays behind the network guard (SPEC §6.3).
+func (s *server) smtpConfig(user store.User) smtpc.Config {
+	if user.SMTPHost != "" {
+		return smtpc.Config{
+			Host:     user.SMTPHost,
+			Port:     user.SMTPPort,
+			Security: smtpc.Security(user.SMTPSecurity),
+			Trusted:  user.SMTPTrusted,
+		}
+	}
+
+	return s.deps.DefaultSMTP
 }
 
 // writeSignedOut writes the one opaque 401 signed_out envelope.

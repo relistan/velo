@@ -56,9 +56,20 @@
 //     draft can never be saved as someone else. Draft identity lives in the SPA;
 //     the reply returns the identity the next save must send.
 //
+//   - Sending and the outbox (025, SPEC §12.3, §12.4): sendDraft full-saves the
+//     draft first (P1), builds the no-Bcc wire copy and the Bcc-bearing Sent
+//     copy sharing one Message-ID, arms the deadline now+undo_send_seconds in an
+//     in-memory outbox and replies {send_id, deadline} before any SMTP exchange.
+//     At the deadline a sender goroutine (off the loop, so a slow server cannot
+//     stall IMAP) submits over one fresh SMTP connection; the loop then files the
+//     Sent copy (unless saves_sent says the server files it), flags the original
+//     \Answered or $Forwarded, deletes the verified draft and counts To+Cc. A
+//     refusal, SIZE overflow or auth refusal sends nothing, keeps the draft and
+//     publishes a safe send{failed}; the SMTP password is in memory beside the
+//     IMAP one and is replaced live by PUT /api/smtp_credentials (§5.6).
+//
 // Deliberately later: raw QRESYNC (036); body/snippet fetching and MIME parsing
-// (015/016); actions and outbox (019/021/025); the event hub (020);
-// folder-management endpoints and cache-reading API (013).
+// (015/016); the event hub (020); search (028/029).
 //
 // # Address counters (SPEC §12.4/§12.5)
 //
@@ -76,9 +87,11 @@
 // The package reads no wall-clock time: every timer, backoff and idle deadline
 // comes from the injected Clock (TESTING §3.1, §4.5). It logs only the
 // user-key hash prefix, never a username, folder subject or password (SPEC §16,
-// P2/P4). The plaintext IMAP password lives in memory only, inside the pool, and
+// P2/P4). The plaintext IMAP password lives in memory only, inside the pool and
 // is fetched once through StartParams.Password at the top of the worker loop
-// (before the first dial), so Ensure itself never decrypts it.
+// (before the first dial), so Ensure itself never decrypts it. The separate SMTP
+// password (when set, §5.6) is the same: fetched through StartParams.SMTPPassword
+// and replaced live in memory, never written to the cache.
 //
 // # Error classes (the plan-review note)
 //

@@ -19,6 +19,7 @@
       "images": "ask",
       "theme": "system",
       "shortcuts": true
-    }
+    },
+    "smtpCredentialsSet": false
   }
 }

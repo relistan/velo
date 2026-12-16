@@ -163,7 +163,7 @@ func (s *server) submitAction(
 	defer cancel()
 
 	ensure := func(ctx context.Context) error {
-		return s.deps.Workers.Ensure(ctx, startParams(user, sess.auth))
+		return s.deps.Workers.Ensure(ctx, s.startParams(user, sess.auth))
 	}
 
 	res, err := s.deps.Workers.Submit(ctx, user.ID, j, ensure)

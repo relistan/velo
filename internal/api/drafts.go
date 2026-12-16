@@ -58,17 +58,20 @@ type draftBodyJSON struct {
 
 // draftSaveRequest is the PUT /api/drafts/{key} body. It carries no From.
 type draftSaveRequest struct {
-	MessageID   string                `json:"messageId"`
-	Replace     *draftIdentityJSON    `json:"replace"`
-	To          []draftAddressJSON    `json:"to"`
-	Cc          []draftAddressJSON    `json:"cc"`
-	Bcc         []draftAddressJSON    `json:"bcc"`
-	Subject     string                `json:"subject"`
-	Body        draftBodyJSON         `json:"body"`
-	InReplyTo   string                `json:"inReplyTo"`
-	References  []string              `json:"references"`
-	Attachments []draftAttachmentJSON `json:"attachments"`
-	Full        bool                  `json:"full"`
+	MessageID  string             `json:"messageId"`
+	Replace    *draftIdentityJSON `json:"replace"`
+	To         []draftAddressJSON `json:"to"`
+	Cc         []draftAddressJSON `json:"cc"`
+	Bcc        []draftAddressJSON `json:"bcc"`
+	Subject    string             `json:"subject"`
+	Body       draftBodyJSON      `json:"body"`
+	InReplyTo  string             `json:"inReplyTo"`
+	References []string           `json:"references"`
+	// ForwardedFrom is the original message's Message-ID for a forward (SPEC
+	// §12.4); it rides the draft so reopening keeps the $Forwarded link.
+	ForwardedFrom string                `json:"forwardedFrom"`
+	Attachments   []draftAttachmentJSON `json:"attachments"`
+	Full          bool                  `json:"full"`
 }
 
 // draftIdentityResponse is the identity the next save must send.
@@ -96,15 +99,16 @@ type draftAttachmentResponse struct {
 // draftParseResponse is the GET /api/drafts/{id} answer: the compose state the
 // draft carries, with its attachments as in-place part refs.
 type draftParseResponse struct {
-	MessageID   string                    `json:"messageId"`
-	To          []draftAddressJSON        `json:"to"`
-	Cc          []draftAddressJSON        `json:"cc"`
-	Bcc         []draftAddressJSON        `json:"bcc"`
-	Subject     string                    `json:"subject"`
-	Body        draftBodyJSON             `json:"body"`
-	InReplyTo   string                    `json:"inReplyTo"`
-	References  []string                  `json:"references"`
-	Attachments []draftAttachmentResponse `json:"attachments"`
+	MessageID     string                    `json:"messageId"`
+	To            []draftAddressJSON        `json:"to"`
+	Cc            []draftAddressJSON        `json:"cc"`
+	Bcc           []draftAddressJSON        `json:"bcc"`
+	Subject       string                    `json:"subject"`
+	Body          draftBodyJSON             `json:"body"`
+	InReplyTo     string                    `json:"inReplyTo"`
+	References    []string                  `json:"references"`
+	ForwardedFrom string                    `json:"forwardedFrom"`
+	Attachments   []draftAttachmentResponse `json:"attachments"`
 }
 
 // isDraftPath reports whether p is /api/drafts/{seg} (one segment, no deeper).
@@ -211,6 +215,13 @@ func (s *server) putDraft(w http.ResponseWriter, r *http.Request) {
 	}
 
 	msg.MessageID = messageID
+
+	forwardedFrom, ok := s.draftMessageID(w, body.ForwardedFrom)
+	if !ok {
+		return
+	}
+
+	msg.ForwardedFrom = forwardedFrom
 
 	save := &worker.DraftSave{
 		Key:     key,
@@ -339,7 +350,7 @@ func (s *server) submitDraft(
 	w http.ResponseWriter, r *http.Request, sess authResult, user store.User, j *worker.Job,
 ) (*worker.DraftResult, bool) {
 	ensure := func(ctx context.Context) error {
-		return s.deps.Workers.Ensure(ctx, startParams(user, sess.auth))
+		return s.deps.Workers.Ensure(ctx, s.startParams(user, sess.auth))
 	}
 
 	out, err := s.deps.Workers.Submit(r.Context(), user.ID, j, ensure)
@@ -470,14 +481,15 @@ func (s *server) draftMessageFromRequest(
 	}
 
 	return compose.Message{
-		From:       from,
-		To:         to,
-		Cc:         cc,
-		Bcc:        bcc,
-		Subject:    body.Subject,
-		Body:       compose.Body{HTML: body.Body.HTML, Text: body.Body.Text, Plain: body.Body.Plain},
-		InReplyTo:  strings.Trim(body.InReplyTo, "<>"),
-		References: trimmedRefs(body.References),
+		From:          from,
+		To:            to,
+		Cc:            cc,
+		Bcc:           bcc,
+		Subject:       body.Subject,
+		Body:          compose.Body{HTML: body.Body.HTML, Text: body.Body.Text, Plain: body.Body.Plain},
+		InReplyTo:     strings.Trim(body.InReplyTo, "<>"),
+		References:    trimmedRefs(body.References),
+		ForwardedFrom: strings.Trim(body.ForwardedFrom, "<>"),
 	}, true
 }
 
@@ -572,15 +584,16 @@ func draftParseToJSON(p compose.ParsedDraft) draftParseResponse {
 	}
 
 	return draftParseResponse{
-		MessageID:   p.Message.MessageID,
-		To:          draftAddressesToJSON(p.Message.To),
-		Cc:          draftAddressesToJSON(p.Message.Cc),
-		Bcc:         draftAddressesToJSON(p.Message.Bcc),
-		Subject:     p.Message.Subject,
-		Body:        draftBodyJSON{HTML: p.Message.Body.HTML, Text: p.Message.Body.Text, Plain: p.Message.Body.Plain},
-		InReplyTo:   p.Message.InReplyTo,
-		References:  p.Message.References,
-		Attachments: attachments,
+		MessageID:     p.Message.MessageID,
+		To:            draftAddressesToJSON(p.Message.To),
+		Cc:            draftAddressesToJSON(p.Message.Cc),
+		Bcc:           draftAddressesToJSON(p.Message.Bcc),
+		Subject:       p.Message.Subject,
+		Body:          draftBodyJSON{HTML: p.Message.Body.HTML, Text: p.Message.Body.Text, Plain: p.Message.Body.Plain},
+		InReplyTo:     p.Message.InReplyTo,
+		References:    p.Message.References,
+		ForwardedFrom: p.Message.ForwardedFrom,
+		Attachments:   attachments,
 	}
 }
 

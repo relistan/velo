@@ -48,6 +48,12 @@ export interface SettingsSummary {
 export interface SessionResponse {
   readonly user: UserSummary;
   readonly settings: SettingsSummary;
+  /**
+   * Whether this session holds a separate SMTP password (025, SPEC §5.6). False
+   * means sending uses the IMAP credentials; Settings shows the "sending
+   * password" row only when this is true.
+   */
+  readonly smtpCredentialsSet: boolean;
 }
 
 /** A successful sign-in response. */

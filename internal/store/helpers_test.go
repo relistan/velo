@@ -92,3 +92,23 @@ func openTestCacheAt(t *testing.T, now time.Time) *Cache {
 
 	return c
 }
+
+// openTestStoreSteps opens a fresh velo.db in a t.TempDir() and migrates it
+// through exactly steps, so a test can create a pre-current schema (025's
+// migration backfill test). Cleanup closes it.
+func openTestStoreSteps(t *testing.T, steps []migration) *Velo {
+	t.Helper()
+
+	v, err := openWithSteps(context.Background(), t.TempDir(), steps)
+	if err != nil {
+		t.Fatalf("openWithSteps: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if cerr := v.Close(); cerr != nil {
+			t.Errorf("Close: %v", cerr)
+		}
+	})
+
+	return v
+}

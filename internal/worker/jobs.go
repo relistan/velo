@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"velo/internal/imapc"
 	"velo/internal/mailbox"
@@ -74,6 +75,11 @@ const (
 	// JobDraftRead parses one of the user's drafts back into compose state
 	// (024, SPEC §12.1).
 	JobDraftRead
+	// JobSend saves the final draft, builds the two messages and arms the outbox
+	// with an Undo Send deadline (025, SPEC §12.3).
+	JobSend
+	// JobSendUndo cancels an armed send before its deadline (025).
+	JobSendUndo
 )
 
 // Job is one state-changing folder command routed to a user's worker (013, plan
@@ -111,6 +117,10 @@ type Job struct {
 	Draft *DraftSave
 	// DraftClaim is the copy a discard deletes (JobDraftDiscard) (024).
 	DraftClaim DraftIdentity
+	// SendDelay is the Undo Send window a JobSend arms (025, SPEC §12.3).
+	SendDelay time.Duration
+	// SendID is the id JobSendUndo cancels (025).
+	SendID string
 
 	result chan JobResult
 }
@@ -127,7 +137,11 @@ type JobResult struct {
 	Undoable bool
 	// Draft is a draft save, discard or parse-back reply (024).
 	Draft *DraftResult
-	Err   error
+	// Send is a JobSend/JobSendUndo reply (025); DraftIdentity on an undo is the
+	// draft to reopen.
+	Send          *SendResult
+	DraftIdentity *DraftIdentity
+	Err           error
 }
 
 // newJob builds a job with its reply channel.
@@ -208,6 +222,24 @@ func NewDraftReadJob(messageID int64) *Job {
 	return j
 }
 
+// NewSendJob builds a send job: a full save first, then arm the outbox with the
+// user's Undo Send delay (025, SPEC §12.3).
+func NewSendJob(d *DraftSave, delay time.Duration) *Job {
+	j := newJob(JobSend)
+	j.Draft = d
+	j.SendDelay = delay
+
+	return j
+}
+
+// NewSendUndoJob builds an undo-send job for one send id (025).
+func NewSendUndoJob(sendID string) *Job {
+	j := newJob(JobSendUndo)
+	j.SendID = sendID
+
+	return j
+}
+
 // enqueue hands j to the loop and pokes its wake channel. It reports false only
 // when the worker has stopped, so the caller can fail the request rather than
 // block forever (013, plan §3).
@@ -252,6 +284,10 @@ func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
 		return w.discardDraft(ctx, j.DraftClaim)
 	case JobDraftRead:
 		return w.readDraft(ctx, j.MessageID)
+	case JobSend:
+		return w.sendDraft(ctx, j.Draft, j.SendDelay)
+	case JobSendUndo:
+		return w.undoSend(j.SendID)
 	default:
 		return JobResult{Err: fmt.Errorf("worker: unknown job kind %d", j.Kind)}
 	}

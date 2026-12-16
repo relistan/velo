@@ -104,6 +104,7 @@ describe("HttpApiClient.session", () => {
         theme: "system",
         shortcuts: true,
       },
+      smtpCredentialsSet: false,
     };
     const client = new HttpApiClient("", fakeFetch(jsonResponse(200, body), captured));
 

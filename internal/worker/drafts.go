@@ -178,7 +178,7 @@ func (w *worker) saveDraft(ctx context.Context, d *DraftSave) JobResult {
 		return JobResult{Err: err}
 	}
 
-	result := DraftResult{MessageID: built.MessageID, OmittedAttachments: omitted}
+	var result DraftResult
 
 	err = w.withForeground(ctx, func(sess imapc.Session) error {
 		folder, ferr := w.ensureDraftsFolder(ctx, sess)
@@ -186,29 +186,13 @@ func (w *worker) saveDraft(ctx context.Context, d *DraftSave) JobResult {
 			return ferr
 		}
 
-		appended, aerr := sess.Append(ctx,
-			folder.Name,
-			built.Raw,
-			[]imapc.Flag{imapc.FlagDraft, imapc.FlagSeen},
-			w.cfg.Clock.Now(),
-		)
+		res, aerr := w.appendDraftCopy(ctx, sess, folder.Name, built, d.Replace)
 		if aerr != nil {
 			return aerr
 		}
 
-		result.UID = uint32(appended.UID)
-		result.UIDValidity = appended.UIDValidity
-
-		if d.Replace.UID == 0 {
-			return nil
-		}
-
-		keep, derr := w.deleteReplacedDraft(ctx, sess, folder.Name, d.Replace, built.MessageID)
-		if derr != nil {
-			return derr
-		}
-
-		result.Duplicate = keep
+		result = res
+		result.OmittedAttachments = omitted
 
 		return nil
 	})
@@ -226,6 +210,39 @@ func (w *worker) saveDraft(ctx context.Context, d *DraftSave) JobResult {
 	return JobResult{Draft: &result}
 }
 
+// appendDraftCopy APPENDs a built draft with \Draft \Seen, then deletes the copy
+// it supersedes only when the server still confirms it is ours (SPEC §12.1). It
+// returns the identity the next save or send must reuse; Duplicate reports the
+// two-clients conflict (the old copy was kept).
+func (w *worker) appendDraftCopy(
+	ctx context.Context, sess imapc.Session, folder string, built compose.Built, replace DraftIdentity,
+) (DraftResult, error) {
+	appended, err := sess.Append(ctx, folder, built.Raw,
+		[]imapc.Flag{imapc.FlagDraft, imapc.FlagSeen}, w.cfg.Clock.Now())
+	if err != nil {
+		return DraftResult{}, err
+	}
+
+	result := DraftResult{
+		UID:         uint32(appended.UID),
+		UIDValidity: appended.UIDValidity,
+		MessageID:   built.MessageID,
+	}
+
+	if replace.UID == 0 {
+		return result, nil
+	}
+
+	keep, derr := w.deleteReplacedDraft(ctx, sess, folder, replace, built.MessageID)
+	if derr != nil {
+		return DraftResult{}, derr
+	}
+
+	result.Duplicate = keep
+
+	return result, nil
+}
+
 // buildDraft builds the message, applying the autosave gate. A full save always
 // embeds attachments and reports an over-attachment_mb build as ErrTooLarge; an
 // autosave over draft_autosave_mb (or over attachment_mb) is rebuilt without
@@ -236,10 +253,11 @@ func (w *worker) buildDraft(d *DraftSave, attachments []compose.Attachment) (com
 	m.Attachments = attachments
 
 	opts := compose.Options{
-		Now:                w.cfg.Clock.Now(),
-		IDs:                w.ids,
-		IncludeBcc:         true,
-		AttachmentMaxBytes: w.cfg.AttachmentMaxBytes,
+		Now:                  w.cfg.Clock.Now(),
+		IDs:                  w.ids,
+		IncludeBcc:           true,
+		IncludeForwardedFrom: true,
+		AttachmentMaxBytes:   w.cfg.AttachmentMaxBytes,
 	}
 
 	built, err := compose.Build(m, opts)

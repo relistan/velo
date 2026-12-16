@@ -22,6 +22,15 @@ type User struct {
 	// for the operator's default endpoint, false for a user-supplied one
 	// (SPEC §6.3).
 	IMAPTrusted bool
+	// SMTP is the submission endpoint and dial mode this user sends through
+	// (025, SPEC §5.6, §12.3). An empty SMTPHost means the operator's default
+	// endpoint, which the caller resolves; it is never cached here as the
+	// operator's host so an operator's relay is never mistaken for a user's.
+	SMTPHost     string
+	SMTPPort     int
+	SMTPSecurity string
+	// SMTPTrusted mirrors IMAPTrusted for the submission dial (SPEC §6.3).
+	SMTPTrusted bool
 }
 
 // defaultIMAPSecurity is the secure implicit-TLS mode a user with no recorded
@@ -68,29 +77,50 @@ func (v *Velo) upsertUser(
 		INSERT INTO users (key_hash, imap_host, imap_port, username, created_at, imap_security, imap_trusted)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(key_hash) `+conflict+`
-		RETURNING id, created_at, imap_security, imap_trusted`,
+		RETURNING id, imap_host, imap_port, username, created_at, imap_security, imap_trusted,
+			smtp_host, smtp_port, smtp_security, smtp_trusted`,
 		string(hash), key.IMAPHost, key.IMAPPort, key.Username, now.Unix(), security, boolInt(trusted))
 
-	var (
-		id      int64
-		created int64
-		sec     string
-		tr      int
-	)
-
-	if err := row.Scan(&id, &created, &sec, &tr); err != nil {
+	u, err := scanUser(row)
+	if err != nil {
 		return User{}, fmt.Errorf("store: upsert user: %w", err)
 	}
 
+	u.Key = key
+
 	v.log.Info("store: user upserted", "user_hash", hash.prefix())
 
-	return User{
-		ID:           id,
-		Key:          key,
-		CreatedAt:    time.Unix(created, 0).UTC(),
-		IMAPSecurity: sec,
-		IMAPTrusted:  tr != 0,
-	}, nil
+	return u, nil
+}
+
+// SetUserSMTP records the user's submission endpoint and dial mode (025,
+// SPEC §5.6, §12.3). It is separate from UpsertUserConnection because a sign-in
+// resolves SMTP even when the IMAP upsert is a no-op, and because a later
+// operator-default change must not silently move a user-entered endpoint. An
+// unknown user yields ErrNotFound; an empty host records "use the operator
+// default".
+func (v *Velo) SetUserSMTP(
+	ctx context.Context, userID int64, host string, port int, security string, trusted bool,
+) error {
+	res, err := v.db.ExecContext(ctx, `
+		UPDATE users
+		SET smtp_host = ?, smtp_port = ?, smtp_security = ?, smtp_trusted = ?
+		WHERE id = ?`,
+		host, port, connectSecurity(security), boolInt(trusted), userID)
+	if err != nil {
+		return fmt.Errorf("store: set user smtp: %w", err)
+	}
+
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: set user smtp: %w", err)
+	}
+
+	if n == 0 {
+		return fmt.Errorf("store: set user smtp: %w", ErrNotFound)
+	}
+
+	return nil
 }
 
 // connectSecurity normalizes a user's IMAP security mode, defaulting to tls for
@@ -117,21 +147,12 @@ func (v *Velo) UserByID(ctx context.Context, id int64) (User, error) {
 // userRow reads one user row by one WHERE predicate, decoding the connection
 // mode.
 func (v *Velo) userRow(ctx context.Context, where string, arg any) (User, error) {
-	var (
-		u        User
-		id       int64
-		host     string
-		port     int
-		username string
-		created  int64
-		security string
-		trusted  int
-	)
+	row := v.db.QueryRowContext(ctx, `
+		SELECT id, imap_host, imap_port, username, created_at, imap_security, imap_trusted,
+			smtp_host, smtp_port, smtp_security, smtp_trusted
+		FROM users WHERE `+where, arg)
 
-	err := v.db.QueryRowContext(ctx, `
-		SELECT id, imap_host, imap_port, username, created_at, imap_security, imap_trusted
-		FROM users WHERE `+where, arg).
-		Scan(&id, &host, &port, &username, &created, &security, &trusted)
+	u, err := scanUser(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, fmt.Errorf("store: user: %w", ErrNotFound)
 	}
@@ -140,15 +161,42 @@ func (v *Velo) userRow(ctx context.Context, where string, arg any) (User, error)
 		return User{}, fmt.Errorf("store: look up user: %w", err)
 	}
 
-	u = User{
+	return u, nil
+}
+
+// scanUser reads one user row's columns into a User. It is shared by the upsert's
+// RETURNING clause and the lookup so the two can never disagree on column order.
+func scanUser(row interface{ Scan(...any) error }) (User, error) {
+	var (
+		id           int64
+		host         string
+		port         int
+		username     string
+		created      int64
+		security     string
+		trusted      int
+		smtpHost     string
+		smtpPort     int
+		smtpSecurity string
+		smtpTrusted  int
+	)
+
+	if err := row.Scan(&id, &host, &port, &username, &created, &security, &trusted,
+		&smtpHost, &smtpPort, &smtpSecurity, &smtpTrusted); err != nil {
+		return User{}, err
+	}
+
+	return User{
 		ID:           id,
 		Key:          UserKey{IMAPHost: host, IMAPPort: port, Username: username},
 		CreatedAt:    time.Unix(created, 0).UTC(),
 		IMAPSecurity: security,
 		IMAPTrusted:  trusted != 0,
-	}
-
-	return u, nil
+		SMTPHost:     smtpHost,
+		SMTPPort:     smtpPort,
+		SMTPSecurity: smtpSecurity,
+		SMTPTrusted:  smtpTrusted != 0,
+	}, nil
 }
 
 // DeleteUser removes a user and everything that cascades from it: sessions,

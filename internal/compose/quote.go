@@ -193,10 +193,15 @@ func replyCc(o Original, me *addressSet, primary Address) []Address {
 // Forward builds the compose Message for a forward of o: subject, the forwarded
 // block and the original's non-inline attachments. It sets no recipients. The
 // attachments are part refs, so it cannot go straight to Build.
+//
+// It records the original's Message-ID in ForwardedFrom (not InReplyTo: a
+// forward is not a reply, so it inherits no thread and the original gets
+// $Forwarded, not \Answered, when the message is sent — SPEC §12.4).
 func Forward(o Original, opts ForwardOptions) Message {
 	m := Message{
-		From:    opts.From,
-		Subject: ForwardSubject(o.Subject),
+		From:          opts.From,
+		Subject:       ForwardSubject(o.Subject),
+		ForwardedFrom: o.MessageID,
 	}
 
 	m.Body.HTML, m.Body.Text = ForwardBlock(o)

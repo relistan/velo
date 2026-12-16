@@ -54,8 +54,9 @@ func TestSessionEndpointShape(t *testing.T) {
 
 	// The wire shape carries exactly the documented keys; no secret field leaks.
 	assertJSONKeys(t, rec.Body.Bytes(), map[string]bool{
-		"user":     true,
-		"settings": true,
+		"user":               true,
+		"settings":           true,
+		"smtpCredentialsSet": true,
 	})
 }
 

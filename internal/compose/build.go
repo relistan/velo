@@ -225,6 +225,13 @@ func buildHeader(m Message, opts Options, messageID string) gomail.Header {
 		h.SetMsgIDList("References", dedupeNewest(m.References, 20))
 	}
 
+	// A forward's origin rides the draft as a Velo header so a reopened draft
+	// keeps it (024's parse-back) and the send can flag $Forwarded on the
+	// original (SPEC §12.4, plan-review note 1).
+	if opts.IncludeForwardedFrom && m.ForwardedFrom != "" {
+		h.Set(headerForwardedFrom, m.ForwardedFrom)
+	}
+
 	return h
 }
 

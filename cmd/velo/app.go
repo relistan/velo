@@ -23,6 +23,7 @@ import (
 	"velo/internal/netguard"
 	"velo/internal/random"
 	"velo/internal/signin"
+	"velo/internal/smtpc"
 	"velo/internal/store"
 	"velo/internal/worker"
 	"velo/web"
@@ -89,6 +90,8 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 	// /api/events stream subscribes (020, plan §2).
 	hub := events.New()
 
+	smtpDialer := smtpc.NewDialer(conn)
+
 	workers := worker.New(worker.Config{
 		Paths:              st.Paths(),
 		Roles:              st,
@@ -99,6 +102,9 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 		DraftAutosaveBytes: int64(cfg.Limits.DraftAutosaveMB) << 20,
 		Publisher:          hub,
 		Rand:               random.Reader(),
+		SMTPDialer:         smtpDialer,
+		SMTPAuth:           cfg.SMTP.Auth,
+		SMTPSavesSent:      string(cfg.SMTP.SavesSent),
 		OnAuthFailure: func(ctx context.Context, userID int64) {
 			// SPEC §5.5: a refused password ends every session for the user. The
 			// worker stops; cookie auth then fails naturally on the next request.
@@ -173,6 +179,27 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 	}, nil
 }
 
+// defaultSMTP is the operator's submission endpoint as the api edge sees it
+// (025, SPEC §5.6, §12.3): resolved from config here, so the API never reads
+// config and a user row without its own endpoint uses this.
+func (a *app) defaultSMTP() smtpc.Config {
+	return smtpc.Config{
+		Host:     a.cfg.SMTP.Host,
+		Port:     a.cfg.SMTP.Port,
+		Security: smtpc.Security(a.cfg.SMTP.Security),
+		Trusted:  true,
+	}
+}
+
+// flushSends submits pending sends before exit (SPEC §12.3, §17). It runs before
+// the deferred workers.Close in main.go; Close drains anything a slow server
+// leaves. A nil manager is a no-op so a test app without workers is safe.
+func (a *app) flushSends(ctx context.Context) {
+	if a.workers != nil {
+		a.workers.FlushSends(ctx)
+	}
+}
+
 // newImageProxySigner loads the persisted image_proxy secret into a signer. The
 // secret is ensured by serve() on first start; a read failure here logs and
 // leaves a nil signer (every remote image hidden) rather than failing startup.
@@ -204,7 +231,31 @@ func startParams(ev signin.SignInEvent) worker.StartParams {
 		IMAP:         imapc.Config{Host: ev.IMAP.Host, Port: ev.IMAP.Port, Security: ev.IMAP.Security, Trusted: ev.IMAPTrusted},
 		Capabilities: ev.Capabilities,
 		Password:     func() (string, error) { return ev.IMAPPassword, nil },
+		SMTP: smtpc.Config{
+			Host:     ev.SMTP.Host,
+			Port:     ev.SMTP.Port,
+			Security: smtpc.Security(ev.SMTP.Security),
+			Trusted:  ev.SMTPTrusted,
+		},
+		// A separate sending password supplied at sign-in reaches the worker here,
+		// so its first send authenticates with it instead of the IMAP password
+		// (SPEC §5.6). The plaintext travels only through the deferred hook.
+		SMTPPassword:    smtpPasswordFunc(ev),
+		SMTPPasswordSet: ev.SMTPPasswordSet,
 	}
+}
+
+// smtpPasswordFunc returns the event's separate SMTP password hook, or nil when
+// the sign-in supplied none (same-as-IMAP). The plaintext is captured by value so
+// the event itself is never retained by the worker (SPEC §5.6, P2).
+func smtpPasswordFunc(ev signin.SignInEvent) func() (string, error) {
+	if !ev.SMTPPasswordSet {
+		return nil
+	}
+
+	pass := ev.SMTPPassword
+
+	return func() (string, error) { return pass, nil }
 }
 
 // signinMigrations maps the operator's [[user_migration]] host:port pairs onto
@@ -276,6 +327,7 @@ func (a *app) edgeDeps(clock api.Clock, logger *slog.Logger) api.Deps {
 		Events:             a.events,
 		UploadMaxBytes:     int64(a.cfg.Limits.AttachmentMB) << 20,
 		Rand:               random.Reader(),
+		DefaultSMTP:        a.defaultSMTP(),
 	}
 }
 
@@ -322,7 +374,3 @@ func (a *app) startSweep(ctx context.Context) <-chan struct{} {
 
 	return done
 }
-
-// flushPendingSends is the 025 hook: submit pending sends before exit. It is a
-// no-op until then (plan §2.5).
-func flushPendingSends(context.Context) {}

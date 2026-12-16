@@ -105,6 +105,32 @@ type worker struct {
 	// restart its fallback counter and let two drafts share a Message-ID (024
 	// review B1).
 	ids compose.IDSource
+
+	// outbox is the per-user in-memory Undo Send outbox (025, SPEC §12.3),
+	// keyed by send id. It is written and read only on the loop goroutine, so it
+	// never races a sync; a crash loses it, which is the safe failure (nothing is
+	// sent and the draft survives). sendWG joins in-flight sender goroutines so
+	// Close is goleak-clean; sendDone carries each finished submission back to the
+	// loop to file; flushCh asks the loop to submit pending sends now, carrying the
+	// caller's shutdown budget so the submit itself is bounded (review B2).
+	outbox     map[string]*outboxEntry
+	sendWG     sync.WaitGroup
+	sendDone   chan sendOutcome
+	sendNotify chan struct{}
+	flushCh    chan flushRequest
+
+	// smtpMu guards the in-memory SMTP password, which PUT/DELETE
+	// /api/smtp_credentials replaces from another goroutine (SPEC §5.6).
+	smtpMu       sync.Mutex
+	smtpPassword string
+	smtpSet      bool
+
+	// closeFlushCtx is the manager's Close budget, handed over before the worker
+	// is cancelled so the deferred final flush submits under the same deadline as
+	// the rest of the drain (SPEC §17, review B2). A zero value means "no budget
+	// from the caller", leaving the flush bounded by shutdownFlushTimeout alone.
+	closeFlushMu  sync.Mutex
+	closeFlushCtx context.Context
 }
 
 // newWorker builds an unstarted worker over an already-open cache.
@@ -116,7 +142,7 @@ func newWorker(cfg Config, p StartParams, cache *store.Cache) *worker {
 		hash = hash[:12]
 	}
 
-	return &worker{
+	w := &worker{
 		cfg:          cfg,
 		params:       p,
 		cache:        cache,
@@ -135,7 +161,35 @@ func newWorker(cfg Config, p StartParams, cache *store.Cache) *worker {
 		inboxWindow:  inboxFirstWindow,
 		undo:         make(map[string]*undoEntry),
 		ids:          draftIDs(cfg, string(p.UserKey.Hash())),
+		outbox:       make(map[string]*outboxEntry),
+		sendDone:     make(chan sendOutcome, 16),
+		sendNotify:   make(chan struct{}, 1),
+		flushCh:      make(chan flushRequest),
+		smtpSet:      p.SMTPPasswordSet,
 	}
+
+	w.initSMTPPassword()
+
+	return w
+}
+
+// initSMTPPassword decrypts this session's separate SMTP password once at start,
+// so a send never reaches the vault (SPEC §5.6). A failure leaves same-as-IMAP,
+// which the next send surfaces as an auth refusal rather than a crash.
+func (w *worker) initSMTPPassword() {
+	if !w.params.SMTPPasswordSet || w.params.SMTPPassword == nil {
+		return
+	}
+
+	pass, err := w.params.SMTPPassword()
+	if err != nil {
+		w.log.Warn("worker: smtp password unavailable", "user_hash", w.hash)
+
+		return
+	}
+
+	w.smtpPassword = pass
+	w.smtpSet = true
 }
 
 // touch records activity, pushing the idle deadline back, and wakes the loop.
@@ -223,6 +277,14 @@ func (w *worker) run() {
 	// so the IDLE goroutine is joined cleanly and never sees a closed connection.
 	defer w.stopIdle()
 
+	// A worker that ends with sends still pending submits them now (SPEC §12.3:
+	// graceful shutdown submits pending sends; a crash cannot run this, and a
+	// crash is the save-nothing path). stopIdle has run, so the pool is still up
+	// for the Sent append; the cache is still open for filing. The context is
+	// resolved at deferral time, not now, so Manager.Close's drain deadline set
+	// just before the cancel bounds this flush too (review B2).
+	defer func() { w.flushSendsNow(w.closeFlushContext()) }()
+
 	// The §9.3 poll cadence depends on IDLE. Capabilities may be zero on a
 	// restart start (api.startParams carries none), which safely degrades to the
 	// 30-second poll-only path; a failed IDLE attempt always falls back to it too.
@@ -267,6 +329,15 @@ func (w *worker) run() {
 		// treated as activity, so a burst of edits does not race an idle stop
 		// (013, plan §2.4).
 		if w.drainJobs() {
+			w.markActivity()
+
+			continue
+		}
+
+		// The Undo Send outbox: dispatch every due send off the loop, then file
+		// any that finished (025, SPEC §12.3).
+		w.dispatchDueSends(now)
+		if w.drainSendDone() {
 			w.markActivity()
 
 			continue
@@ -317,6 +388,10 @@ func (w *worker) run() {
 			wakeAt = w.idleReissue
 		}
 
+		if send := w.nextSendDeadline(); !send.IsZero() && send.Before(wakeAt) {
+			wakeAt = send
+		}
+
 		if !now.Before(wakeAt) {
 			continue
 		}
@@ -336,6 +411,10 @@ func (w *worker) run() {
 			// Loop recomputes; a touch already moved lastActivity.
 		case wakeJob:
 			// A folder mutation arrived; the loop drains it next iteration.
+		case wakeSend:
+			// A submission finished; the loop files it next iteration.
+		case wakeFlush:
+			// A flush was requested; the loop submits the pending sends.
 		}
 	}
 }
@@ -375,6 +454,8 @@ const (
 	wakeSync
 	wakeStop
 	wakeJob
+	wakeSend
+	wakeFlush
 )
 
 // wait blocks until the absolute instant wakeAt is reached on the injected
@@ -412,6 +493,17 @@ func (w *worker) wait(wakeAt time.Time) wake {
 		return wakeSync
 	case <-w.jobNotify:
 		return wakeJob
+	case <-w.sendNotify:
+		return wakeSend
+	case req := <-w.flushCh:
+		// A shutdown flush: submit pending sends now, then acknowledge. The loop
+		// is blocked here, so it owns the outbox and no file write races. The
+		// submit runs under the caller's budget, so a silent server cannot hold
+		// the exit past the §17 shutdown budget (review B2).
+		w.flushSendsNow(req.ctx)
+		close(req.ack)
+
+		return wakeTimer
 	case <-timer.Chan():
 		return wakeTimer
 	}

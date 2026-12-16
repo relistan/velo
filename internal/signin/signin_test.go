@@ -351,6 +351,44 @@ func TestSignInSeparateSMTPPassword(t *testing.T) {
 	if got != smtpPass {
 		t.Fatalf("sealed SMTP password = %q, want %q", got, smtpPass)
 	}
+
+	// The sign-in event must also carry the separate password, or the worker the
+	// sign-in hook starts keeps sending with the IMAP password until it is
+	// recycled (review B1). String still redacts it (P2).
+	if len(h.events) != 1 {
+		t.Fatalf("OnSignIn events = %d, want 1", len(h.events))
+	}
+
+	if !h.events[0].SMTPPasswordSet || h.events[0].SMTPPassword != smtpPass {
+		t.Fatalf("event SMTP password = (%q, set=%v), want (%q, set=true)",
+			h.events[0].SMTPPassword, h.events[0].SMTPPasswordSet, smtpPass)
+	}
+
+	if strings.Contains(h.events[0].String(), smtpPass) {
+		t.Errorf("P2: SignInEvent.String() leaked the SMTP password: %s", h.events[0].String())
+	}
+}
+
+// TestSignInNoSMTPPasswordLeavesEventUnset proves a sign-in with no separate
+// sending password carries no secret on the event, so the worker falls back to
+// the IMAP credentials (SPEC §5.6).
+func TestSignInNoSMTPPasswordLeavesEventUnset(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	if _, err := h.svc.SignIn(context.Background(), goodRequest()); err != nil {
+		t.Fatalf("SignIn: %v", err)
+	}
+
+	if len(h.events) != 1 {
+		t.Fatalf("OnSignIn events = %d, want 1", len(h.events))
+	}
+
+	if h.events[0].SMTPPasswordSet || h.events[0].SMTPPassword != "" {
+		t.Fatalf("event SMTP password = (%q, set=%v), want unset",
+			h.events[0].SMTPPassword, h.events[0].SMTPPasswordSet)
+	}
 }
 
 // TestSignInInvalidRequest covers the malformed-request rows.
@@ -689,6 +727,10 @@ func (f failingStore) UpsertUserConnection(
 }
 
 func (f failingStore) MigrateUser(context.Context, store.UserKey, store.UserKey) error {
+	return nil
+}
+
+func (f failingStore) SetUserSMTP(context.Context, int64, string, int, string, bool) error {
 	return nil
 }
 

@@ -286,7 +286,7 @@ func (s *server) fetchBody(
 	j := worker.NewFetchBodyJob(id)
 
 	ensure := func(ctx context.Context) error {
-		return s.deps.Workers.Ensure(ctx, startParams(user, authed))
+		return s.deps.Workers.Ensure(ctx, s.startParams(user, authed))
 	}
 
 	res, err := s.deps.Workers.Submit(r.Context(), user.ID, j, ensure)
@@ -376,7 +376,7 @@ func (s *server) htmlAuthenticate(
 		return store.User{}, auth.Authenticated{}, false
 	}
 
-	if err := s.deps.Workers.Ensure(r.Context(), startParams(user, authed)); err != nil &&
+	if err := s.deps.Workers.Ensure(r.Context(), s.startParams(user, authed)); err != nil &&
 		!errors.Is(err, worker.ErrClosed) {
 		s.writeHTMLDocument(w, r, errSyncing())
 

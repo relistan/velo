@@ -751,3 +751,58 @@ func nullableInt(n *int64) any {
 
 	return *n
 }
+
+// MessagesByMessageID returns every cached copy of one Message-ID, with the
+// folder each lives in, so the send executor can resolve a reply's In-Reply-To
+// (or a forward's origin) to a folder+UID to flag (SPEC §12.4). An unknown id
+// returns an empty slice, not an error: a missing original is fine.
+func (c *Cache) MessagesByMessageID(ctx context.Context, messageID string) ([]MessageCopy, error) {
+	if messageID == "" {
+		return nil, nil
+	}
+
+	rows, err := c.db.QueryContext(ctx, `
+		SELECT m.id, m.folder_id, f.name, f.role, m.uid
+		FROM messages m JOIN folders f ON f.id = m.folder_id
+		WHERE m.message_id = ?`, messageID)
+	if err != nil {
+		return nil, fmt.Errorf("store: messages by id: %w", err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	var out []MessageCopy
+
+	for rows.Next() {
+		var (
+			cp   MessageCopy
+			role *string
+		)
+
+		if err := rows.Scan(&cp.ID, &cp.FolderID, &cp.Folder, &role, &cp.UID); err != nil {
+			return nil, fmt.Errorf("store: scan message copy: %w", err)
+		}
+
+		if role != nil {
+			cp.Role = *role
+		}
+
+		out = append(out, cp)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: messages by id: %w", err)
+	}
+
+	return out, nil
+}
+
+// MessageCopy is one cached copy of a message: its row id, folder and UID, which
+// is what an IMAP flag command needs (SPEC §12.4).
+type MessageCopy struct {
+	ID       int64
+	FolderID int64
+	Folder   string
+	Role     string
+	UID      uint32
+}

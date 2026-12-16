@@ -38,6 +38,9 @@ type Store interface {
 	TouchSession(ctx context.Context, idHash []byte, lastSeenAt, expiresAt time.Time) error
 	DeleteSession(ctx context.Context, idHash []byte) error
 	DeleteOtherSessions(ctx context.Context, userID int64, keep []byte) error
+	// UpdateSessionSMTP replaces (or clears, for nil) one session's sealed SMTP
+	// secret (025, SPEC §5.6).
+	UpdateSessionSMTP(ctx context.Context, idHash []byte, blob []byte) error
 }
 
 // Config is the session policy the manager enforces, taken from config.Limits
@@ -76,6 +79,11 @@ type Authenticated struct {
 	// NewCookie is the replacement cookie when Authenticate re-minted a remember
 	// session; nil otherwise.
 	NewCookie *Cookie
+	// SMTPCredentialsSet reports whether this session carries a separate SMTP
+	// password. It is an explicit flag, not "SMTPPassword returned non-empty":
+	// an empty reply also means "same as IMAP", so the two are distinct (§5.6,
+	// plan-review note 4).
+	SMTPCredentialsSet bool
 }
 
 // Manager starts, authenticates and signs out sessions.
@@ -316,6 +324,7 @@ func (m *Manager) authenticated(vs vault.Session, row store.Session, cookie *Coo
 	if smtp == nil {
 		a.SMTPPassword = func() (string, error) { return "", nil }
 	} else {
+		a.SMTPCredentialsSet = true
 		a.SMTPPassword = func() (string, error) {
 			pt, err := vs.Open(smtp, vault.PurposeSMTP, row.UserID)
 			if err != nil {
@@ -327,6 +336,66 @@ func (m *Manager) authenticated(vs vault.Session, row store.Session, cookie *Coo
 	}
 
 	return a
+}
+
+// UpdateSMTPCredentials replaces (or, when password is nil, clears) the SMTP
+// password of the session behind raw, for that session only (SPEC §5.6). It
+// re-seals under the session's existing key — never a fresh session — so the
+// cookie is unchanged and other browsers keep their own copy until their next
+// sign-in. A malformed or unknown cookie is ErrSignedOut.
+func (m *Manager) UpdateSMTPCredentials(ctx context.Context, raw string, password *string) error {
+	vs, err := vault.ParseCookieValue(raw)
+	if err != nil {
+		return ErrSignedOut
+	}
+
+	idHash := vs.IDHash()
+
+	row, err := m.store.Session(ctx, idHash)
+	if errors.Is(err, store.ErrNotFound) {
+		return ErrSignedOut
+	}
+
+	if err != nil {
+		return fmt.Errorf("auth: update smtp credentials: %w", err)
+	}
+
+	if password == nil {
+		return m.clearSMTP(ctx, idHash)
+	}
+
+	// Re-seal under the same sid/key, so the row key and the cookie do not move.
+	// WithRandom is what makes a parsed session able to Seal at all (§5.6,
+	// plan-review note 3); it must never be NewSession, which would rotate the
+	// cookie and sign the browser out of its own session.
+	blob, err := vs.WithRandom(m.rand).Seal([]byte(*password), vault.PurposeSMTP, row.UserID)
+	if err != nil {
+		return fmt.Errorf("auth: update smtp credentials: seal: %w", err)
+	}
+
+	if err := m.store.UpdateSessionSMTP(ctx, idHash, blob); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrSignedOut
+		}
+
+		return fmt.Errorf("auth: update smtp credentials: %w", err)
+	}
+
+	return nil
+}
+
+// clearSMTP removes the session's separate SMTP password, returning it to "same
+// as IMAP" (SPEC §5.6).
+func (m *Manager) clearSMTP(ctx context.Context, idHash []byte) error {
+	if err := m.store.UpdateSessionSMTP(ctx, idHash, nil); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrSignedOut
+		}
+
+		return fmt.Errorf("auth: clear smtp credentials: %w", err)
+	}
+
+	return nil
 }
 
 // expiry computes expires_at for a session starting or sliding at now.

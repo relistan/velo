@@ -79,6 +79,12 @@ func ParseDraft(raw []byte) (ParsedDraft, error) {
 		out.Message.InReplyTo = ids[0]
 	}
 
+	// Recover a forward's origin from the draft-only header, so reopening a
+	// forward keeps the $Forwarded-on-send link (SPEC §12.4).
+	if fwd := strings.Trim(strings.TrimSpace(h.Get(headerForwardedFrom)), "<>"); fwd != "" {
+		out.Message.ForwardedFrom = fwd
+	}
+
 	out.Message.References, _ = h.MsgIDList("References")
 
 	var plain, htmlBody string

@@ -51,12 +51,19 @@ type Velo struct {
 // schema. It is idempotent. logger may be nil; the store logs only user-key
 // hash prefixes, never usernames, hosts or blob contents (SPEC §16, P2/P4).
 func Open(ctx context.Context, dataDir string, logger *slog.Logger) (*Velo, error) {
+	return openWithSteps(ctx, dataDir, migrations(), logger)
+}
+
+// openWithSteps is Open with an explicit migration list, so a test can create a
+// pre-current schema (025's backfill test). A nil logger discards.
+func openWithSteps(ctx context.Context, dataDir string, steps []migration, logger ...*slog.Logger) (*Velo, error) {
 	if dataDir == "" {
 		return nil, errors.New("store: data dir is empty")
 	}
 
-	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+	log := slog.New(slog.DiscardHandler)
+	if len(logger) > 0 && logger[0] != nil {
+		log = logger[0]
 	}
 
 	abs, err := filepath.Abs(dataDir)
@@ -84,13 +91,13 @@ func Open(ctx context.Context, dataDir string, logger *slog.Logger) (*Velo, erro
 		return nil, fmt.Errorf("store: connect velo.db: %w", err)
 	}
 
-	if err := migrate(ctx, db, migrations()); err != nil {
+	if err := migrate(ctx, db, steps); err != nil {
 		_ = db.Close()
 
 		return nil, err
 	}
 
-	return &Velo{db: db, paths: paths, log: logger}, nil
+	return &Velo{db: db, paths: paths, log: log}, nil
 }
 
 // Close releases the database handle.

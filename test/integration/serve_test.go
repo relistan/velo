@@ -183,15 +183,14 @@ func TestServeSIGTERM(t *testing.T) {
 }
 
 // startVelo writes a config, starts the binary with a readiness pipe on fd 3,
-// reads the announced address, and registers cleanup.
+// reads the announced address, and registers cleanup. It uses a plain-HTTP,
+// no-mail-servers config sufficient for the HTTP-surface tests; the send tests
+// call startVeloWith to point the child at in-process IMAP and SMTP servers.
 func startVelo(t *testing.T, bin string) *veloProcess {
 	t.Helper()
 
-	dir := t.TempDir()
-	dataDir := filepath.Join(dir, "data")
-	configPath := filepath.Join(dir, "velo.toml")
-
-	cfg := fmt.Sprintf(`listen = "127.0.0.1:0"
+	return startVeloWith(t, bin, func(dataDir string) string {
+		return fmt.Sprintf(`listen = "127.0.0.1:0"
 public_url = "http://127.0.0.1:0"
 data_dir = %q
 
@@ -201,6 +200,20 @@ host = "imap.example.com"
 [smtp]
 host = "smtp.example.com"
 `, dataDir)
+	})
+}
+
+// startVeloWith starts the binary with a config built by configFor, which is
+// handed the child's data directory. It is the general form so a test can point
+// the child at its own servers (the §4 whole-process send fixtures).
+func startVeloWith(t *testing.T, bin string, configFor func(dataDir string) string) *veloProcess {
+	t.Helper()
+
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	configPath := filepath.Join(dir, "velo.toml")
+
+	cfg := configFor(dataDir)
 	if err := os.WriteFile(configPath, []byte(cfg), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
@@ -214,6 +227,12 @@ host = "smtp.example.com"
 	cmd.Dir = dir
 	cmd.Stderr = os.Stderr
 	cmd.Stdout = os.Stdout
+	// A minimal, explicit child environment with VELO_DEV=1 so a plaintext
+	// (security="none") mail endpoint on loopback is accepted (SPEC §4). The
+	// binary is invoked by absolute path and opens the data directory named in
+	// its config, so it needs no inherited PATH or HOME. Reading the parent
+	// environment here is forbidden by the ambient-configuration rule.
+	cmd.Env = []string{"VELO_DEV=1"}
 	cmd.ExtraFiles = []*os.File{writeEnd} // becomes fd 3 in the child
 
 	if err := cmd.Start(); err != nil {

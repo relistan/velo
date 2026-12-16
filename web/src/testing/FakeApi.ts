@@ -90,6 +90,7 @@ const defaultSession: SessionResponse = {
     theme: "system",
     shortcuts: true,
   },
+  smtpCredentialsSet: false,
 };
 
 /** FakeApi is a scriptable, call-recording ApiClient. */

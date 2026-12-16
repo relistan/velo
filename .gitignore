@@ -13,4 +13,12 @@ web/dist/*
 !web/dist/.gitkeep
 web/node_modules/
 node_modules/
+
+# A stray root build (`go build ./cmd/velo`) lands here, not in /bin/.
+/velo
+
+# Review/plan scratch probes: the engine snapshots the tree mid-stage, so a
+# probe that is not ignored rides into an item commit via `git add -A`.
+probe_*_test.go
+zz_*_test.go
 SUPERVISOR.md

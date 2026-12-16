@@ -43,6 +43,9 @@ func (sseAuth) Authenticate(_ context.Context, raw string) (auth.Authenticated, 
 	}, nil
 }
 
+// UpdateSMTPCredentials is a no-op: the events route never sets credentials.
+func (sseAuth) UpdateSMTPCredentials(context.Context, string, *string) error { return nil }
+
 // sseAccounts answers the account lookups the auth edge makes.
 type sseAccounts struct{}
 
@@ -72,6 +75,9 @@ func (sseAccounts) RemoveImageSender(_ context.Context, _ int64, _ string) error
 type sseWorkers struct{}
 
 func (sseWorkers) Touch(int64) {}
+
+// SetSMTPCredentials is a no-op: the events route never sets credentials.
+func (sseWorkers) SetSMTPCredentials(int64, string, bool) {}
 
 func (sseWorkers) Ensure(_ context.Context, _ worker.StartParams) error { return nil }
 

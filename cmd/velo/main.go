@@ -231,8 +231,19 @@ func runServer(
 		logger.Warn("shutdown drain incomplete", "error", err)
 	}
 
-	// 025 hook: submit pending sends before exit.
-	flushPendingSends(drainCtx)
+	// Submit pending sends before exit (SPEC §12.3, §17). This runs before the
+	// deferred workers.Close: a send still in flight when the budget ends is
+	// drained by Close. Both remove or guard a submitted entry, so a graceful
+	// shutdown never double-submits.
+	app.flushSends(drainCtx)
+
+	// Join the workers here too, so a final flush that a slow submission endpoint
+	// interrupted is bounded by the same drain budget rather than a fresh one, and
+	// the process exits within §17's 30 s. Close is idempotent, so serve's deferred
+	// Close is a no-op after this.
+	if err := app.workers.CloseWithin(drainCtx, drainTimeout); err != nil {
+		logger.Warn("worker drain incomplete", "error", err)
+	}
 
 	logger.Info("shutdown complete")
 

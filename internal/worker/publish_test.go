@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"sync"
 	"testing"
 
 	"velo/internal/events"
@@ -9,7 +10,11 @@ import (
 // fakePublisher records every published event so a test can assert the worker's
 // one-counts/one-changed-per-pass contract (020, plan §5). It never blocks.
 type fakePublisher struct {
+	mu     sync.Mutex
 	events []published
+	// notify, when set, receives a signal on every published event, so a test
+	// can synchronise on a send's terminal event instead of polling (025).
+	notify chan struct{}
 }
 
 // published is one recorded (userID, event) pair.
@@ -19,11 +24,23 @@ type published struct {
 }
 
 func (f *fakePublisher) Publish(userID int64, ev events.Event) {
+	f.mu.Lock()
 	f.events = append(f.events, published{userID: userID, event: ev})
+	f.mu.Unlock()
+
+	if f.notify != nil {
+		select {
+		case f.notify <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // byName returns the recorded events carrying name.
 func (f *fakePublisher) byName(name string) []events.Event {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
 	var out []events.Event
 
 	for _, p := range f.events {

@@ -18,6 +18,7 @@ import (
 	"velo/internal/auth"
 	"velo/internal/events"
 	"velo/internal/imgproxy"
+	"velo/internal/smtpc"
 )
 
 // Clock is the edge's time source: the request log times itself with it
@@ -77,6 +78,9 @@ type Deps struct {
 	// Rand mints upload ids (024, TESTING §3.4). nil refuses an upload with a 500
 	// rather than reaching crypto/rand below cmd/velo.
 	Rand io.Reader
+	// DefaultSMTP is the operator's submission endpoint, used when a user row
+	// carries none (025, SPEC §5.6, §12.3). The API never reads config.
+	DefaultSMTP smtpc.Config
 }
 
 // server is the assembled HTTP edge.
@@ -233,8 +237,14 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.serveImageProxy(w, r)
 	case r.URL.Path == "/api/uploads":
 		s.serveUploadRoute(w, r)
+	case isDraftSendPath(r.URL.Path):
+		s.serveDraftSendRoute(w, r)
 	case isDraftPath(r.URL.Path):
 		s.serveDraftRoute(w, r)
+	case isSendUndoPath(r.URL.Path):
+		s.serveSendUndoRoute(w, r)
+	case r.URL.Path == "/api/smtp_credentials":
+		s.serveSMTPCredentialsRoute(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/senders/"):
 		s.serveSendersRoute(w, r)
 	default:

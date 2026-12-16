@@ -288,6 +288,65 @@ func TestStartParamsTrustFollowsEvent(t *testing.T) {
 	}
 }
 
+// TestStartParamsCarriesSeparateSMTPPassword proves the cmd seam threads a
+// sign-in-supplied separate sending password onto the worker's StartParams — the
+// exact place it was previously dropped, which left the sign-in-started worker
+// sending with the IMAP password (SPEC §5.6, review B1).
+func TestStartParamsCarriesSeparateSMTPPassword(t *testing.T) {
+	t.Parallel()
+
+	const separate = "separate-sending-canary"
+
+	p := startParams(signin.SignInEvent{
+		UserID:          9,
+		Username:        "ann",
+		IMAP:            signin.Endpoint{Host: "imap.example.com", Port: 993, Security: imapc.SecurityTLS},
+		IMAPPassword:    "canary-password",
+		SMTP:            signin.Endpoint{Host: "smtp.example.com", Port: 587, Security: imapc.SecurityStartTLS},
+		SMTPPassword:    separate,
+		SMTPPasswordSet: true,
+	})
+
+	if !p.SMTPPasswordSet {
+		t.Fatal("StartParams.SMTPPasswordSet = false, want true")
+	}
+
+	if p.SMTPPassword == nil {
+		t.Fatal("StartParams.SMTPPassword = nil, want a hook returning the separate password")
+	}
+
+	got, err := p.SMTPPassword()
+	if err != nil {
+		t.Fatalf("SMTPPassword hook: %v", err)
+	}
+
+	if got != separate {
+		t.Fatalf("StartParams SMTP password = %q, want %q", got, separate)
+	}
+}
+
+// TestStartParamsNoSeparatePasswordLeavesHookNil proves a sign-in without a
+// separate password leaves the hook nil, so the worker falls back to the IMAP
+// credentials rather than an empty secret (SPEC §5.6).
+func TestStartParamsNoSeparatePasswordLeavesHookNil(t *testing.T) {
+	t.Parallel()
+
+	p := startParams(signin.SignInEvent{
+		UserID:       10,
+		Username:     "bob",
+		IMAP:         signin.Endpoint{Host: "imap.example.com", Port: 993, Security: imapc.SecurityTLS},
+		IMAPPassword: "canary-password",
+	})
+
+	if p.SMTPPasswordSet {
+		t.Error("StartParams.SMTPPasswordSet = true, want false")
+	}
+
+	if p.SMTPPassword != nil {
+		t.Error("StartParams.SMTPPassword = non-nil, want nil (same-as-IMAP)")
+	}
+}
+
 // TestEdgeDepsFillsCacheAPI proves cmd/velo supplies the cache-reading API's
 // dependencies (authenticator, account store and worker registry) so the routes
 // are not dead (013, plan §4).

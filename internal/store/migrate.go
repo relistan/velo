@@ -8,7 +8,7 @@ import (
 
 // schemaVersion is the version the current migrations bring the database to.
 // It is the value stored in PRAGMA user_version.
-const schemaVersion = 2
+const schemaVersion = 3
 
 // migration is one forward step: the SQL to run and the version it installs.
 type migration struct {
@@ -23,8 +23,23 @@ func migrations() []migration {
 	return []migration{
 		{version: 1, sql: schemaV1},
 		{version: 2, sql: schemaV2},
+		{version: 3, sql: schemaV3},
 	}
 }
+
+// schemaV3 adds the SMTP submission endpoint to the user identity (025,
+// SPEC §5.6, §12.3). Like the IMAP columns it is durable user-row data, not a
+// sign-in-only fact: a restart start (§7) and a user-entered server both need to
+// reproduce the dial, and falling back to config.SMTP would send mail through
+// the operator's relay. The trust flag mirrors imap_trusted so the restart start
+// reproduces the network-guard policy for a user-entered server. Existing rows
+// backfill to a null host (meaning "use the operator default") and untrusted.
+const schemaV3 = `
+ALTER TABLE users ADD COLUMN smtp_host TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN smtp_port INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN smtp_security TEXT NOT NULL DEFAULT 'tls';
+ALTER TABLE users ADD COLUMN smtp_trusted INTEGER NOT NULL DEFAULT 0;
+`
 
 // schemaV2 adds the IMAP connection mode to the user identity (013). The
 // mailbox identity owns its dial mode (host/port/username is the UserKey, which

@@ -22,6 +22,7 @@ const session: SessionResponse = {
     theme: "system",
     shortcuts: true,
   },
+  smtpCredentialsSet: false,
 };
 
 function page(total: number, subject: string): ThreadsResponse {

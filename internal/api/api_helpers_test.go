@@ -28,6 +28,11 @@ type fakeAuth struct {
 	// newCookie, when set, is re-minted on the next Authenticate.
 	newCookie *auth.Cookie
 	calls     int
+	// smtpSet scripts whether the session reports a separate SMTP password; the
+	// credentials pair records its change here (025).
+	smtpSet          bool
+	updateCalls      int
+	lastSMTPPassword string
 }
 
 func (f *fakeAuth) Authenticate(_ context.Context, raw string) (auth.Authenticated, error) {
@@ -38,14 +43,39 @@ func (f *fakeAuth) Authenticate(_ context.Context, raw string) (auth.Authenticat
 	}
 
 	sess := auth.Authenticated{
-		UserID:       f.userID,
-		Remember:     f.newCookie != nil,
-		IMAPPassword: func() (string, error) { return "canary-password", nil },
-		SMTPPassword: func() (string, error) { return "", nil },
-		NewCookie:    f.newCookie,
+		UserID:             f.userID,
+		Remember:           f.newCookie != nil,
+		IMAPPassword:       func() (string, error) { return "canary-password", nil },
+		SMTPPassword:       func() (string, error) { return "", nil },
+		SMTPCredentialsSet: f.smtpSet,
+		NewCookie:          f.newCookie,
 	}
 
 	return sess, nil
+}
+
+// UpdateSMTPCredentials records the last set/clear and the password, so a test
+// can assert PUT/DELETE /api/smtp_credentials reached the manager (025).
+func (f *fakeAuth) UpdateSMTPCredentials(_ context.Context, raw string, password *string) error {
+	f.calls++
+
+	if f.userID == 0 || raw != testSessionValue {
+		return auth.ErrSignedOut
+	}
+
+	f.updateCalls++
+
+	if password == nil {
+		f.smtpSet = false
+		f.lastSMTPPassword = ""
+
+		return nil
+	}
+
+	f.smtpSet = true
+	f.lastSMTPPassword = *password
+
+	return nil
 }
 
 // fakeAccounts implements AccountStore over in-memory values (the cache it backs
@@ -137,6 +167,20 @@ type fakeWorkers struct {
 	exec      func(*worker.Job) worker.JobResult
 	submitErr error
 	jobs      []*worker.Job
+	// smtpUpdates records SetSMTPCredentials calls (025).
+	smtpPassword string
+	smtpSet      bool
+	smtpUpdates  int
+}
+
+// SetSMTPCredentials records a live-worker credential change (025).
+func (f *fakeWorkers) SetSMTPCredentials(_ int64, password string, set bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.smtpPassword = password
+	f.smtpSet = set
+	f.smtpUpdates++
 }
 
 func (f *fakeWorkers) Touch(userID int64) {

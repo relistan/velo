@@ -24,6 +24,7 @@ const session: SessionResponse = {
     theme: "system",
     shortcuts: true,
   },
+  smtpCredentialsSet: false,
 };
 
 function signedInApp(api: FakeApi, clock: FakeClock) {

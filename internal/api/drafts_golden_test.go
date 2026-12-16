@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hexops/autogold/v2"
 
@@ -110,4 +111,60 @@ func TestUploadGolden(t *testing.T) {
 
 	autogold.ExpectFile(t, autogold.Raw(string(out)+"\n"),
 		autogold.Dir("../../testdata/api"), autogold.Name("upload"))
+}
+
+// goldenSendServer builds a server whose worker answers a send with a fixed id
+// and deadline.
+func goldenSendServer(t *testing.T) http.Handler {
+	t.Helper()
+
+	accounts := &fakeAccounts{
+		user: store.User{
+			ID:           42,
+			Key:          store.UserKey{IMAPHost: "imap.example.test", IMAPPort: 993, Username: addrForDraftTest("ann")},
+			IMAPSecurity: "tls",
+		},
+		settings: store.DefaultSettings(),
+		paths:    store.NewPaths(t.TempDir()),
+	}
+
+	workers := &fakeWorkers{exec: func(*worker.Job) worker.JobResult {
+		return worker.JobResult{Send: &worker.SendResult{
+			SendID:   "golden-send",
+			Deadline: time.Unix(fixedSeedTime+5, 0).UTC(),
+		}}
+	}}
+
+	return newTestServer(Deps{Auth: &fakeAuth{userID: 42}, Accounts: accounts, Workers: workers})
+}
+
+// TestSendGolden pins POST /api/drafts/{key}/send (025, SPEC §12.3). 026/027's
+// compose UI replays it; the send route is not wired into the SPA's FakeApi until
+// then (plan-review note 5).
+func TestSendGolden(t *testing.T) {
+	t.Parallel()
+
+	h := goldenSendServer(t)
+
+	reqBody := `{"to":[{"name":"Bob","addr":"` + addrForDraftTest("bob") + `"}],` +
+		`"subject":"Hello","body":{"html":"<p>Hi</p>"},"full":true}`
+
+	rec := authedRequest(t, h, http.MethodPost, "/api/drafts/k1/send", reqBody, mutationHeaders())
+
+	record := goldenRecord{
+		Method:      http.MethodPost,
+		Path:        "/api/drafts/k1/send",
+		Request:     json.RawMessage(reqBody),
+		Status:      rec.Code,
+		ContentType: rec.Header().Get("Content-Type"),
+		Response:    json.RawMessage(rec.Body.String()),
+	}
+
+	out, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal golden record: %v", err)
+	}
+
+	autogold.ExpectFile(t, autogold.Raw(string(out)+"\n"),
+		autogold.Dir("../../testdata/api"), autogold.Name("send"))
 }

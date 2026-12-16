@@ -46,10 +46,16 @@ type Message struct {
 	Subject     string
 	Body        Body
 
-	MessageID   string
-	InReplyTo   string
-	References  []string
-	Attachments []Attachment
+	MessageID  string
+	InReplyTo  string
+	References []string
+	// ForwardedFrom is the original message's Message-ID when this is a forward
+	// (SPEC §12.4). It rides the draft as an X-Velo-Forwarded-From header so a
+	// reopened draft still knows its origin, and it is what the worker resolves
+	// to flag $Forwarded on the original when the message is sent. It is never
+	// written to the Sent copy's threading headers.
+	ForwardedFrom string
+	Attachments   []Attachment
 }
 
 // IDSource supplies the two identifiers Build cannot invent deterministically:
@@ -71,6 +77,11 @@ type Options struct {
 
 	// IncludeBcc emits Bcc on the built message (the Drafts and Sent copies).
 	IncludeBcc bool
+	// IncludeForwardedFrom emits the draft-only X-Velo-Forwarded-From header that
+	// records a forward's origin. It is set for the Drafts copy so a parse-back
+	// can recover it; the wire and Sent copies carry In-Reply-To/References
+	// instead and never this header.
+	IncludeForwardedFrom bool
 	// OmitAttachments builds the message without its attachments (autosave when
 	// over draft_autosave_mb).
 	OmitAttachments bool
@@ -130,6 +141,12 @@ type ReplyOptions struct {
 type ForwardOptions struct {
 	From Address
 }
+
+// headerForwardedFrom is the draft-only header that records a forward's origin
+// Message-ID (SPEC §12.4). It is not a standard threading header: a forward is
+// not a reply, so the original gets $Forwarded rather than the thread gaining a
+// reply edge.
+const headerForwardedFrom = "X-Velo-Forwarded-From"
 
 // Validation errors. Each returns a zero Built.
 var (

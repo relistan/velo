@@ -270,7 +270,7 @@ func (s *server) fetchPart(
 	r *http.Request, user store.User, authed auth.Authenticated, id int64, part string,
 ) (worker.JobResult, error) {
 	ensure := func(ctx context.Context) error {
-		return s.deps.Workers.Ensure(ctx, startParams(user, authed))
+		return s.deps.Workers.Ensure(ctx, s.startParams(user, authed))
 	}
 
 	res, err := s.deps.Workers.Submit(r.Context(), user.ID, worker.NewFetchPartJob(id, part), ensure)

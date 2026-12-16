@@ -132,7 +132,7 @@ func (s *server) parseDetailView(w http.ResponseWriter, r *http.Request) (store.
 func (s *server) submitMarkRead(user store.User, authed auth.Authenticated, ids []int64) {
 	j := worker.NewMarkReadJob(ids)
 	ensure := func(ctx context.Context) error {
-		return s.deps.Workers.Ensure(ctx, startParams(user, authed))
+		return s.deps.Workers.Ensure(ctx, s.startParams(user, authed))
 	}
 
 	go func() {

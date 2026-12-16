@@ -149,7 +149,7 @@ func (s *server) submit(
 	w http.ResponseWriter, r *http.Request, sess authResult, user store.User, j *worker.Job,
 ) (worker.JobResult, bool) {
 	ensure := func(ctx context.Context) error {
-		return s.deps.Workers.Ensure(ctx, startParams(user, sess.auth))
+		return s.deps.Workers.Ensure(ctx, s.startParams(user, sess.auth))
 	}
 
 	res, err := s.deps.Workers.Submit(r.Context(), user.ID, j, ensure)

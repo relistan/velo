@@ -13,6 +13,7 @@ import (
 
 	"velo/internal/events"
 	"velo/internal/imapc"
+	"velo/internal/smtpc"
 	"velo/internal/store"
 )
 
@@ -77,6 +78,17 @@ type Config struct {
 	// the test harness injects testsupport.Random so tests take the production
 	// path.
 	Rand io.Reader
+	// SMTPDialer is the submission boundary the outbox sends through (025,
+	// SPEC §12.3). nil refuses every send with a transport failure, so a worker
+	// without submission wired still files nothing and never panics.
+	SMTPDialer smtpc.Dialer
+	// SMTPAuth is the operator's smtp.auth policy: whether the operator's
+	// default endpoint authenticates (a user's own server always does). false
+	// means a trusted internal relay that takes no credentials (SPEC §4).
+	SMTPAuth bool
+	// SMTPSavesSent is the operator's smtp.saves_sent policy: "auto", "true" or
+	// "false" (SPEC §12.4).
+	SMTPSavesSent string
 }
 
 // StartParams is what a sign-in hands the manager to start a worker (SPEC §5.2,
@@ -88,6 +100,16 @@ type StartParams struct {
 	IMAP         imapc.Config
 	Capabilities imapc.Capabilities
 	Password     func() (string, error)
+	// SMTP is the submission endpoint the outbox dials (025, SPEC §12.3). The
+	// API fills it from the user row, resolving the operator default when the row
+	// carries none.
+	SMTP smtpc.Config
+	// SMTPPassword returns this session's separate SMTP password, or ("", nil)
+	// for same-as-IMAP (SPEC §5.6). nil means same-as-IMAP.
+	SMTPPassword func() (string, error)
+	// SMTPPasswordSet reports whether this session carries a separate SMTP
+	// password, so the worker knows whether to prefer it over the IMAP one.
+	SMTPPasswordSet bool
 }
 
 // Manager owns one worker per user (SPEC §7). Ensure coalesces duplicate starts
@@ -142,6 +164,13 @@ func (m *Manager) Ensure(ctx context.Context, p StartParams) error {
 			delete(m.workers, p.UserID)
 		default:
 			m.mu.Unlock()
+
+			// A live worker is not restarted, so a start that carries a separate
+			// sending password (a second sign-in, or the first request after one)
+			// must hand it to the running worker or every send would keep using
+			// the IMAP password (SPEC §5.6, review B1). It runs outside the lock
+			// because reading the secret may reach the vault.
+			existing.adoptStart(p)
 
 			return nil
 		}
@@ -205,8 +234,17 @@ func (m *Manager) Stop(ctx context.Context, userID int64) error {
 	return w.stop(ctx)
 }
 
-// Close stops and joins every worker. It is safe to call more than once.
+// Close stops and joins every worker. It is safe to call more than once. The
+// workers' final flush is bounded by a fresh shutdown budget (or by the drain
+// deadline already spent, if nothing is left), never by a wedged submission
+// endpoint, so Close returns within the §17 budget (review B2).
 func (m *Manager) Close() error {
+	return m.CloseWithin(context.Background(), shutdownFlushTimeout)
+}
+
+// CloseWithin stops and joins every worker, giving their final pending-send flush
+// at most budget (less whatever ctx already accounts for) and waiting at most ctx.
+func (m *Manager) CloseWithin(ctx context.Context, budget time.Duration) error {
 	m.mu.Lock()
 
 	if m.closed {
@@ -226,15 +264,63 @@ func (m *Manager) Close() error {
 
 	m.mu.Unlock()
 
+	// One bounded context per worker carries its final flush budget; the cancels
+	// run after every worker is joined so a timer watcher never outlives Close.
+	cancels := make([]context.CancelFunc, 0, len(workers))
+
 	for _, w := range workers {
+		flushCtx, cancel := boundedContext(ctx, m.cfg.Clock, budget)
+		cancels = append(cancels, cancel)
+
+		w.setCloseFlushContext(flushCtx)
 		w.cancel()
 	}
 
+	defer func() {
+		for _, cancel := range cancels {
+			cancel()
+		}
+	}()
+
 	for _, w := range workers {
-		<-w.done
+		select {
+		case <-w.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 
 	return nil
+}
+
+// FlushSends asks every live worker to submit its pending sends now, before exit
+// (SPEC §12.3, §17). It waits for each within ctx. A worker with no pending sends
+// returns immediately. It must be called before Close.
+func (m *Manager) FlushSends(ctx context.Context) {
+	m.mu.Lock()
+
+	workers := make([]*worker, 0, len(m.workers))
+	for _, w := range m.workers {
+		workers = append(workers, w)
+	}
+
+	m.mu.Unlock()
+
+	for _, w := range workers {
+		w.flushAsync(ctx)
+	}
+}
+
+// SetSMTPCredentials updates a live worker's in-memory SMTP password so a change
+// takes effect without a restart (SPEC §5.6). It is a no-op when no worker is
+// live, because the next start reads the session's new sealed secret.
+func (m *Manager) SetSMTPCredentials(userID int64, password string, set bool) {
+	w := m.liveWorker(userID)
+	if w == nil {
+		return
+	}
+
+	w.setSMTPPassword(password, set)
 }
 
 // count reports the number of tracked workers. It exists for tests in this
@@ -335,6 +421,8 @@ func cloneJob(j *Job) *Job {
 	clone.UndoID = j.UndoID
 	clone.Draft = j.Draft
 	clone.DraftClaim = j.DraftClaim
+	clone.SendDelay = j.SendDelay
+	clone.SendID = j.SendID
 
 	return clone
 }

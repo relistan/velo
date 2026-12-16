@@ -200,3 +200,33 @@ func (v *Velo) DeleteOtherSessions(ctx context.Context, userID int64, keep []byt
 
 	return nil
 }
+
+// UpdateSessionSMTP replaces (or, when blob is nil, clears) one session's sealed
+// SMTP secret, leaving its id, key, expiry and IMAP secret untouched (SPEC §5.6:
+// "Update in Settings changes the credentials for the current session only").
+// The store does not interpret the blob: the vault sealed it under the session's
+// key, and only that session's cookie can open it. An unknown id yields
+// ErrNotFound.
+func (v *Velo) UpdateSessionSMTP(ctx context.Context, idHash []byte, blob []byte) error {
+	var smtp any
+	if blob != nil {
+		smtp = blob
+	}
+
+	res, err := v.db.ExecContext(ctx,
+		`UPDATE sessions SET smtp_secret = ? WHERE id_hash = ?`, smtp, idHash)
+	if err != nil {
+		return fmt.Errorf("store: update session smtp: %w", err)
+	}
+
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: update session smtp: %w", err)
+	}
+
+	if n == 0 {
+		return fmt.Errorf("store: update session smtp: %w", ErrNotFound)
+	}
+
+	return nil
+}

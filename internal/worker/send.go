@@ -1,0 +1,820 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"velo/internal/compose"
+	"velo/internal/events"
+	"velo/internal/imapc"
+	"velo/internal/smtpc"
+	"velo/internal/store"
+)
+
+// This file is the outbox and send executor (025, SPEC §12.3, §12.4, §5.6, §17).
+// A send is three steps that must never drift apart: the draft is saved to the
+// server first (P1), the message is armed on the worker loop with an Undo Send
+// deadline, and at the deadline it is submitted over SMTP (off the loop) and then
+// filed (on the loop, so the cache stays single-writer): the Sent copy, the
+// \Answered/$Forwarded flag on the original, the verified draft delete and the
+// recipient counters.
+//
+// A refusal sends nothing and keeps the draft; a crash during the window loses
+// the outbox but never the draft or a double send (SPEC §12.3).
+
+// Send sentinels the API classifies to its closed error codes.
+var (
+	// ErrSendNotFound reports an undo for an unknown, already-submitted or
+	// expired send id (SPEC §12.3).
+	ErrSendNotFound = errors.New("worker: send not found")
+	// ErrSendNoRecipients reports a send with no To/Cc/Bcc address, a malformed
+	// request rather than a server failure (plan-review note 9).
+	ErrSendNoRecipients = errors.New("worker: send has no recipients")
+)
+
+// shutdownFlushTimeout bounds a whole shutdown flush, sends and joining included.
+// It is short on purpose: the §17 budget is 30 s for the entire drain (HTTP
+// requests, streams and sends), and a draft kept beside an unsent message is the
+// safe outcome (SPEC §12.3).
+const shutdownFlushTimeout = 10 * time.Second
+
+// The §12.4 filing policy values, mirroring config.smtp.saves_sent.
+const (
+	// SavesSentAuto files sent mail only for a server without X-GM-EXT-1.
+	SavesSentAuto = "auto"
+	// SavesSentAlways always files sent mail.
+	SavesSentAlways = "true"
+	// SavesSentNever never files sent mail.
+	SavesSentNever = "false"
+)
+
+// Safe failure texts the worker publishes (P2: the server's own text never
+// forwards). The API and SPA only ever show these.
+const (
+	sendFailedGeneric  = "The mail server couldn't send this message. It's still in Drafts."
+	sendFailedAuth     = "Sending is blocked: the mail server refused your sending password. It's still in Drafts."
+	sendFailedTooLarge = "This message is too large for the mail server. It's still in Drafts."
+)
+
+// SendResult is a send job's reply: the id an undo targets and the instant the
+// message will be submitted (now + the user's Undo Send delay).
+type SendResult struct {
+	SendID   string
+	Deadline time.Time
+}
+
+// outboxEntry is one armed send: the two built messages (no-Bcc wire copy and
+// Bcc-bearing Sent copy sharing one Message-ID), the envelope, the draft copy to
+// delete and the original to flag. It is owned by the loop goroutine until it is
+// dispatched to a sender goroutine.
+type outboxEntry struct {
+	id       string
+	deadline time.Time
+	// wire is the no-Bcc message sent over SMTP; sent is the Bcc-bearing copy
+	// filed to Sent (both share messageID, SPEC §12.3/§12.4).
+	wire      []byte
+	sent      []byte
+	messageID string
+	from      string
+	envelope  []string
+	// draft is the server copy a successful send deletes.
+	draft DraftIdentity
+	// inReplyTo is the message this replies to; forwardedFrom is the message
+	// this forwards. forwardedFrom wins the $Forwarded flag (SPEC §12.4).
+	inReplyTo     string
+	forwardedFrom string
+	// recipients are the To+Cc addresses counted as sent contacts when no Sent
+	// copy is filed (the filed copy is counted by ingest, avoiding a double
+	// bump).
+	recipients []store.Address
+	// submitted marks an entry already handed to a sender goroutine, so a
+	// shutdown flush never double-submits it.
+	submitted bool
+}
+
+// sendOutcome is a finished submission, delivered to the loop to file.
+type sendOutcome struct {
+	entry *outboxEntry
+	err   error
+}
+
+// sendJob performs the P1 save, builds the two messages, appends the draft copy
+// and arms the deadline on the outbox. It returns {send_id, deadline} before any
+// SMTP transaction (plan-review note 10).
+func (w *worker) sendDraft(ctx context.Context, d *DraftSave, delay time.Duration) JobResult {
+	if d == nil {
+		return JobResult{Err: ErrInvalidAction}
+	}
+
+	if len(d.Message.To)+len(d.Message.Cc)+len(d.Message.Bcc) == 0 {
+		return JobResult{Err: ErrSendNoRecipients}
+	}
+
+	attachments, err := w.resolveDraftUploads(d.Attachments)
+	if err != nil {
+		return JobResult{Err: err}
+	}
+
+	// The draft copy keeps Bcc and every attachment (a later open shows the full
+	// draft); the wire copy drops Bcc; the Sent copy keeps it. All three must
+	// share one Message-ID (SPEC §12.4), so the draft is built first and its id is
+	// pinned for the other two: a per-build source would otherwise mint three
+	// different ids and the verified draft delete would never match.
+	draftBuilt, err := w.buildMessage(d, attachments, true, true, "")
+	if err != nil {
+		return JobResult{Err: err}
+	}
+
+	wireBuilt, err := w.buildMessage(d, attachments, false, false, draftBuilt.MessageID)
+	if err != nil {
+		return JobResult{Err: err}
+	}
+
+	sentBuilt, err := w.buildMessage(d, attachments, true, false, draftBuilt.MessageID)
+	if err != nil {
+		return JobResult{Err: err}
+	}
+
+	var saved DraftResult
+
+	err = w.withForeground(ctx, func(sess imapc.Session) error {
+		folder, ferr := w.ensureDraftsFolder(ctx, sess)
+		if ferr != nil {
+			return ferr
+		}
+
+		res, aerr := w.appendDraftCopy(ctx, sess, folder.Name, draftBuilt, d.Replace)
+		if aerr != nil {
+			return aerr
+		}
+
+		saved = res
+
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrDraftUploadMissing) || errors.Is(err, ErrDraftUploadInvalid) ||
+			errors.Is(err, ErrInvalidAction) {
+			return JobResult{Err: err}
+		}
+
+		return JobResult{Err: classifyFolderError(err)}
+	}
+
+	entry := &outboxEntry{
+		id:            w.mintActionID(),
+		deadline:      w.cfg.Clock.Now().Add(delay),
+		wire:          wireBuilt.Raw,
+		sent:          sentBuilt.Raw,
+		messageID:     draftBuilt.MessageID,
+		from:          d.Message.From.Addr,
+		envelope:      envelopeRecipients(d.Message),
+		draft:         DraftIdentity{UID: saved.UID, UIDValidity: saved.UIDValidity, MessageID: draftBuilt.MessageID},
+		inReplyTo:     strings.Trim(d.Message.InReplyTo, "<>"),
+		forwardedFrom: strings.Trim(d.Message.ForwardedFrom, "<>"),
+		recipients:    sentRecipients(d.Message),
+	}
+
+	w.outbox[entry.id] = entry
+
+	w.requestSync()
+
+	return JobResult{Send: &SendResult{SendID: entry.id, Deadline: entry.deadline}}
+}
+
+// undoSend cancels an armed send before its deadline and returns the draft
+// identity to reopen. After the deadline (already dispatched), or for an unknown
+// id, it is ErrSendNotFound (SPEC §12.3).
+func (w *worker) undoSend(sendID string) JobResult {
+	entry, ok := w.outbox[sendID]
+	if !ok || entry.submitted {
+		return JobResult{Err: ErrSendNotFound}
+	}
+
+	delete(w.outbox, sendID)
+
+	return JobResult{Send: &SendResult{SendID: sendID}, DraftIdentity: &entry.draft}
+}
+
+// buildMessage builds one representation with the shared identity and clock. The
+// draft uses IncludeBcc and carries the forward-origin header; the wire copy drops
+// Bcc; the Sent copy keeps Bcc but drops the draft-only forward header.
+func (w *worker) buildMessage(
+	d *DraftSave, attachments []compose.Attachment, includeBcc, includeForwarded bool, messageID string,
+) (compose.Built, error) {
+	m := d.Message
+	m.MessageID = messageID
+	if messageID == "" {
+		m.MessageID = d.MessageID
+	}
+
+	m.Attachments = attachments
+
+	return compose.Build(m, compose.Options{
+		Now:                  w.cfg.Clock.Now(),
+		IDs:                  w.ids,
+		IncludeBcc:           includeBcc,
+		IncludeForwardedFrom: includeForwarded,
+		AttachmentMaxBytes:   w.cfg.AttachmentMaxBytes,
+	})
+}
+
+// envelopeRecipients flattens To, Cc and Bcc into the SMTP envelope (the wire
+// body carries no Bcc, so Bcc recipients exist only here, SPEC §12.3).
+func envelopeRecipients(m compose.Message) []string {
+	out := make([]string, 0, len(m.To)+len(m.Cc)+len(m.Bcc))
+
+	for _, a := range append(append(append([]compose.Address{}, m.To...), m.Cc...), m.Bcc...) {
+		if a.Addr != "" {
+			out = append(out, a.Addr)
+		}
+	}
+
+	return out
+}
+
+// sentRecipients is the To+Cc set counted as sent contacts (§12.4: "To+Cc
+// counted").
+func sentRecipients(m compose.Message) []store.Address {
+	out := make([]store.Address, 0, len(m.To)+len(m.Cc))
+
+	for _, a := range append(append([]compose.Address{}, m.To...), m.Cc...) {
+		if a.Addr != "" {
+			out = append(out, store.Address{Name: a.Name, Addr: a.Addr})
+		}
+	}
+
+	return out
+}
+
+// dispatchDueSends hands every due entry to a sender goroutine, off the loop, so
+// a slow server cannot stall IMAP (SPEC §12.3, plan §3). The entry is marked
+// submitted first so a shutdown flush skips it. It runs only on the loop
+// goroutine.
+func (w *worker) dispatchDueSends(now time.Time) {
+	for _, entry := range w.outbox {
+		if entry.submitted || now.Before(entry.deadline) {
+			continue
+		}
+
+		entry.submitted = true
+
+		w.sendWG.Add(1)
+
+		go func(e *outboxEntry) {
+			defer w.sendWG.Done()
+
+			err := w.submit(e, w.ctx)
+
+			select {
+			case w.sendDone <- sendOutcome{entry: e, err: err}:
+				select {
+				case w.sendNotify <- struct{}{}:
+				default:
+				}
+			case <-w.done:
+			}
+		}(entry)
+	}
+}
+
+// finishSend files a successfully submitted message on the loop, or keeps the
+// draft and publishes the failure. Every path removes the entry and publishes a
+// terminal `send` event.
+func (w *worker) finishSend(ctx context.Context, out sendOutcome) {
+	entry := out.entry
+
+	delete(w.outbox, entry.id)
+
+	if out.err != nil {
+		w.publishSendFailure(entry, out.err)
+
+		return
+	}
+
+	w.fileSent(ctx, entry)
+
+	w.publish(events.Event{Name: events.NameSend, Data: events.Send{
+		SendID: entry.id, State: "sent",
+	}})
+
+	w.requestSync()
+}
+
+// publishSendFailure publishes the safe failure reason for a refused send and
+// leaves the draft in place (SPEC §12.3, §18).
+func (w *worker) publishSendFailure(entry *outboxEntry, err error) {
+	w.publish(events.Event{Name: events.NameSend, Data: events.Send{
+		SendID: entry.id, State: "failed", Message: sendFailureMessage(err),
+	}})
+}
+
+// sendFailureMessage maps a submission sentinel to a fixed, safe text (P2).
+func sendFailureMessage(err error) string {
+	switch {
+	case errors.Is(err, smtpc.ErrAuthFailed), errors.Is(err, smtpc.ErrNoAuth):
+		return sendFailedAuth
+	case errors.Is(err, smtpc.ErrTooLarge):
+		return sendFailedTooLarge
+	default:
+		return sendFailedGeneric
+	}
+}
+
+// submit opens one SMTP connection, checks the wire size against the advertised
+// SIZE, authenticates when required and submits the transaction. It runs on a
+// sender goroutine, never the loop.
+func (w *worker) submit(entry *outboxEntry, ctx context.Context) error {
+	if w.cfg.SMTPDialer == nil {
+		return smtpc.ErrTransport
+	}
+
+	sess, err := w.cfg.SMTPDialer.Open(ctx, w.params.SMTP)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = sess.Close() }()
+
+	if maxSize := sess.MaxSize(); maxSize > 0 && int64(len(entry.wire)) > maxSize {
+		return smtpc.ErrTooLarge
+	}
+
+	sub := smtpc.Submission{From: entry.from, To: entry.envelope, Raw: entry.wire}
+
+	if w.smtpAuthRequired() {
+		user, pass, ok := w.smtpCredentials()
+		if !ok {
+			return smtpc.ErrNoAuth
+		}
+
+		sub.Auth = true
+		sub.Username = user
+		sub.Password = pass
+	}
+
+	return sess.Submit(ctx, sub)
+}
+
+// smtpAuthRequired reports whether this endpoint must authenticate: always for a
+// user's own server, and for the operator's default only when smtp.auth is set.
+func (w *worker) smtpAuthRequired() bool {
+	return w.cfg.SMTPAuth || !w.params.SMTP.Trusted
+}
+
+// smtpCredentials returns the submission username and password. A separate SMTP
+// password set on this session wins; otherwise the IMAP credentials are used
+// (SPEC §5.6). ok is false when the IMAP password cannot be read.
+func (w *worker) smtpCredentials() (string, string, bool) {
+	user := w.params.UserKey.Username
+
+	w.smtpMu.Lock()
+	separate := w.smtpPassword
+	set := w.smtpSet
+	w.smtpMu.Unlock()
+
+	if set {
+		return user, separate, true
+	}
+
+	if w.params.Password == nil {
+		return "", "", false
+	}
+
+	pass, err := w.params.Password()
+	if err != nil {
+		return "", "", false
+	}
+
+	return user, pass, true
+}
+
+// setSMTPPassword replaces (or clears) the worker's in-memory SMTP password, so
+// PUT/DELETE /api/smtp_credentials takes effect without a restart while other
+// browsers keep their sealed copy until next sign-in (SPEC §5.6).
+func (w *worker) setSMTPPassword(password string, set bool) {
+	w.smtpMu.Lock()
+	w.smtpPassword = password
+	w.smtpSet = set
+	w.smtpMu.Unlock()
+}
+
+// adoptStart hands a live worker the separate sending password a later start
+// carries, so a sign-in or first-request Ensure whose worker is already running
+// still sends with the right credential rather than the IMAP password (SPEC §5.6,
+// review B1). It only ever upgrades: a start without a separate password leaves
+// the running worker alone, because clearing one is the credentials route's job
+// and an omitted field must not silently drop a configured password.
+func (w *worker) adoptStart(p StartParams) {
+	if !p.SMTPPasswordSet || p.SMTPPassword == nil {
+		return
+	}
+
+	pass, err := p.SMTPPassword()
+	if err != nil {
+		w.log.Warn("worker: smtp password unavailable", "user_hash", w.hash)
+
+		return
+	}
+
+	w.setSMTPPassword(pass, true)
+}
+
+// fileSent performs §12.4's after-send work on the loop: the Sent copy (unless
+// the server files it), the \Answered/$Forwarded flag on the original, the
+// verified draft delete and, when nothing is filed, the recipient counters. A
+// step that fails is logged and skipped: the message is already delivered, so a
+// stale draft or an unflagged original is acceptable while a second send is not
+// (SPEC §12.3).
+func (w *worker) fileSent(ctx context.Context, entry *outboxEntry) {
+	filed := false
+
+	err := w.withForeground(ctx, func(sess imapc.Session) error {
+		if w.shouldFileSent(sess) {
+			if ferr := w.appendSentCopy(ctx, sess, entry); ferr != nil {
+				w.log.Warn("worker: file sent copy", "user_hash", w.hash, "error", ferr)
+			} else {
+				filed = true
+			}
+		}
+
+		w.flagOriginal(ctx, sess, entry)
+		w.deleteSentDraft(ctx, sess, entry)
+
+		return nil
+	})
+	if err != nil {
+		w.log.Warn("worker: after-send filing", "user_hash", w.hash, "error", err)
+	}
+
+	// The filed Sent copy is counted by ingest when it is read back (folder
+	// direction, once per Message-ID), so only the unfiled case is counted here,
+	// which avoids a double bump (P1).
+	if !filed && len(entry.recipients) > 0 {
+		if rerr := w.cache.RecordAddresses(ctx, entry.recipients, true, w.cfg.Clock.Now()); rerr != nil {
+			w.log.Warn("worker: record sent addresses", "user_hash", w.hash, "error", rerr)
+		}
+	}
+}
+
+// shouldFileSent applies saves_sent against the live session's capabilities
+// (plan-review note 2): "auto" files unless the server is Gmail (X-GM-EXT-1),
+// which files its own.
+func (w *worker) shouldFileSent(sess imapc.Session) bool {
+	switch w.cfg.SMTPSavesSent {
+	case SavesSentAlways:
+		return true
+	case SavesSentNever:
+		return false
+	default:
+		return !hasRawCap(sess.Capabilities().Raw, "X-GM-EXT-1")
+	}
+}
+
+// appendSentCopy APPENDs the Bcc-bearing message to the Sent folder with \Seen. A
+// mailbox with no Sent role is skipped (nothing to file into).
+func (w *worker) appendSentCopy(ctx context.Context, sess imapc.Session, entry *outboxEntry) error {
+	folders, err := w.cache.Folders(ctx)
+	if err != nil {
+		return err
+	}
+
+	name := ""
+
+	for _, f := range folders {
+		if f.Role != nil && *f.Role == store.RoleSent {
+			name = f.Name
+			break
+		}
+	}
+
+	if name == "" {
+		return nil
+	}
+
+	if _, err := sess.Append(ctx, name, entry.sent, []imapc.Flag{imapc.FlagSeen}, w.cfg.Clock.Now()); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// flagOriginal sets \Answered (a reply) or $Forwarded (a forward) on every cached
+// copy of the original. A missing original is fine; an already-answered reply is
+// skipped (plan §3). $Forwarded is set only where the folder permits keywords
+// (SPEC §8.4, §12.4).
+func (w *worker) flagOriginal(ctx context.Context, sess imapc.Session, entry *outboxEntry) {
+	target := entry.forwardedFrom
+	flag := imapc.Flag("$Forwarded")
+
+	if target == "" {
+		target = entry.inReplyTo
+		flag = imapc.FlagAnswered
+	}
+
+	if target == "" {
+		return
+	}
+
+	copies, err := w.cache.MessagesByMessageID(ctx, target)
+	if err != nil {
+		return
+	}
+
+	for _, cp := range copies {
+		// Never re-flag a message already marked in the foldered copy. \Answered is
+		// a system flag; $Forwarded is a keyword, which the cache stores in a
+		// separate column, so each list is checked for its own case.
+		if msg, merr := w.cache.Message(ctx, cp.ID); merr == nil && flagPresent(msg, string(flag)) {
+			continue
+		}
+
+		data, serr := sess.Select(ctx, cp.Folder, nil)
+		if serr != nil {
+			continue
+		}
+
+		if string(flag) == "$Forwarded" && !keywordPermitted(data) {
+			continue
+		}
+
+		if serr := sess.Store(ctx, imapc.UIDs(imapc.UID(cp.UID)), imapc.FlagOpAdd, []imapc.Flag{flag}); serr != nil {
+			continue
+		}
+
+		_ = w.cache.UpdateFlags(ctx, []int64{cp.ID}, true, []string{string(flag)})
+	}
+}
+
+// keywordPermitted reports whether a SELECT's permanent flags allow an arbitrary
+// keyword (\*).
+func keywordPermitted(data imapc.SelectData) bool {
+	for _, f := range data.PermanentFlags {
+		if f == imapc.FlagWildcard {
+			return true
+		}
+	}
+
+	return false
+}
+
+// deleteSentDraft deletes the draft copy this send appended, using the same
+// verified-delete rule as a save (SPEC §12.1): a vanished or changed copy is left
+// alone.
+func (w *worker) deleteSentDraft(ctx context.Context, sess imapc.Session, entry *outboxEntry) {
+	if entry.draft.UID == 0 {
+		return
+	}
+
+	folders, err := w.cache.Folders(ctx)
+	if err != nil {
+		return
+	}
+
+	name := ""
+
+	for _, f := range folders {
+		if f.Role != nil && *f.Role == store.RoleDrafts {
+			name = f.Name
+			break
+		}
+	}
+
+	if name == "" {
+		return
+	}
+
+	if _, err := w.deleteReplacedDraft(ctx, sess, name, entry.draft, entry.messageID); err != nil {
+		w.log.Warn("worker: delete sent draft", "user_hash", w.hash, "error", err)
+	}
+}
+
+// flagPresent reports whether a cached message already carries flag. A system
+// flag (\Answered) lives in the flags column and a keyword ($Forwarded) in the
+// keyword column, so the right list is chosen rather than assuming one holds
+// both (SPEC §8.4).
+func flagPresent(msg store.CachedMessage, flag string) bool {
+	if strings.HasPrefix(flag, `\`) {
+		return flagListHas(msg.Flags, flag)
+	}
+
+	return flagListHas(msg.Keywords, flag)
+}
+
+// flagListHas reports whether list carries want (case-insensitive).
+func flagListHas(list []string, want string) bool {
+	for _, got := range list {
+		if strings.EqualFold(got, want) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// flushRequest asks the loop to submit its pending sends now (a shutdown
+// flush). It carries the caller's budget, so the submit itself — not only the
+// channel hand-off — is bounded: a silent submission endpoint cannot hold the
+// process past the §17 shutdown budget.
+type flushRequest struct {
+	ctx context.Context
+	ack chan struct{}
+}
+
+// flushSendsNow submits every remaining pending send immediately, filing each as
+// it completes (SPEC §12.3: graceful shutdown submits pending sends rather than
+// holding them; a worker stop with sends pending submits now). It runs on the loop
+// during shutdown, so a body it needs is still open. Each submission is bounded by
+// ctx and by shutdownFlushTimeout, so a slow or silent server fails the send (and
+// keeps the draft) instead of hanging the exit; a send that never got its turn is
+// left pending for the next flush. It then joins any in-flight sender goroutines.
+func (w *worker) flushSendsNow(ctx context.Context) {
+	deadlineCtx, cancel := w.flushContext(ctx)
+	defer cancel()
+
+	for _, entry := range w.outbox {
+		if entry.submitted {
+			continue
+		}
+
+		if deadlineCtx.Err() != nil {
+			// The drain budget is spent. Leave the rest pending: the caller either
+			// retries (Manager.FlushSends) or the process is exiting, and a kept
+			// draft is the safe outcome (SPEC §12.3).
+			w.log.Warn("worker: shutdown flush ran out of budget", "user_hash", w.hash)
+
+			break
+		}
+
+		entry.submitted = true
+
+		out := sendOutcome{entry: entry, err: w.submit(entry, deadlineCtx)}
+		w.finishSend(deadlineCtx, out)
+	}
+
+	w.joinSenders(deadlineCtx)
+}
+
+// setCloseFlushContext records Manager.Close's remaining drain budget, so the
+// worker's deferred final flush is bounded by the same deadline as the rest of
+// the shutdown rather than by shutdownFlushTimeout alone (review B2). It is set
+// before the worker is cancelled and read once by run's deferred flush.
+func (w *worker) setCloseFlushContext(ctx context.Context) {
+	w.closeFlushMu.Lock()
+	w.closeFlushCtx = ctx
+	w.closeFlushMu.Unlock()
+}
+
+// closeFlushContext returns the budget Manager.Close handed over, or
+// context.Background() when Close did not set one (a bare Stop or an idle stop),
+// so flushContext falls back to shutdownFlushTimeout.
+func (w *worker) closeFlushContext() context.Context {
+	w.closeFlushMu.Lock()
+	defer w.closeFlushMu.Unlock()
+
+	if w.closeFlushCtx == nil {
+		return context.Background()
+	}
+
+	return w.closeFlushCtx
+}
+
+// flushContext bounds the whole shutdown flush: the caller's deadline when it is
+// sooner, otherwise shutdownFlushTimeout from the injected clock.
+func (w *worker) flushContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return boundedContext(ctx, w.cfg.Clock, shutdownFlushTimeout)
+}
+
+// boundedContext derives a context from parent that ends when parent does or
+// when budget elapses on the injected clock, whichever is sooner. It reads no
+// wall clock (TESTING §4.5) and its watcher goroutine exits on cancel, so callers
+// stay goleak-clean.
+func boundedContext(parent context.Context, clock Clock, budget time.Duration) (context.Context, context.CancelFunc) {
+	if deadline, ok := parent.Deadline(); ok {
+		if remaining := deadline.Sub(clock.Now()); remaining < budget {
+			budget = remaining
+		}
+	}
+
+	if budget <= 0 {
+		// Already spent: a cancelled context whose watcher never starts.
+		ctx, cancel := context.WithCancel(parent)
+		cancel()
+
+		return ctx, func() {}
+	}
+
+	ctx, cancel := context.WithCancel(parent)
+
+	timer := clock.NewTimer(budget)
+
+	go func() {
+		select {
+		case <-timer.Chan():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	return ctx, func() {
+		timer.Stop()
+		cancel()
+	}
+}
+
+// joinSenders waits for in-flight sender goroutines, filing each as it finishes,
+// or gives up when ctx's budget ends so a wedged server cannot outlive shutdown
+// (SPEC §17). It must not run while the loop is also reading sendDone; only the
+// shutdown path calls it.
+func (w *worker) joinSenders(ctx context.Context) {
+	done := make(chan struct{})
+
+	go func() {
+		w.sendWG.Wait()
+		close(done)
+	}()
+
+	for {
+		select {
+		case out := <-w.sendDone:
+			w.finishSend(ctx, out)
+		case <-done:
+			// Drain anything that arrived between Wait returning and this branch.
+			for {
+				select {
+				case out := <-w.sendDone:
+					w.finishSend(ctx, out)
+				default:
+					return
+				}
+			}
+		case <-ctx.Done():
+			// The budget is spent: a sender still running is aborted by the same
+			// deadline on its own submission and publishes its failure.
+			w.log.Warn("worker: shutdown flush incomplete", "user_hash", w.hash)
+
+			return
+		}
+	}
+}
+
+// drainSendDone files every finished submission queued since the last pass and
+// reports whether any did, so the loop can treat the filing as activity and
+// re-run its deadline arithmetic. It runs only on the loop goroutine.
+func (w *worker) drainSendDone() bool {
+	drained := false
+
+	for {
+		select {
+		case out := <-w.sendDone:
+			w.finishSend(w.ctx, out)
+			drained = true
+		default:
+			return drained
+		}
+	}
+}
+
+// nextSendDeadline returns the earliest deadline among entries not yet submitted,
+// or the zero time when none is pending.
+func (w *worker) nextSendDeadline() time.Time {
+	var earliest time.Time
+
+	for _, entry := range w.outbox {
+		if entry.submitted {
+			continue
+		}
+
+		if earliest.IsZero() || entry.deadline.Before(earliest) {
+			earliest = entry.deadline
+		}
+	}
+
+	return earliest
+}
+
+// flushAsync asks the loop to submit pending sends now and waits for it, so
+// Manager.FlushSends is loop-safe. ctx bounds the hand-off *and* the submit; it
+// returns false if ctx ended before the flush acknowledged.
+func (w *worker) flushAsync(ctx context.Context) bool {
+	req := flushRequest{ctx: ctx, ack: make(chan struct{})}
+
+	select {
+	case w.flushCh <- req:
+	case <-w.done:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+
+	select {
+	case <-req.ack:
+		return true
+	case <-w.done:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}

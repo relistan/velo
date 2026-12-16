@@ -101,8 +101,8 @@ type Result struct {
 
 // SignInEvent is handed to OnSignIn after a successful sign-in. It carries the
 // resolved endpoints, capabilities and the decrypted IMAP password so 007/011
-// can start the account worker; it is a hook, not stored, because no store
-// column exists yet and 025 owns the SMTP-credentials migration (SPEC.md §5.6).
+// can start the account worker (SPEC.md §5.6). The resolved SMTP endpoint is
+// also persisted to the user row by SignIn, so a restart start reproduces it.
 //
 // IMAPPassword is the one plaintext credential that crosses this boundary. It
 // is never logged, stored or rendered: String redacts it, so a %v of the event
@@ -120,6 +120,18 @@ type SignInEvent struct {
 	// trusted (it skips the network guard, SPEC §6.3); a user-supplied endpoint
 	// is not. The worker's pool reuses it for reconnects.
 	IMAPTrusted bool
+	// SMTPTrusted mirrors IMAPTrusted for the submission dial: the operator's
+	// default SMTP endpoint is trusted; a user-supplied one is not (§6.3).
+	SMTPTrusted bool
+	// SMTPPassword is the separate sending password this sign-in supplied, or
+	// "" for same-as-IMAP (SPEC §5.6). It is held in memory only, so a worker
+	// started by the sign-in hook authenticates its first send with it rather
+	// than with the IMAP password; String redacts it (TESTING §8.2, P2).
+	SMTPPassword string
+	// SMTPPasswordSet reports whether the sign-in supplied a separate password,
+	// so the worker knows to prefer it over the IMAP one (§5.6). An empty
+	// password therefore means "same as IMAP" only when this is false.
+	SMTPPasswordSet bool
 }
 
 // String renders the event with the password redacted, so a %v of the event
@@ -132,6 +144,7 @@ func (e SignInEvent) String() string {
 		",IMAP:" + e.IMAP.Host +
 		",SMTP:" + e.SMTP.Host +
 		",IMAPPassword:<redacted>" +
+		",SMTPPassword:<redacted>" +
 		"}"
 }
 
@@ -143,6 +156,9 @@ type Store interface {
 		ctx context.Context, key store.UserKey, now time.Time, security string, trusted bool,
 	) (store.User, error)
 	MigrateUser(ctx context.Context, from, to store.UserKey) error
+	// SetUserSMTP persists the resolved submission endpoint on the user row, so
+	// a restart start reproduces the dial (§5.6, §12.3).
+	SetUserSMTP(ctx context.Context, userID int64, host string, port int, security string, trusted bool) error
 }
 
 // Clock is the slice of time the service needs: the current instant and a timer
@@ -230,6 +246,22 @@ func (s *Service) SignIn(ctx context.Context, req Request) (Result, error) {
 		return Result{}, fmt.Errorf("signin: upsert user: %w", err)
 	}
 
+	// Record the resolved evidence for the submission dial so a restart start
+	// reproduces it (§5.6, §12.3). Best-effort: a failure here does not fail the
+	// sign-in, because the worker falls back to the operator default until the
+	// next sign-in retries. The endpoint recorded is the *resolved* one; a user
+	// endpoint records its own host, and a default sign-in records empty so a
+	// later operator-default change still reaches it.
+	var smtpHost string
+	smtpTrusted := true
+
+	if req.SMTP != nil {
+		smtpHost = smtpEp.Host
+		smtpTrusted = false
+	}
+
+	_ = s.store.SetUserSMTP(ctx, user.ID, smtpHost, smtpEp.Port, string(smtpEp.Security), smtpTrusted)
+
 	// Adopt any configured old identity onto this endpoint before the session
 	// starts (SPEC.md §9.1). Best-effort: a failure is idempotent-safe (the
 	// adoption retries on the next sign-in) and must not fail a valid sign-in.
@@ -248,18 +280,35 @@ func (s *Service) SignIn(ctx context.Context, req Request) (Result, error) {
 	s.limit.Succeeded(account, ip)
 
 	if s.OnSignIn != nil {
+		smtpPassword, smtpSet := smtpPasswordOf(req.SMTPPassword)
+
 		s.OnSignIn(ctx, SignInEvent{
-			UserID:       user.ID,
-			Username:     req.Username,
-			IMAP:         imapEp,
-			SMTP:         smtpEp,
-			Capabilities: caps,
-			IMAPPassword: req.Password,
-			IMAPTrusted:  req.IMAP == nil,
+			UserID:          user.ID,
+			Username:        req.Username,
+			IMAP:            imapEp,
+			SMTP:            smtpEp,
+			Capabilities:    caps,
+			IMAPPassword:    req.Password,
+			IMAPTrusted:     req.IMAP == nil,
+			SMTPTrusted:     req.SMTP == nil,
+			SMTPPassword:    smtpPassword,
+			SMTPPasswordSet: smtpSet,
 		})
 	}
 
 	return Result{User: user, Cookie: cookie}, nil
+}
+
+// smtpPasswordOf splits a request's optional separate sending password into the
+// plaintext the sign-in-started worker needs and the flag that says it is set
+// (SPEC §5.6). A nil (or empty) request field means "same as IMAP", so the
+// event carries no secret and the worker falls back to the IMAP password.
+func smtpPasswordOf(p *string) (string, bool) {
+	if p == nil || *p == "" {
+		return "", false
+	}
+
+	return *p, true
 }
 
 // migrate runs any configured [[user_migration]] whose To endpoint equals the
