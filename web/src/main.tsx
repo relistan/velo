@@ -5,6 +5,7 @@ import { realClock } from "./app/clock";
 import { browserEventSource } from "./app/events";
 import { browserNavigation } from "./app/router/navigation";
 import { HttpApiClient } from "./app/api/http";
+import { browserRandom } from "./app/random";
 import "./design/base.css";
 
 // The SPA entry point (SPEC.md §15.1, §21.1). It wires the real dependencies and
@@ -29,6 +30,7 @@ if (root !== null) {
         locale: navigator.language,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         eventSource: browserEventSource,
+        random: browserRandom,
       }}
       // After a successful sign-in the app fetches the session itself; the page
       // need not reload.

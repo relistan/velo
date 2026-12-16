@@ -18,6 +18,10 @@ import type {
   ThreadsResponse,
 } from "../api/types";
 import type { Clock } from "../clock";
+import type { RandomSource } from "../random";
+import { createComposeStore, type ComposeSeed, type ComposeStore } from "../../compose/state";
+import { seedForward, seedReply } from "../../compose/seed";
+import type { DetailMessage } from "../api/types";
 import { eventNames, type EventSourceFactory, type EventSourceLike } from "../events";
 import { createToastStore, type Toast } from "../toast/toasts";
 import { strings } from "../strings";
@@ -60,6 +64,11 @@ export interface ShellDeps {
    * no live events (the pre-020 behaviour), which keeps older tests unchanged.
    */
   readonly eventSource?: EventSourceFactory;
+  /**
+   * random mints compose draft keys (026, TESTING §3.4). When omitted the shell
+   * cannot open a compose window; older tests never do.
+   */
+  readonly random?: RandomSource;
 }
 
 /** The page cache is bounded so a long session does not grow without limit. */
@@ -81,6 +90,14 @@ export interface ShellStore {
   readonly syncProgress: Signal<SyncProgress | null>;
   /** toasts are the bottom-left notifications (SPEC §15.2). */
   readonly toasts: Signal<Toast[]>;
+  /** compose is the one docked compose window, or null when closed (026). */
+  readonly compose: Signal<ComposeStore | null>;
+  /** openCompose opens a new-message window (one at a time). */
+  openCompose(seed?: ComposeSeed): void;
+  /** reply opens a compose window seeded from a conversation message. */
+  replyTo(message: DetailMessage, mode: "reply" | "reply_all" | "forward"): void;
+  /** closeCompose hides the window (used after a discard). */
+  closeCompose(): void;
   /** showToast adds a toast; the caller may attach Undo. */
   showToast(message: string, options?: { tone?: "info" | "error"; undo?: () => void }): number;
   /** dismissToast removes a toast (never throws on an unknown id). */
@@ -129,6 +146,50 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   const detailState = signal<DetailState>({ kind: "loading" });
   const navCollapsed = signal(false);
   const syncProgress = signal<SyncProgress | null>(null);
+
+  // The one docked compose window (026). Opening replaces any existing window;
+  // the window itself owns its state, the shell only holds the reference.
+  const compose = signal<ComposeStore | null>(null);
+
+  const openCompose = (seed: ComposeSeed = { mode: "new" }): void => {
+    if (deps.random === undefined) {
+      return;
+    }
+
+    compose.value = createComposeStore(seed, {
+      api: deps.api,
+      random: deps.random,
+      signature: session.value?.settings.signature ?? "",
+    });
+  };
+
+  const replyTo = (message: DetailMessage, mode: "reply" | "reply_all" | "forward"): void => {
+    const me = session.value?.user.username ?? "";
+    const seed = mode === "forward" ? seedForward(message) : seedReply(message, me, mode === "reply_all");
+
+    openCompose(seed);
+
+    // Fill the quoted/forwarded body from the sanitized original, then splice
+    // the signature below the typed body and above the quote (§15.5).
+    const current = compose.value;
+    if (current === null) {
+      return;
+    }
+
+    void deps.api.messageHTML(message.id).then((bodyHTML) => {
+      void import("../../compose/quote").then((q) => {
+        const quote = mode === "forward" ? q.forwardBlock(quoteOriginal(message, bodyHTML)) :
+          q.replyQuote(quoteOriginal(message, bodyHTML));
+        // The store places the signature below the typed line and above this
+        // quote block (§15.5), so the editor renders it once setContent applies.
+        current.seedQuote(quote);
+      });
+    });
+  };
+
+  const closeCompose = (): void => {
+    compose.value = null;
+  };
 
   const toastStore = createToastStore(deps.clock);
   const toasts = toastStore.toasts;
@@ -640,6 +701,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     navCollapsed,
     syncProgress,
     toasts,
+    compose,
+    openCompose,
+    replyTo,
+    closeCompose,
     showToast,
     dismissToast,
     toggleNav: () => {
@@ -840,4 +905,16 @@ function actionDoneLabel(op: ActionRequest["op"]): string {
     default:
       return strings.actions.moved;
   }
+}
+
+/** quoteOriginal adapts a detail message + its fetched body to the quote module. */
+function quoteOriginal(m: DetailMessage, html: string): import("../../compose/quote").QuoteOriginal {
+  return {
+    from: m.from,
+    to: m.to,
+    cc: m.cc,
+    subject: m.subject,
+    date: new Date(m.date),
+    html,
+  };
 }

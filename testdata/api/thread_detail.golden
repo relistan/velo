@@ -36,6 +36,9 @@
           }
         ],
         "replyTo": "[REDACTED_EMAIL]",
+        "messageId": "m1@test",
+        "inReplyTo": "",
+        "references": [],
         "subject": "Hello there",
         "snippet": "a snippet",
         "date": "2023-11-14T22:15:00Z",
@@ -79,6 +82,9 @@
           }
         ],
         "replyTo": "[REDACTED_EMAIL]",
+        "messageId": "m2@test",
+        "inReplyTo": "",
+        "references": [],
         "subject": "Re: Hello there",
         "snippet": "a snippet",
         "date": "2023-11-14T22:15:00Z",

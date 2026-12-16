@@ -31,6 +31,9 @@ type detailMessageJSON struct {
 	To            []threadParticipant `json:"to"`
 	Cc            []threadParticipant `json:"cc"`
 	ReplyTo       string              `json:"replyTo"`
+	MessageID     string              `json:"messageId"`
+	InReplyTo     string              `json:"inReplyTo"`
+	References    []string            `json:"references"`
 	Subject       string              `json:"subject"`
 	Snippet       string              `json:"snippet"`
 	Date          string              `json:"date"`
@@ -209,6 +212,9 @@ func detailMessageToJSON(m store.DetailMessage) detailMessageJSON {
 		To:            to,
 		Cc:            cc,
 		ReplyTo:       m.ReplyTo,
+		MessageID:     m.MessageID,
+		InReplyTo:     m.InReplyTo,
+		References:    m.References,
 		Subject:       m.Subject,
 		Snippet:       m.Snippet,
 		Date:          formatTime(m.Date),

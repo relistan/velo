@@ -5,6 +5,9 @@ import { describe, expect, it } from "vitest";
 import { FakeApi, type FakeDomainAnswer, type SignInScenario } from "./FakeApi";
 import type {
   ApiError,
+  ContactsResponse,
+  DraftSaveRequest,
+  DraftSaveResponse,
   FolderCreateRequest,
   FolderMutationResponse,
   FolderRenameRequest,
@@ -236,6 +239,63 @@ describe("FakeApi matches the session golden", () => {
     const expected = golden.response as SessionResponse;
 
     expect(await new FakeApi().session()).toEqual(expected);
+  });
+});
+
+describe("FakeApi matches the contacts golden", () => {
+  const contactGoldens = loadGoldens("contacts");
+
+  it("found exactly the contacts golden", () => {
+    expect(contactGoldens.map((g) => g.name).sort()).toEqual(["contacts.golden"]);
+  });
+
+  for (const { name, golden } of contactGoldens) {
+    it(`replays ${name}`, async () => {
+      const query = golden.request as { q: string };
+      const expected = golden.response as ContactsResponse;
+      const api = new FakeApi().onContacts([...expected.contacts]);
+
+      const body = await api.contacts(query.q);
+
+      expect(golden.status).toBe(200);
+      expect(body).toEqual(expected);
+    });
+  }
+});
+
+// The draft-save and send goldens (024/025) are replayed here so a server shape
+// change fails until the web client's wire types follow (026, plan §4).
+describe("FakeApi matches the draft-save and send goldens", () => {
+  const saveGoldens = loadGoldens("draft_save");
+  const sendGoldens = loadGoldens("send");
+
+  it("found the draft_save and send goldens", () => {
+    expect(saveGoldens.map((g) => g.name)).toEqual(["draft_save.golden"]);
+    expect(sendGoldens.map((g) => g.name)).toEqual(["send.golden"]);
+  });
+
+  it("replays the draft-save shape", async () => {
+    const { golden } = saveGoldens[0]!;
+    const request = golden.request as DraftSaveRequest;
+    const expected = golden.response as DraftSaveResponse;
+    const api = new FakeApi();
+
+    const body = await api.saveDraft("k1", { ...request, full: true });
+
+    expect(golden.status).toBe(200);
+    expect(Object.keys(body.draft).sort()).toEqual(Object.keys(expected.draft).sort());
+    expect(body.draft.duplicate).toBe(expected.draft.duplicate);
+  });
+
+  it("replays the send shape", async () => {
+    const { golden } = sendGoldens[0]!;
+    const request = golden.request as DraftSaveRequest;
+    const api = new FakeApi();
+
+    const body = await api.sendDraft("k1", { ...request, full: true });
+
+    expect(golden.status).toBe(200);
+    expect(Object.keys(body).sort()).toEqual(Object.keys(golden.response as object).sort());
   });
 });
 

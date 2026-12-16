@@ -5,6 +5,8 @@ import { FakeApi } from "./FakeApi";
 import { FakeClock } from "./FakeClock";
 import { FakeEventSourceFactory } from "./FakeEventSource";
 import { FakeNavigation } from "./FakeNavigation";
+import { FakeRandom } from "./FakeRandom";
+import type { RandomSource } from "../app/random";
 
 // renderApp wires a fresh app around the fakes for one test (TESTING.md §12.1,
 // §12.2). Each call gets its own FakeApi, FakeClock and FakeNavigation; Testing
@@ -34,6 +36,8 @@ export interface RenderAppOptions {
   readonly timeZone?: string;
   /** Called on a successful sign-in. */
   readonly onSignedIn?: () => void;
+  /** The random source; a fresh FakeRandom is created when omitted (026). */
+  readonly random?: RandomSource;
 }
 
 export interface RenderedApp {
@@ -41,6 +45,7 @@ export interface RenderedApp {
   readonly clock: FakeClock;
   readonly navigation: FakeNavigation;
   readonly eventSource: FakeEventSourceFactory;
+  readonly random: RandomSource;
   readonly deps: Deps;
   readonly onSignedIn: () => void;
   readonly unmount: () => void;
@@ -52,6 +57,7 @@ export function renderApp(options: RenderAppOptions = {}): RenderedApp {
   const clock = options.clock ?? new FakeClock();
   const navigation = options.navigation ?? new FakeNavigation(options.path ?? "/inbox");
   const eventSource = options.eventSource ?? new FakeEventSourceFactory();
+  const random = options.random ?? new FakeRandom();
   const onSignedIn = options.onSignedIn ?? (() => undefined);
   const deps: Deps = {
     api,
@@ -62,9 +68,10 @@ export function renderApp(options: RenderAppOptions = {}): RenderedApp {
     locale: options.locale ?? "en-US",
     timeZone: options.timeZone ?? "UTC",
     eventSource: eventSource.open,
+    random,
   };
 
   const { unmount } = render(<App deps={deps} onSignedIn={onSignedIn} />);
 
-  return { api, clock, navigation, eventSource, deps, onSignedIn, unmount };
+  return { api, clock, navigation, eventSource, random, deps, onSignedIn, unmount };
 }

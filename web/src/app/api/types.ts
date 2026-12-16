@@ -81,6 +81,85 @@ export interface ApiError {
   readonly message: string;
 }
 
+/** One autocomplete result (026, SPEC §12.5). */
+export interface Contact {
+  readonly name: string;
+  readonly addr: string;
+}
+
+/** The GET /api/contacts answer: up to ten ranked matches. */
+export interface ContactsResponse {
+  readonly contacts: Contact[];
+}
+
+/** One recipient on the wire (026, matches the server draft address). */
+export interface DraftAddress {
+  readonly name: string;
+  readonly addr: string;
+}
+
+/** One attachment reference: an upload id with its displayed name and type. */
+export interface DraftAttachment {
+  readonly uploadId: string;
+  readonly name: string;
+  readonly type: string;
+}
+
+/** The compose body (026, matches the server draftBodyJSON). */
+export interface DraftBody {
+  readonly html: string;
+  readonly text?: string;
+  readonly plain?: boolean;
+}
+
+/** The server copy a save supersedes or a discard targets (024). */
+export interface DraftIdentity {
+  readonly uid: number;
+  readonly uidValidity: number;
+  readonly messageId: string;
+}
+
+/** The PUT /api/drafts/{key} body (026, matches the server draftSaveRequest). */
+export interface DraftSaveRequest {
+  readonly messageId?: string;
+  readonly replace?: DraftIdentity;
+  readonly to: DraftAddress[];
+  readonly cc: DraftAddress[];
+  readonly bcc: DraftAddress[];
+  readonly subject: string;
+  readonly body: DraftBody;
+  readonly inReplyTo?: string;
+  readonly references?: string[];
+  readonly forwardedFrom?: string;
+  readonly attachments: DraftAttachment[];
+  readonly full: boolean;
+}
+
+/** The identity the next save must send (024). */
+export interface DraftSaveResponse {
+  readonly draft: {
+    readonly uid: number;
+    readonly uidValidity: number;
+    readonly messageId: string;
+    readonly omittedAttachments: boolean;
+    readonly duplicate: boolean;
+  };
+}
+
+/** The POST /api/drafts/{key}/send answer (025, SPEC §12.3). */
+export interface SendResponse {
+  readonly send_id: string;
+  readonly deadline: string;
+}
+
+/** The POST /api/uploads answer (024). */
+export interface UploadResponse {
+  readonly upload_id: string;
+  readonly name: string;
+  readonly size: number;
+  readonly type: string;
+}
+
 /** The one interface the rest of the app depends on. */
 export interface ApiClient {
   signIn(req: SignInRequest): Promise<SignInResponse>;
@@ -101,6 +180,23 @@ export interface ApiClient {
   partURL(messageId: number, part: string): string;
   /** The raw-message URL, with ?download=1 for the .eml (017). */
   rawURL(messageId: number, download: boolean): string;
+  /**
+   * Fetch a message's sanitized body fragment for quoting (026). It reads the
+   * existing body-iframe document and returns the inner HTML of its body, so the
+   * compose editor seeds a quote from trusted-rendered content, never raw sender
+   * HTML. An error document (or a failed load) yields the empty string.
+   */
+  messageHTML(messageId: number): Promise<string>;
+  /** Autocomplete recipients from the user's contacts (026, SPEC §12.5). */
+  contacts(q: string): Promise<ContactsResponse>;
+  /** Save a draft (026): PUT /api/drafts/{key}; full=true on close/send. */
+  saveDraft(key: string, req: DraftSaveRequest): Promise<DraftSaveResponse>;
+  /** Send a draft (026): POST /api/drafts/{key}/send. */
+  sendDraft(key: string, req: DraftSaveRequest): Promise<SendResponse>;
+  /** Delete a saved draft (026): DELETE /api/drafts/{key} with its identity. */
+  deleteDraft(key: string, identity: DraftIdentity): Promise<void>;
+  /** Upload one attachment file (026): POST /api/uploads. */
+  upload(file: File): Promise<UploadResponse>;
   /** Plan and execute a mailbox action, returning the minted action id (021). */
   performAction(req: ActionRequest): Promise<ActionResponse>;
   /** Undo a previously applied action within its 30 s window (021). */
@@ -235,6 +331,10 @@ export interface DetailMessage {
   readonly to: Participant[];
   readonly cc: Participant[];
   readonly replyTo: string;
+  /** The original Message-ID and threading headers for reply/forward (026). */
+  readonly messageId?: string;
+  readonly inReplyTo?: string;
+  readonly references?: string[];
   readonly subject: string;
   readonly snippet: string;
   readonly date: string;

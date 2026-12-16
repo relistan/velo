@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -24,6 +25,9 @@ type DetailMessage struct {
 	To            []Address
 	Cc            []Address
 	ReplyTo       string
+	MessageID     string
+	InReplyTo     string
+	References    []string
 	Subject       string
 	Snippet       string
 	Date          time.Time
@@ -51,6 +55,8 @@ type detailCopy struct {
 	id            int64
 	folderID      int64
 	messageID     string
+	inReplyTo     string
+	refs          string
 	fromName      string
 	fromAddr      string
 	toJSON        sql.NullString
@@ -165,9 +171,9 @@ func (c *Cache) detailDisplay(ctx context.Context, v View) (predicate, error) {
 // detailCopies loads the conversation's display rows, oldest first.
 func (c *Cache) detailCopies(ctx context.Context, threadID int64, display predicate) ([]detailCopy, error) {
 	q := `
-		SELECT m.id, m.folder_id, m.message_id, m.from_name, m.from_addr, m.to_json, m.cc_json,
-		       m.reply_to, m.subject, m.snippet, m.flags, m.has_attachment, m.body_state,
-		       ` + newestDateSQL + `
+		SELECT m.id, m.folder_id, m.message_id, m.in_reply_to, m.refs, m.from_name, m.from_addr,
+		       m.to_json, m.cc_json, m.reply_to, m.subject, m.snippet, m.flags, m.has_attachment,
+		       m.body_state, ` + newestDateSQL + `
 		FROM messages m JOIN folders f ON f.id = m.folder_id
 		WHERE m.thread_id = ? AND ` + display.sql + `
 		ORDER BY ` + newestDateSQL + ` ASC, m.id ASC`
@@ -190,7 +196,7 @@ func (c *Cache) detailCopies(ctx context.Context, threadID int64, display predic
 			date  int64
 		)
 
-		if err := rows.Scan(&m.id, &m.folderID, &m.messageID, &m.fromName, &m.fromAddr,
+		if err := rows.Scan(&m.id, &m.folderID, &m.messageID, &m.inReplyTo, &m.refs, &m.fromName, &m.fromAddr,
 			&m.toJSON, &m.ccJSON, &m.replyTo, &m.subject, &m.snippet, &flags,
 			&m.hasAttachment, &m.bodyState, &date); err != nil {
 			return nil, fmt.Errorf("store: scan detail copy: %w", err)
@@ -275,6 +281,9 @@ func (c *Cache) detailMessage(ctx context.Context, g detailGroup) (DetailMessage
 		ID:            canon.id,
 		From:          Address{Name: canon.fromName, Addr: canon.fromAddr},
 		ReplyTo:       canon.replyTo,
+		MessageID:     canon.messageID,
+		InReplyTo:     canon.inReplyTo,
+		References:    splitRefs(canon.refs),
 		Subject:       canon.subject,
 		Snippet:       canon.snippet,
 		Date:          canon.date,
@@ -333,6 +342,18 @@ func nullString(s sql.NullString) string {
 	}
 
 	return ""
+}
+
+// splitRefs splits the space-separated References column into ids, dropping
+// empty fields. A message with no References yields an empty (non-nil) slice so
+// the wire form is [] rather than null.
+func splitRefs(raw string) []string {
+	fields := strings.Fields(raw)
+	if fields == nil {
+		return []string{}
+	}
+
+	return fields
 }
 
 // MarkSeen adds \Seen to the named message rows in one transaction, preserving

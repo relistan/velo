@@ -3,7 +3,12 @@ import type {
   ActionResponse,
   ApiClient,
   ApiError,
+  Contact,
+  ContactsResponse,
   DiscoverResponse,
+  DraftIdentity,
+  DraftSaveRequest,
+  DraftSaveResponse,
   FolderCreateRequest,
   FolderMutationResponse,
   FolderRenameRequest,
@@ -12,10 +17,12 @@ import type {
   SessionResponse,
   SignInRequest,
   SignInResponse,
+  SendResponse,
   ThreadDetail,
   ThreadDetailQuery,
   ThreadsQuery,
   ThreadsResponse,
+  UploadResponse,
 } from "../app/api/types";
 
 // FakeApi stands in for the real API client in the unit tier (TESTING.md §5.1,
@@ -42,9 +49,15 @@ export type RecordedCall =
   | { readonly kind: "addSenderImages"; readonly addr: string }
   | { readonly kind: "removeSenderImages"; readonly addr: string }
   | { readonly kind: "partURL"; readonly messageId: number; readonly part: string }
+  | { readonly kind: "messageHTML"; readonly messageId: number }
   | { readonly kind: "rawURL"; readonly messageId: number; readonly download: boolean }
   | { readonly kind: "performAction"; readonly request: ActionRequest }
-  | { readonly kind: "undoAction"; readonly id: string };
+  | { readonly kind: "undoAction"; readonly id: string }
+  | { readonly kind: "contacts"; readonly q: string }
+  | { readonly kind: "saveDraft"; readonly key: string; readonly request: DraftSaveRequest }
+  | { readonly kind: "sendDraft"; readonly key: string; readonly request: DraftSaveRequest }
+  | { readonly kind: "deleteDraft"; readonly key: string; readonly identity: DraftIdentity }
+  | { readonly kind: "upload"; readonly name: string };
 
 // Literal strings the server sends, copied from SPEC.md §5.1 / §14.1 so a test
 // asserting them is asserting the contract, not the fake's convenience.
@@ -119,6 +132,23 @@ export class FakeApi implements ApiClient {
   private actionError: ApiError | null = null;
   /** The scripted action reply; defaults to a fixed undoable id. */
   private actionReply: ActionResponse = { action_id: "action-1", undoable: true };
+
+  /** The scripted contacts table (a simple prefix filter reproduces the server). */
+  private contactData: Contact[] = [];
+  /** The next contacts failure (null: succeed). */
+  private contactsError: ApiError | null = null;
+  /** The next draft-save failure (null: succeed). */
+  private draftSaveError: ApiError | null = null;
+  /** The next send failure (null: succeed). */
+  private sendError: ApiError | null = null;
+  /** The next discard failure (null: succeed). */
+  private deleteDraftError: ApiError | null = null;
+  /** The next upload failure (null: succeed). */
+  private uploadError: ApiError | null = null;
+  /** A counter so successive saves/sends get distinct identities. */
+  private draftSeq = 0;
+  /** Scripted body fragments keyed by message id (026 quoting). */
+  private messageHTMLData = new Map<number, string>();
 
   /** A promise a test can await to know a request has been made and is held. */
   private holdGate: Promise<void> | null = null;
@@ -338,6 +368,18 @@ export class FakeApi implements ApiClient {
     return download ? `${base}?download=1` : base;
   }
 
+  /** onMessageHTML scripts the sanitized body fragment returned for an id. */
+  onMessageHTML(messageId: number, html: string): this {
+    this.messageHTMLData.set(messageId, html);
+    return this;
+  }
+
+  async messageHTML(messageId: number): Promise<string> {
+    this.calls.push({ kind: "messageHTML", messageId });
+
+    return this.messageHTMLData.get(messageId) ?? "";
+  }
+
   /** onActionReply scripts the action reply (id and undoability). */
   onActionReply(reply: ActionResponse): this {
     this.actionReply = reply;
@@ -378,6 +420,152 @@ export class FakeApi implements ApiClient {
   /** undoCalls returns the recorded undo ids. */
   undoCalls(): string[] {
     return this.calls.filter((c): c is { kind: "undoAction"; id: string } => c.kind === "undoAction").map((c) => c.id);
+  }
+
+  /** onContacts scripts the contacts table (a prefix filter picks matches). */
+  onContacts(contacts: Contact[]): this {
+    this.contactData = contacts;
+    return this;
+  }
+
+  /** onContactsError scripts the next contacts failure (401/503). */
+  onContactsError(error: ApiError | null): this {
+    this.contactsError = error;
+    return this;
+  }
+
+  /** onDraftSaveError scripts the next save failure (413/502/…). */
+  onDraftSaveError(error: ApiError | null): this {
+    this.draftSaveError = error;
+    return this;
+  }
+
+  /** onSendError scripts the next send failure (502 refusal). */
+  onSendError(error: ApiError | null): this {
+    this.sendError = error;
+    return this;
+  }
+
+  /** onDeleteDraftError scripts the next discard failure. */
+  onDeleteDraftError(error: ApiError | null): this {
+    this.deleteDraftError = error;
+    return this;
+  }
+
+  /** onUploadError scripts the next upload failure (413/503). */
+  onUploadError(error: ApiError | null): this {
+    this.uploadError = error;
+    return this;
+  }
+
+  /** contactCalls returns the recorded query strings. */
+  contactCalls(): string[] {
+    return this.calls.filter((c): c is { kind: "contacts"; q: string } => c.kind === "contacts").map((c) => c.q);
+  }
+
+  /** saveDraftCalls returns the recorded draft saves. */
+  saveDraftCalls(): { key: string; request: DraftSaveRequest }[] {
+    return this.calls
+      .filter((c): c is { kind: "saveDraft"; key: string; request: DraftSaveRequest } => c.kind === "saveDraft")
+      .map((c) => ({ key: c.key, request: c.request }));
+  }
+
+  /** sendDraftCalls returns the recorded sends. */
+  sendDraftCalls(): { key: string; request: DraftSaveRequest }[] {
+    return this.calls
+      .filter((c): c is { kind: "sendDraft"; key: string; request: DraftSaveRequest } => c.kind === "sendDraft")
+      .map((c) => ({ key: c.key, request: c.request }));
+  }
+
+  /** deleteDraftCalls returns the recorded discards. */
+  deleteDraftCalls(): { key: string; identity: DraftIdentity }[] {
+    return this.calls
+      .filter((c): c is { kind: "deleteDraft"; key: string; identity: DraftIdentity } => c.kind === "deleteDraft")
+      .map((c) => ({ key: c.key, identity: c.identity }));
+  }
+
+  /** uploadCalls returns the recorded upload filenames. */
+  uploadCalls(): string[] {
+    return this.calls.filter((c): c is { kind: "upload"; name: string } => c.kind === "upload").map((c) => c.name);
+  }
+
+  async contacts(q: string): Promise<ContactsResponse> {
+    this.calls.push({ kind: "contacts", q });
+
+    if (this.contactsError !== null) {
+      throw this.contactsError;
+    }
+
+    const needle = q.trim().toLowerCase();
+    if (needle === "") {
+      return { contacts: [] };
+    }
+
+    const matches = this.contactData
+      .filter((c) => c.addr.toLowerCase().startsWith(needle) || c.name.toLowerCase().startsWith(needle))
+      .slice(0, 10);
+
+    return { contacts: matches };
+  }
+
+  async saveDraft(key: string, request: DraftSaveRequest): Promise<DraftSaveResponse> {
+    this.calls.push({ kind: "saveDraft", key, request });
+
+    if (this.draftSaveError !== null) {
+      throw this.draftSaveError;
+    }
+
+    return this.draftIdentityResponse();
+  }
+
+  async sendDraft(key: string, request: DraftSaveRequest): Promise<SendResponse> {
+    this.calls.push({ kind: "sendDraft", key, request });
+
+    if (this.sendError !== null) {
+      throw this.sendError;
+    }
+
+    return { send_id: "send-1", deadline: "2023-11-14T22:13:25Z" };
+  }
+
+  async deleteDraft(key: string, identity: DraftIdentity): Promise<void> {
+    this.calls.push({ kind: "deleteDraft", key, identity });
+
+    if (this.deleteDraftError !== null) {
+      throw this.deleteDraftError;
+    }
+  }
+
+  async upload(file: File): Promise<UploadResponse> {
+    this.calls.push({ kind: "upload", name: file.name });
+
+    if (this.uploadError !== null) {
+      throw this.uploadError;
+    }
+
+    this.draftSeq++;
+
+    return {
+      upload_id: `upload-${this.draftSeq}`,
+      name: file.name,
+      size: file.size,
+      type: file.type === "" ? "application/octet-stream" : file.type,
+    };
+  }
+
+  /** draftIdentityResponse mints a fresh identity, mirroring the server's shape. */
+  private draftIdentityResponse(): DraftSaveResponse {
+    this.draftSeq++;
+
+    return {
+      draft: {
+        uid: this.draftSeq,
+        uidValidity: 44,
+        messageId: `draft-${this.draftSeq}@example.test`,
+        omittedAttachments: false,
+        duplicate: false,
+      },
+    };
   }
 
   /** senderCalls returns the recorded sender-allowlist calls. */

@@ -56,6 +56,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
         </button>
         <h1 class="conversation__subject">{detail.subject || strings.conversation.noSubject}</h1>
         <ConversationFolderChips folders={detail.folders} />
+        <ReplyButtons store={store} messages={detail.messages} />
       </header>
       <ActionToolbar store={store} detail={detail} view={store.route.value.view} folders={store.folders.value} />
       <div class="conversation__messages">
@@ -79,6 +80,33 @@ function backToList(store: ShellStore): Promise<void> {
   const { threadKey: _threadKey, ...rest } = store.route.value;
 
   return store.showRoute(rest);
+}
+
+/**
+ * ReplyButtons opens reply/reply-all/forward on the newest message (026). The
+ * conversation view seeds from the last message, which is the one a reply
+ * targets; a forward from the whole conversation uses the newest too.
+ */
+function ReplyButtons({ store, messages }: { readonly store: ShellStore; readonly messages: readonly DetailMessage[] }): JSX.Element {
+  const newest = messages[messages.length - 1];
+
+  if (newest === undefined) {
+    return <div class="conversation__reply" />;
+  }
+
+  return (
+    <div class="conversation__reply" role="group" aria-label={strings.compose.title}>
+      <button type="button" class="conversation__reply-button" onClick={() => store.replyTo(newest, "reply")}>
+        {strings.compose.reply}
+      </button>
+      <button type="button" class="conversation__reply-button" onClick={() => store.replyTo(newest, "reply_all")}>
+        {strings.compose.replyAll}
+      </button>
+      <button type="button" class="conversation__reply-button" onClick={() => store.replyTo(newest, "forward")}>
+        {strings.compose.forward}
+      </button>
+    </div>
+  );
 }
 
 /** ConversationItemView renders one expanded message or the collapsed divider. */

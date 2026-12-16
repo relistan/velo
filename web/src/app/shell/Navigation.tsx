@@ -23,6 +23,9 @@ export function Navigation({ store }: { readonly store: ShellStore }): JSX.Eleme
 
   return (
     <nav id="velo-nav" class="nav" aria-label={strings.shell.navLabel}>
+      <button type="button" class="nav__compose" onClick={() => store.openCompose()}>
+        {strings.compose.title}
+      </button>
       <ul class="nav__list">
         {roleViews.map((view) => (
           <li key={view}>

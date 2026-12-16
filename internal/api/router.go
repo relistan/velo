@@ -219,6 +219,8 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.serveFolderByID(w, r)
 	case r.URL.Path == "/api/threads":
 		s.serveThreadsRoute(w, r)
+	case r.URL.Path == "/api/contacts":
+		s.serveContacts(w, r)
 	case isThreadDetailPath(r.URL.Path):
 		s.serveThreadDetail(w, r)
 	case isMessageHTMLPath(r.URL.Path):

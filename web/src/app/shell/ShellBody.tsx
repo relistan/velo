@@ -1,12 +1,13 @@
 import type { JSX } from "preact";
 import { useEffect } from "preact/hooks";
-import type { SessionResponse } from "../api/types";
+import type { ApiClient, SessionResponse } from "../api/types";
 import type { Clock } from "../clock";
 import { strings } from "../strings";
 import { TopBar } from "./TopBar";
 import { Navigation } from "./Navigation";
 import { MessageList } from "./MessageList";
 import { ToastHost } from "./ToastHost";
+import { ComposeWindow } from "../../compose/ComposeWindow";
 import type { ShellStore } from "./store";
 import "./shell.css";
 
@@ -16,12 +17,13 @@ import "./shell.css";
 export interface ShellBodyProps {
   readonly store: ShellStore;
   readonly session: SessionResponse;
+  readonly api: ApiClient;
   readonly clock: Clock;
   readonly locale: string;
   readonly timeZone: string;
 }
 
-export function ShellBody({ store, session, clock, locale, timeZone }: ShellBodyProps): JSX.Element {
+export function ShellBody({ store, session, api, clock, locale, timeZone }: ShellBodyProps): JSX.Element {
   useEffect(() => {
     void store.start();
     return () => store.dispose();
@@ -42,6 +44,9 @@ export function ShellBody({ store, session, clock, locale, timeZone }: ShellBody
         <p class="shell__sync" role="status" aria-live="polite">
           {strings.shell.syncingProgress.replace("{done}", String(sync.done)).replace("{total}", String(sync.total))}
         </p>
+      ) : null}
+      {store.compose.value !== null ? (
+        <ComposeWindow store={store.compose.value} api={api} clock={clock} onDiscard={() => store.closeCompose()} />
       ) : null}
       <ToastHost store={store} />
     </div>

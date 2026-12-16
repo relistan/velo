@@ -4,6 +4,7 @@ import type { ApiClient } from "./api/types";
 import type { Clock } from "./clock";
 import type { EventSourceFactory } from "./events";
 import type { Navigation } from "./router/navigation";
+import type { RandomSource } from "./random";
 
 // The dependency bundle every component reads through context (TESTING.md §4.5,
 // plan §2.2): the API client, the clock, the browser-history seam, and the
@@ -36,6 +37,11 @@ export interface Deps {
    * the global (TESTING §10).
    */
   readonly eventSource: EventSourceFactory;
+  /**
+   * random mints draft keys and temporary ids (TESTING §3.4/§4.5). Tests inject
+   * a seeded source so a compose window's key is deterministic.
+   */
+  readonly random: RandomSource;
 }
 
 export const DepsContext = createContext<Deps | null>(null);

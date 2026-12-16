@@ -3,11 +3,16 @@ import type {
   ActionResponse,
   ApiClient,
   ApiError,
+  ContactsResponse,
   DiscoverResponse,
+  DraftIdentity,
+  DraftSaveRequest,
+  DraftSaveResponse,
   FolderCreateRequest,
   FolderMutationResponse,
   FolderRenameRequest,
   FoldersResponse,
+  SendResponse,
   SignInRequest,
   SignInResponse,
   ThreadDetail,
@@ -15,6 +20,7 @@ import type {
   ThreadsQuery,
   ThreadsResponse,
   SessionResponse,
+  UploadResponse,
 } from "./types";
 
 // The fetch shape the client needs, so a test can supply a fake without touching
@@ -136,6 +142,27 @@ export class HttpApiClient implements ApiClient {
     return download ? `${base}?download=1` : base;
   }
 
+  async messageHTML(messageId: number): Promise<string> {
+    // The body endpoint returns the frame document with a stable marker on the
+    // body; return its inner HTML (the sanitized fragment) for quoting.
+    const response = await this.request(this.partURLBase(messageId), { method: "GET" });
+    const text = await response.text();
+
+    if (!response.ok) {
+      return "";
+    }
+
+    const doc = new DOMParser().parseFromString(text, "text/html");
+    const body = doc.body;
+
+    return body === null ? "" : body.innerHTML;
+  }
+
+  /** partURLBase is the message-html endpoint path (kept off partURL's call log). */
+  private partURLBase(messageId: number): string {
+    return `/api/messages/${encodeURIComponent(String(messageId))}/html`;
+  }
+
   async addSenderImages(addr: string): Promise<void> {
     const response = await this.request(`/api/senders/${encodeURIComponent(addr)}/images`, {
       method: "POST",
@@ -153,6 +180,58 @@ export class HttpApiClient implements ApiClient {
     });
 
     await this.readBody(response);
+  }
+
+  async contacts(q: string): Promise<ContactsResponse> {
+    const response = await this.request(`/api/contacts?q=${encodeURIComponent(q)}`, { method: "GET" });
+
+    return (await this.readBody(response)) as ContactsResponse;
+  }
+
+  async saveDraft(key: string, req: DraftSaveRequest): Promise<DraftSaveResponse> {
+    const response = await this.request(`/api/drafts/${encodeURIComponent(key)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Velo": "1" },
+      body: JSON.stringify(req),
+    });
+
+    return (await this.readBody(response)) as DraftSaveResponse;
+  }
+
+  async sendDraft(key: string, req: DraftSaveRequest): Promise<SendResponse> {
+    const response = await this.request(`/api/drafts/${encodeURIComponent(key)}/send`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Velo": "1" },
+      body: JSON.stringify(req),
+    });
+
+    return (await this.readBody(response)) as SendResponse;
+  }
+
+  async deleteDraft(key: string, identity: DraftIdentity): Promise<void> {
+    const response = await this.request(`/api/drafts/${encodeURIComponent(key)}`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json", "X-Velo": "1" },
+      body: JSON.stringify(identity),
+    });
+
+    // A successful discard is 204 No Content; readBody tolerates an empty body.
+    await this.readBody(response);
+  }
+
+  async upload(file: File): Promise<UploadResponse> {
+    const form = new FormData();
+    form.append("file", file);
+
+    // The browser sets the multipart Content-Type (with its boundary); only the
+    // CSRF header is added here.
+    const response = await this.request("/api/uploads", {
+      method: "POST",
+      headers: { "X-Velo": "1" },
+      body: form,
+    });
+
+    return (await this.readBody(response)) as UploadResponse;
   }
 
   async performAction(req: ActionRequest): Promise<ActionResponse> {

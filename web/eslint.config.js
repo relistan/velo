@@ -112,6 +112,11 @@ export default [
     rules: { "no-restricted-syntax": "off" },
   },
   {
+    // The random source owns crypto.getRandomValues (026, TESTING §3.4).
+    files: ["src/app/random.ts"],
+    rules: { "no-restricted-syntax": "off" },
+  },
+  {
     // Test code: no sleeps, no global mutation.
     files: ["**/*.test.{ts,tsx}"],
     rules: {

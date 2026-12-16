@@ -125,6 +125,7 @@ function AppBody({
           locale={deps.locale}
           timeZone={deps.timeZone}
           eventSource={deps.eventSource}
+          random={deps.random}
           onSignedOut={onSignedOut}
         />
       );

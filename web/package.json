@@ -12,6 +12,12 @@
   },
   "dependencies": {
     "@preact/signals": "2.12.0",
+    "@tiptap/core": "3.35.2",
+    "@tiptap/extension-link": "3.35.2",
+    "@tiptap/extension-text-style": "3.35.2",
+    "@tiptap/extension-underline": "3.35.2",
+    "@tiptap/pm": "3.35.2",
+    "@tiptap/starter-kit": "3.35.2",
     "preact": "10.29.8"
   },
   "devDependencies": {

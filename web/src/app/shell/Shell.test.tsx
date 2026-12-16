@@ -111,10 +111,10 @@ describe("Shell chrome", () => {
     await screen.findByRole("navigation", { name: strings.shell.navLabel });
     await waitFor(() => expect(navigation.titleText()).toBe("Inbox (12) – Velo"));
 
-    // The one top-bar control in 014 is the menu button; search/settings/help/
-    // compose land with their own items.
+    // The menu button is always present; search/settings/help land later. 026
+    // adds the Compose launcher to the navigation.
     expect(screen.getByRole("button", { name: strings.shell.menuButton })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /compose/i })).toBeNull();
+    expect(screen.getByRole("button", { name: strings.compose.title })).toBeTruthy();
     expect(screen.queryByRole("searchbox")).toBeNull();
   });
 
