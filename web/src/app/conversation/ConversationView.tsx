@@ -1,4 +1,5 @@
 import type { JSX } from "preact";
+import { useEffect, useRef } from "preact/hooks";
 import type { DetailMessage, Participant, ThreadFolderChip, ViewKind } from "../api/types";
 import { useDeps } from "../deps";
 import { formatListDate } from "../format";
@@ -24,6 +25,40 @@ export interface ConversationViewProps {
 
 export function ConversationView({ store, clock, locale, timeZone }: ConversationViewProps): JSX.Element {
   const state = store.detailState.value;
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const messageRefs = useRef<(HTMLElement | null)[]>([]);
+
+  // Focus follows the keyboard (032, SPEC §15.8): opening a conversation moves
+  // focus to the heading, `.`/`v` land on the toolbar, and `n`/`p` step messages.
+  const focusRequest = store.focusRequest.value;
+  useEffect(() => {
+    if (focusRequest === null) {
+      return;
+    }
+
+    const target = focusRequest.target;
+    if (target.kind === "conversationHeading") {
+      headingRef.current?.focus();
+    } else if (target.kind === "conversationToolbar") {
+      toolbarRef.current?.querySelector<HTMLElement>("button, select, [tabindex]")?.focus();
+    } else if (target.kind === "message") {
+      const refs = messageRefs.current.filter((el): el is HTMLElement => el !== null);
+      const currentIndex = refs.findIndex((el) => el === document.activeElement);
+      const nextIndex = currentIndex < 0 ? 0 : currentIndex + target.direction;
+      const bounded = Math.max(0, Math.min(refs.length - 1, nextIndex));
+      refs[bounded]?.focus();
+    }
+  }, [focusRequest]);
+
+  // On open, focus the conversation heading (SPEC §15.8): the effect runs when
+  // the detail becomes ready and the heading exists.
+  const threadKey = store.route.value.threadKey;
+  useEffect(() => {
+    if (state.kind === "ready" && threadKey !== undefined) {
+      headingRef.current?.focus();
+    }
+  }, [threadKey, state.kind]);
 
   if (state.kind === "loading") {
     return <p class="list__status">{strings.conversation.loading}</p>;
@@ -47,39 +82,45 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
 
   const { detail } = state;
   const imagesSetting = store.session.value?.settings.images ?? "ask";
+  let messageIndex = 0;
 
   return (
     <article class="conversation" aria-label={detail.subject || strings.conversation.noSubject}>
       <header class="conversation__header">
-        <button type="button" class="conversation__back" onClick={() => void backToList(store)}>
+        <button type="button" class="conversation__back" onClick={() => store.backToList()}>
           {strings.conversation.back}
         </button>
-        <h1 class="conversation__subject">{detail.subject || strings.conversation.noSubject}</h1>
+        <h1 ref={headingRef} class="conversation__subject" tabIndex={-1}>
+          {detail.subject || strings.conversation.noSubject}
+        </h1>
         <ConversationFolderChips folders={detail.folders} />
         <ReplyButtons store={store} messages={detail.messages} />
       </header>
-      <ActionToolbar store={store} detail={detail} view={store.route.value.view as ViewKind} folders={store.folders.value} />
+      <div ref={toolbarRef}>
+        <ActionToolbar store={store} detail={detail} view={store.route.value.view as ViewKind} folders={store.folders.value} />
+      </div>
       <div class="conversation__messages">
-        {collapseMessages(detail.messages).map((item) => (
-          <ConversationItemView
-            key={item.kind === "message" ? `m-${item.message.id}` : `d-${item.count}`}
-            item={item}
-            imagesSetting={imagesSetting}
-            clock={clock}
-            locale={locale}
-            timeZone={timeZone}
-          />
-        ))}
+        {collapseMessages(detail.messages).map((item) => {
+          const index = item.kind === "message" ? messageIndex++ : -1;
+          return (
+            <ConversationItemView
+              key={item.kind === "message" ? `m-${item.message.id}` : `d-${item.count}`}
+              item={item}
+              imagesSetting={imagesSetting}
+              clock={clock}
+              locale={locale}
+              timeZone={timeZone}
+              messageRef={(el) => {
+                if (index >= 0) {
+                  messageRefs.current[index] = el;
+                }
+              }}
+            />
+          );
+        })}
       </div>
     </article>
   );
-}
-
-/** backToList returns to the list view while keeping the current view/page. */
-function backToList(store: ShellStore): Promise<void> {
-  const { threadKey: _threadKey, ...rest } = store.route.value;
-
-  return store.showRoute(rest);
 }
 
 /**
@@ -116,8 +157,9 @@ function ConversationItemView(props: {
   readonly clock: Clock;
   readonly locale: string;
   readonly timeZone: string;
+  readonly messageRef: (el: HTMLElement | null) => void;
 }): JSX.Element {
-  const { item, imagesSetting, clock, locale, timeZone } = props;
+  const { item, imagesSetting, clock, locale, timeZone, messageRef } = props;
 
   if (item.kind === "divider") {
     const label =
@@ -139,6 +181,7 @@ function ConversationItemView(props: {
       clock={clock}
       locale={locale}
       timeZone={timeZone}
+      messageRef={messageRef}
     />
   );
 }
@@ -150,13 +193,14 @@ function MessageView(props: {
   readonly clock: Clock;
   readonly locale: string;
   readonly timeZone: string;
+  readonly messageRef: (el: HTMLElement | null) => void;
 }): JSX.Element {
-  const { message, imagesSetting, clock, locale, timeZone } = props;
+  const { message, imagesSetting, clock, locale, timeZone, messageRef } = props;
   const deps = useDeps();
   const className = message.unread ? "conversation-message conversation-message--unread" : "conversation-message";
 
   return (
-    <section class={className} data-unread={message.unread ? "true" : "false"}>
+    <section ref={messageRef} class={className} tabIndex={-1} data-unread={message.unread ? "true" : "false"}>
       <header class="conversation-message__header">
         <span class="conversation-message__from">
           <span class="conversation-message__label">{strings.conversation.from}</span>{" "}

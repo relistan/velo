@@ -304,3 +304,130 @@
   padding: var(--space-5);
   color: var(--color-text-muted);
 }
+
+/* Keyboard layer (032, SPEC §15.6/§15.8). */
+.topbar__help {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: var(--space-1);
+}
+
+.shell__pending {
+  margin: 0;
+  padding: var(--space-1) var(--space-4);
+  font-size: 12px;
+  color: var(--color-text-muted);
+  border-bottom: 1px solid var(--color-border);
+}
+
+/* The selected row and the keyboard focus ring must be perceptible, not colour
+ * alone: a left border marks selection and :focus-visible draws the ring. */
+.row--selected > td {
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+}
+
+.list tr:focus-visible {
+  outline: 2px solid var(--color-accent, #0060df);
+  outline-offset: -2px;
+}
+
+/* The shortcut help dialog and folder picker (032). */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.dialog {
+  width: min(560px, 92vw);
+  max-height: 80vh;
+  overflow: auto;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border-radius: var(--radius, 8px);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25);
+}
+
+.dialog__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.dialog__title {
+  margin: 0;
+  font-size: 16px;
+}
+
+.dialog__close {
+  border: none;
+  background: transparent;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dialog__empty {
+  padding: var(--space-4);
+  color: var(--color-text-muted);
+}
+
+.shortcut-list {
+  margin: 0;
+  padding: var(--space-2) var(--space-4) var(--space-4);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-1) var(--space-4);
+}
+
+.shortcut-row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+}
+
+.shortcut-row__keys {
+  min-width: 96px;
+}
+
+.shortcut-row__keys kbd {
+  font-family: inherit;
+  font-size: 12px;
+  padding: 1px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+}
+
+.shortcut-row__label {
+  margin: 0;
+}
+
+.folder-picker {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-2);
+}
+
+.folder-picker__item {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--color-text);
+  padding: var(--space-2) var(--space-3);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.folder-picker__item:focus-visible {
+  outline: 2px solid var(--color-accent, #0060df);
+  outline-offset: -2px;
+}

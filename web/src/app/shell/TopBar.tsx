@@ -4,12 +4,13 @@ import type { SessionResponse } from "../api/types";
 import type { Clock } from "../clock";
 import { strings } from "../strings";
 import { SearchBar } from "./SearchBar";
+import { ariaKeyshortcuts, shortcutTooltip } from "../keyboard/keymap";
 import type { ShellStore } from "./store";
 
 // The top bar (014, SPEC §15.9, plan §1). It carries the menu button (a working
-// nav show/hide), the wordmark, the search field (030), a settings gear and an
-// account menu with Sign out (031, SPEC §15.2). Help lands with 032. No dead
-// control is shown before its item gives it behaviour.
+// nav show/hide), the wordmark, the search field (030), a help button that opens
+// the shortcut dialog (032), a settings gear and an account menu with Sign out
+// (031, SPEC §15.2). No dead control is shown before its item gives it behaviour.
 export function TopBar({
   store,
   session,
@@ -35,6 +36,16 @@ export function TopBar({
       </button>
       <span class="topbar__wordmark">{strings.appName}</span>
       <SearchBar store={store} clock={clock} />
+      <button
+        type="button"
+        class="topbar__help"
+        aria-label={shortcutTooltip(strings.keyboard.helpButton, "help")}
+        aria-keyshortcuts={ariaKeyshortcuts("help")}
+        title={shortcutTooltip(strings.keyboard.helpButton, "help")}
+        onClick={() => store.openHelp()}
+      >
+        <span aria-hidden="true">?</span>
+      </button>
       <button
         type="button"
         class="topbar__settings"

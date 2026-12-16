@@ -1,5 +1,5 @@
 import type { JSX } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { Clock } from "../clock";
 import { formatRoute } from "../router/routes";
 import { normalizeSearchText } from "../search/query";
@@ -25,11 +25,21 @@ export function SearchBar({ store, clock }: { readonly store: ShellStore; readon
   const routeAnchor = formatRoute(route);
   const [typed, setTyped] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const text = typed ?? routeQuery;
 
   useEffect(() => {
     setTyped(null);
   }, [routeAnchor]);
+
+  // `/` focuses this field (032, SPEC §15.6). The shell asks by focus request so
+  // the search text is the single source and the field's own state is untouched.
+  const focusRequest = store.focusRequest.value;
+  useEffect(() => {
+    if (focusRequest !== null && focusRequest.target.kind === "search") {
+      inputRef.current?.focus();
+    }
+  }, [focusRequest]);
 
   const submit = (value: string): void => {
     const query = normalizeSearchText(value);
@@ -54,6 +64,7 @@ export function SearchBar({ store, clock }: { readonly store: ShellStore; readon
       }}
     >
       <input
+        ref={inputRef}
         type="search"
         class="searchbar__input"
         aria-label={strings.search.label}

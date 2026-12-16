@@ -2,6 +2,8 @@ import type { JSX } from "preact";
 import type { ActionKind, ActionRequest, FoldersResponse, ThreadDetail, ViewKind } from "../api/types";
 import { useDeps } from "../deps";
 import { strings } from "../strings";
+import { baseRequest } from "../shell/actionRequest";
+import { ariaKeyshortcuts, shortcutTooltip } from "../keyboard/keymap";
 import type { ShellStore } from "../shell/store";
 
 // The conversation toolbar (021, SPEC §8.4, §15.4): Back already lives in the
@@ -22,27 +24,15 @@ function detailKey(detail: ThreadDetail): string {
   return detail.key;
 }
 
-/** baseRequest builds the common part of every action request. */
-function baseRequest(store: ShellStore, detail: ThreadDetail): Pick<ActionRequest, "threads" | "view" | "folder"> {
-  const route = store.route.value;
-  const base: Pick<ActionRequest, "threads" | "view" | "folder"> = {
-    threads: [detailKey(detail)],
-    view: route.view as ViewKind,
-  };
-
-  if (route.view === "folder") {
-    const folder = store.folders.value?.folders.find((f) => f.name === route.folderName);
-    if (folder !== undefined) {
-      return { ...base, folder: folder.id };
-    }
-  }
-
-  return base;
+/** req builds the action request for one op against the open conversation. */
+function req(store: ShellStore, detail: ThreadDetail, op: ActionKind, target?: string): ActionRequest {
+  const base = baseRequest(store.route.value, store.folders.value, [detailKey(detail)]);
+  return { op, ...base, ...(target !== undefined ? { target } : {}) };
 }
 
 /** run dispatches one op through the store. */
 function run(store: ShellStore, detail: ThreadDetail, op: ActionKind, target?: string): void {
-  void store.performAction({ op, ...baseRequest(store, detail), ...(target !== undefined ? { target } : {}) });
+  void store.performAction(req(store, detail, op, target));
 }
 
 /** isTrashOrSpam reports whether the current view offers destructive actions. */
@@ -77,7 +67,13 @@ export function ActionToolbar({ store, detail, view, folders }: ActionToolbarPro
 
   return (
     <div class="conversation__actions" role="toolbar" aria-label={strings.actions.toolbarLabel}>
-      <button type="button" class="conversation__action" onClick={() => run(store, detail, "archive")}>
+      <button
+        type="button"
+        class="conversation__action"
+        aria-keyshortcuts={ariaKeyshortcuts("archive")}
+        title={shortcutTooltip(strings.actions.archive, "archive")}
+        onClick={() => run(store, detail, "archive")}
+      >
         {strings.actions.archive}
       </button>
 
@@ -90,7 +86,13 @@ export function ActionToolbar({ store, detail, view, folders }: ActionToolbarPro
           {strings.actions.deleteForever}
         </button>
       ) : (
-        <button type="button" class="conversation__action" onClick={() => run(store, detail, "delete")}>
+        <button
+          type="button"
+          class="conversation__action"
+          aria-keyshortcuts={ariaKeyshortcuts("delete")}
+          title={shortcutTooltip(strings.actions.delete, "delete")}
+          onClick={() => run(store, detail, "delete")}
+        >
           {strings.actions.delete}
         </button>
       )}
@@ -98,6 +100,11 @@ export function ActionToolbar({ store, detail, view, folders }: ActionToolbarPro
       <button
         type="button"
         class="conversation__action"
+        aria-keyshortcuts={ariaKeyshortcuts("reportSpam")}
+        title={shortcutTooltip(
+          spam ? strings.actions.notSpamLabel : strings.actions.reportSpamLabel,
+          "reportSpam",
+        )}
         onClick={() => run(store, detail, spam ? "not_spam" : "report_spam")}
       >
         {spam ? strings.actions.notSpamLabel : strings.actions.reportSpamLabel}
@@ -106,6 +113,8 @@ export function ActionToolbar({ store, detail, view, folders }: ActionToolbarPro
       <button
         type="button"
         class="conversation__action"
+        aria-keyshortcuts={ariaKeyshortcuts("star")}
+        title={shortcutTooltip(detail.starred ? strings.actions.unstar : strings.actions.star, "star")}
         onClick={() => run(store, detail, detail.starred ? "unstar" : "star")}
       >
         {detail.starred ? strings.actions.unstar : strings.actions.star}
@@ -114,6 +123,8 @@ export function ActionToolbar({ store, detail, view, folders }: ActionToolbarPro
       <button
         type="button"
         class="conversation__action"
+        aria-keyshortcuts={ariaKeyshortcuts(detail.unread ? "markRead" : "markUnread")}
+        title={shortcutTooltip(detail.unread ? strings.actions.markRead : strings.actions.markUnread, detail.unread ? "markRead" : "markUnread")}
         onClick={() => run(store, detail, detail.unread ? "mark_read" : "mark_unread")}
       >
         {detail.unread ? strings.actions.markRead : strings.actions.markUnread}
@@ -159,6 +170,8 @@ function MoveMenu({
       <select
         class="conversation__move-select"
         aria-label={strings.actions.moveTo}
+        aria-keyshortcuts={ariaKeyshortcuts("moveTo")}
+        title={shortcutTooltip(strings.actions.moveTo, "moveTo")}
         value=""
         onChange={(ev) => {
           const target = (ev.currentTarget as HTMLSelectElement).value;

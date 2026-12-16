@@ -73,4 +73,21 @@ describe("toast store", () => {
     expect(store.toasts.value).toHaveLength(0);
     expect(clock.pending()).toBe(0);
   });
+
+  it("newestUndoable returns the most recent toast carrying Undo (032 `z`)", () => {
+    const clock = new FakeClock();
+    const store = createToastStore(clock);
+
+    expect(store.newestUndoable()).toBeNull();
+    store.show("info only");
+    expect(store.newestUndoable()).toBeNull();
+
+    store.show("archived", { undo: () => undefined });
+    store.show("another", { undo: () => undefined });
+    expect(store.newestUndoable()?.message).toBe("another");
+
+    // A newer non-undoable toast does not shadow the newest undoable one.
+    store.show("info later");
+    expect(store.newestUndoable()?.message).toBe("another");
+  });
 });

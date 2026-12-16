@@ -165,7 +165,7 @@ describe("Message list", () => {
     const clock = new FakeClock(new Date("2024-03-04T15:30:00Z"));
     renderApp({ api, clock, signedIn: true, path: "/inbox" });
 
-    const table = await screen.findByRole("table", { name: strings.shell.listLabel });
+    const table = await screen.findByRole("grid", { name: strings.shell.listLabel });
     expect(within(table).getByText("Lunch Friday")).toBeTruthy();
     expect(within(table).getByText(/the snippet/)).toBeTruthy();
     expect(within(table).getByText("INBOX")).toBeTruthy();
@@ -192,7 +192,7 @@ describe("Message list", () => {
       );
     signedInApp(api);
 
-    const table = await screen.findByRole("table", { name: strings.shell.listLabel });
+    const table = await screen.findByRole("grid", { name: strings.shell.listLabel });
     // The participant whose address is the user's own renders as "me"; the
     // other keeps its display name (SPEC §15.3, plan §1/§5).
     expect(table.textContent).toContain(`Bo Chen, ${strings.shell.me} 3`);
@@ -206,7 +206,7 @@ describe("Message list", () => {
       .onThreads("inbox", inboxPage([thread("k1", "Lunch Friday")]));
     signedInApp(api);
 
-    const table = await screen.findByRole("table", { name: strings.shell.listLabel });
+    const table = await screen.findByRole("grid", { name: strings.shell.listLabel });
     expect(table.textContent).toContain("Ann Lee 3");
     expect(table.textContent).not.toContain(strings.shell.me);
   });
@@ -218,7 +218,7 @@ describe("Message list", () => {
       .onThreads("inbox", inboxPage([thread("k1", "Unread one", { unread: true })]));
     signedInApp(api);
 
-    const table = await screen.findByRole("table", { name: strings.shell.listLabel });
+    const table = await screen.findByRole("grid", { name: strings.shell.listLabel });
     const row = within(table).getAllByRole("row")[0];
     expect(row?.getAttribute("data-unread")).toBe("true");
     expect(row?.textContent).toContain(strings.shell.unreadLabel);
@@ -248,7 +248,7 @@ describe("Message list", () => {
       });
     signedInApp(api);
 
-    const table = await screen.findByRole("table", { name: strings.shell.listLabel });
+    const table = await screen.findByRole("grid", { name: strings.shell.listLabel });
     expect(within(table).getByText("Bo Chen")).toBeTruthy();
     expect(within(table).getByText("Q3 plan")).toBeTruthy();
   });

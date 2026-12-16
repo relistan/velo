@@ -8,13 +8,16 @@
 
 import { computed, signal, type Signal } from "@preact/signals";
 import type {
+  ActionKind,
   ActionRequest,
   ApiClient,
   ApiError,
   FoldersResponse,
+  MessageSummary,
   SessionResponse,
   ThreadDetail,
   ThreadDetailQuery,
+  ThreadSummary,
   ThreadsResponse,
   SendResponse,
   ViewKind,
@@ -29,6 +32,16 @@ import { createToastStore, type Toast, type ToastAction } from "../toast/toasts"
 import { strings } from "../strings";
 import { formatRoute, parseRoute, type Route } from "../router/routes";
 import type { Navigation } from "../router/navigation";
+import {
+  isThreadRow,
+  rowKey,
+  selectBy,
+  targetsFor,
+  toggle as toggleSelection,
+} from "../keyboard/selection";
+import type { SelectFilter } from "../keyboard/commands";
+import { clampIndex, step as stepIndex } from "../keyboard/rovingFocus";
+import { baseRequest } from "./actionRequest";
 
 /** DetailState is what the conversation area renders (018). */
 export type DetailState =
@@ -49,6 +62,20 @@ export interface SyncProgress {
   readonly phase: string;
   readonly done: number;
   readonly total: number;
+}
+
+/** FocusTarget names a control the keyboard asked to receive focus (032). */
+export type FocusTarget =
+  | { readonly kind: "row"; readonly key: string }
+  | { readonly kind: "search" }
+  | { readonly kind: "conversationHeading" }
+  | { readonly kind: "conversationToolbar" }
+  | { readonly kind: "message"; readonly direction: 1 | -1 };
+
+/** FocusRequest is a sequenced focus target so repeat requests re-fire effects. */
+export interface FocusRequest {
+  readonly seq: number;
+  readonly target: FocusTarget;
 }
 
 /** ShellDeps are the injected dependencies the store needs. */
@@ -97,6 +124,64 @@ export interface ShellStore {
   readonly syncProgress: Signal<SyncProgress | null>;
   /** toasts are the bottom-left notifications (SPEC §15.2). */
   readonly toasts: Signal<Toast[]>;
+  /**
+   * selection is the set of selected row keys (032, SPEC §15.6/§15.8). `x`
+   * toggles the active row, `* a` selects the page; it drives `aria-selected`
+   * and the actions act on it.
+   */
+  readonly selection: Signal<ReadonlySet<string>>;
+  /** activeIndex is the roving-focus row index into the current page (-1 empty). */
+  readonly activeIndex: Signal<number>;
+  /** helpOpen shows the shortcut dialog built from the key map (032). */
+  readonly helpOpen: Signal<boolean>;
+  /** pickerOpen shows the go-to/move folder picker (032, `v`/`l`/`g l`). */
+  readonly pickerOpen: Signal<boolean>;
+  /** pickerMode says whether the open folder picker moves or navigates. */
+  readonly pickerMode: Signal<"go" | "move">;
+  /** pendingPrefix is the `g`/`*` prefix awaiting its second key, or null. */
+  readonly pendingPrefix: Signal<string | null>;
+  /** focusRequest names the control the keyboard last asked to focus. */
+  readonly focusRequest: Signal<FocusRequest | null>;
+  openHelp(): void;
+  closeHelp(): void;
+  openPicker(mode?: "go" | "move"): void;
+  closePicker(): void;
+  setPendingPrefix(prefix: string | null): void;
+  /** requestFocus asks the view to move focus (row, search, heading, toolbar). */
+  requestFocus(target: FocusTarget): void;
+  /** listItems returns the current page's rows (empty when not ready). */
+  listItems(): readonly (ThreadSummary | MessageSummary)[];
+  /** activeItem returns the roving-focus row, or null. */
+  activeItem(): ThreadSummary | MessageSummary | null;
+  /** moveActive moves the active row by ±1 within the page. */
+  moveActive(delta: 1 | -1): void;
+  /** setActiveRow points the roving focus at a row key (a row was focused). */
+  setActiveRow(key: string): void;
+  /** selectActive toggles the active row's selection (`x`). */
+  selectActive(): void;
+  /** selectFilter applies a `*` filter to the page. */
+  selectFilter(filter: SelectFilter): void;
+  /** clearSelection empties the selection. */
+  clearSelection(): void;
+  /**
+   * actOnCurrentOrSelection applies an action to the selection if any, else the
+   * open conversation, else the active row. It is a no-op where the target is
+   * absent, so a keystroke never throws (032 plan §4).
+   */
+  actOnCurrentOrSelection(op: ActionKind, target?: string): Promise<void>;
+  /** openActive opens the roving-focus row and moves focus to the heading. */
+  openActive(): void;
+  /** backToList returns to the list, restoring focus to the row left. */
+  backToList(): void;
+  /** stepConversation moves to the newer (+1) or older (-1) cached conversation. */
+  stepConversation(delta: 1 | -1): void;
+  /** archiveAndStep archives the open conversation then opens its neighbour. */
+  archiveAndStep(delta: 1 | -1): Promise<void>;
+  /**
+   * undoNewest runs the newest undoable toast's Undo, exactly as its button
+   * would (032 plan §3.4). A no-op when no toast carries Undo.
+   */
+  undoNewest(): void;
   /** compose is the one docked compose window, or null when closed (026). */
   readonly compose: Signal<ComposeStore | null>;
   /** openCompose opens a new-message window (one at a time). */
@@ -182,6 +267,22 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // The one docked compose window (026). Opening replaces any existing window;
   // the window itself owns its state, the shell only holds the reference.
   const compose = signal<ComposeStore | null>(null);
+
+  // The keyboard layer's screen state (032, SPEC §15.6/§15.8). These are per-mount
+  // signals like the rest, never module-level (TESTING §12.2).
+  const selection = signal<ReadonlySet<string>>(new Set());
+  const activeIndex = signal(-1);
+  const helpOpen = signal(false);
+  const pickerOpen = signal(false);
+  const pickerMode = signal<"go" | "move">("go");
+  const pendingPrefix = signal<string | null>(null);
+  const focusRequest = signal<FocusRequest | null>(null);
+  let focusSeq = 0;
+
+  const requestFocus = (target: FocusTarget): void => {
+    focusSeq++;
+    focusRequest.value = { seq: focusSeq, target };
+  };
 
   // Accepted send stores are retained, keyed by send_id, so Undo Send and an
   // "Open draft" recovery reopen the exact content without a parse-back (027,
@@ -307,6 +408,17 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   const showToast = (message: string, options: { tone?: "info" | "error"; undo?: () => void; action?: ToastAction } = {}): number =>
     toastStore.show(message, options);
   const dismissToast = (id: number): void => toastStore.dismiss(id);
+  // undoNewest drives `z` through the same Undo path a toast button uses, so a
+  // shortcut and a click undo the same thing (032 plan §3.4).
+  const undoNewest = (): void => {
+    const toast = toastStore.newestUndoable();
+    if (toast === null) {
+      return;
+    }
+
+    toast.undo?.();
+    toastStore.dismiss(toast.id);
+  };
   const disposeToasts = (): void => toastStore.dispose();
 
   const cache = new Map<string, ThreadsResponse>();
@@ -795,6 +907,13 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     route.value = next;
     syncTitle();
 
+    // A route change to another page clears a transient selection (it belonged
+    // to the page we left); the open/back paths re-set a specific index after
+    // (032 plan §1, §4).
+    if (next.threadKey === undefined && formatRoute(previous) !== formatRoute(next)) {
+      selection.value = new Set();
+    }
+
     // Settings is a shell screen, not a list: it loads no threads (031).
     if (next.view === "settings") {
       listState.value = { kind: "ready", response: { total: 0, items: [] } };
@@ -807,6 +926,9 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
 
     await loadList(next, useCache);
+    // After a fresh page loads, the first row is the roving-focus target, so the
+    // tab order always has exactly one tabbable row (SPEC §15.8).
+    activeIndex.value = listItems().length > 0 ? 0 : -1;
   };
 
   const onPathChange = (path: string): void => {
@@ -1017,6 +1139,172 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   let unsubscribe: (() => void) | undefined;
   let eventSource: EventSourceLike | undefined;
 
+  // --- Keyboard-driven list state (032, SPEC §15.6/§15.8) -------------------
+
+  const listItems = (): readonly (ThreadSummary | MessageSummary)[] => {
+    const list = listState.value;
+    return list.kind === "ready" ? list.response.items : [];
+  };
+
+  // activeItem repairs a stale index against the current page, so a shortened
+  // list never leaves the roving focus past its end (plan §4).
+  const activeItem = (): ThreadSummary | MessageSummary | null => {
+    const items = listItems();
+    const index = clampIndex(activeIndex.value, items.length);
+    return index < 0 ? null : items[index] ?? null;
+  };
+
+  const setActiveRow = (key: string): void => {
+    const index = listItems().findIndex((item) => rowKey(item) === key);
+    if (index >= 0) {
+      activeIndex.value = index;
+    }
+  };
+
+  const moveActive = (delta: 1 | -1): void => {
+    const items = listItems();
+    const next = stepIndex(activeIndex.value, items.length, delta);
+    activeIndex.value = next;
+    const item = next < 0 ? null : items[next] ?? null;
+    if (item !== null) {
+      requestFocus({ kind: "row", key: rowKey(item) });
+    }
+  };
+
+  const selectActive = (): void => {
+    const item = activeItem();
+    if (item === null) {
+      return;
+    }
+
+    selection.value = toggleSelection(selection.value, rowKey(item));
+  };
+
+  const selectFilter = (filter: SelectFilter): void => {
+    selection.value = selectBy(listItems(), filter);
+  };
+
+  const clearSelection = (): void => {
+    selection.value = new Set();
+  };
+
+  // openActive opens the roving-focus row; the conversation heading then takes
+  // focus as the view renders (SPEC §15.8).
+  const openActive = (): void => {
+    const item = activeItem();
+    if (item === null) {
+      return;
+    }
+
+    const key = isThreadRow(item) ? item.key : item.threadKey;
+    void showRoute({ ...route.value, threadKey: key }).then(() => {
+      requestFocus({ kind: "conversationHeading" });
+    });
+  };
+
+  const backToList = (): void => {
+    if (route.value.threadKey === undefined) {
+      return;
+    }
+
+    const key = route.value.threadKey;
+    const { threadKey: _threadKey, ...rest } = route.value;
+    void showRoute(rest).then(() => {
+      // Restore the roving focus to the row we left (SPEC §15.8).
+      const items = listItems();
+      const index = items.findIndex((item) => rowKey(item) === key);
+      if (index >= 0) {
+        activeIndex.value = index;
+      }
+
+      requestFocus({ kind: "row", key });
+    });
+  };
+
+  // neighbourKey returns the conversation one step older (-1) or newer (+1)
+  // within the loaded page, or undefined at the end (plan §3.6). Rows are
+  // newest-first, so older is the next row down and newer is the row above.
+  const neighbourKey = (key: string, delta: 1 | -1): string | undefined => {
+    const items = listItems();
+    const index = items.findIndex((item) => rowKey(item) === key);
+    if (index < 0) {
+      return undefined;
+    }
+
+    const target = items[index - delta];
+    if (target === undefined) {
+      return undefined;
+    }
+
+    return isThreadRow(target) ? target.key : target.threadKey;
+  };
+
+  const stepConversation = (delta: 1 | -1): void => {
+    const current = route.value;
+    if (current.threadKey === undefined) {
+      return;
+    }
+
+    const next = neighbourKey(current.threadKey, delta);
+    if (next !== undefined) {
+      void showRoute({ ...current, threadKey: next });
+    }
+  };
+
+  const archiveAndStep = async (delta: 1 | -1): Promise<void> => {
+    const current = route.value;
+    if (current.threadKey === undefined) {
+      return;
+    }
+
+    // Resolve the neighbour before archiving removes the row.
+    const next = neighbourKey(current.threadKey, delta);
+    await performAction({ op: "archive", ...baseRequest(current, folders.value, [current.threadKey]) });
+
+    if (next !== undefined) {
+      await showRoute({ ...current, threadKey: next });
+    } else {
+      backToList();
+    }
+  };
+
+  // actOnCurrentOrSelection picks its target the way a click would: the selection
+  // if any, else the open conversation, else the active row. A missing target is
+  // a no-op, so a keystroke never throws (plan §4).
+  const actOnCurrentOrSelection = async (op: ActionKind, target?: string): Promise<void> => {
+    const current = route.value;
+    const extra = target !== undefined ? { target } : {};
+
+    if (selection.value.size > 0) {
+      const selected = targetsFor(listItems(), selection.value);
+      const base = baseRequest(current, folders.value, selected.threads);
+      await performAction({
+        op,
+        ...base,
+        ...(selected.messages.length > 0 ? { messages: selected.messages } : {}),
+        ...(selected.threads.length === 0 ? { threads: undefined } : {}),
+        ...extra,
+      });
+      return;
+    }
+
+    if (current.threadKey !== undefined) {
+      await performAction({ op, ...baseRequest(current, folders.value, [current.threadKey]), ...extra });
+      return;
+    }
+
+    const item = activeItem();
+    if (item === null) {
+      return;
+    }
+
+    if (isThreadRow(item)) {
+      await performAction({ op, ...baseRequest(current, folders.value, [item.key]), ...extra });
+    } else {
+      await performAction({ op, ...baseRequest(current, folders.value, []), messages: [item.id], ...extra });
+    }
+  };
+
   // signOut signs this session out (collapsing to sign-in) or all others while
   // keeping this one (031, SPEC §5.5). A 401 on self sign-out is still success.
   const signOut = async (others: boolean): Promise<void> => {
@@ -1047,6 +1335,43 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     syncProgress,
     toasts,
     compose,
+    selection,
+    activeIndex,
+    helpOpen,
+    pickerOpen,
+    pendingPrefix,
+    focusRequest,
+    openHelp: () => {
+      helpOpen.value = true;
+    },
+    closeHelp: () => {
+      helpOpen.value = false;
+    },
+    pickerMode,
+    openPicker: (mode = "go") => {
+      pickerMode.value = mode;
+      pickerOpen.value = true;
+    },
+    closePicker: () => {
+      pickerOpen.value = false;
+    },
+    setPendingPrefix: (prefix) => {
+      pendingPrefix.value = prefix;
+    },
+    requestFocus,
+    listItems,
+    activeItem,
+    moveActive,
+    setActiveRow,
+    selectActive,
+    selectFilter,
+    clearSelection,
+    actOnCurrentOrSelection,
+    openActive,
+    backToList,
+    stepConversation,
+    archiveAndStep,
+    undoNewest,
     openCompose,
     replyTo,
     closeCompose,

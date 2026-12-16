@@ -1,4 +1,5 @@
 import type { JSX } from "preact";
+import { useEffect, useRef } from "preact/hooks";
 import type {
   MessageSummary,
   Participant,
@@ -12,6 +13,8 @@ import { pageRange } from "../list/pageRange";
 import { ConversationView } from "../conversation/ConversationView";
 import { strings } from "../strings";
 import { Pagination } from "./Pagination";
+import { rowKey } from "../keyboard/selection";
+import { clampIndex, isTabbable } from "../keyboard/rovingFocus";
 import type { ShellStore } from "./store";
 
 // The message list (014, SPEC §15.3, plan §2.5). The session's conversationView
@@ -107,6 +110,22 @@ function ReadyList(props: {
   const size = store.session.value?.settings.pageSize ?? 50;
   const range = pageRange(response.total, route.page, size);
   const now = clock.now();
+  const selection = store.selection.value;
+  // Repair a stale index against this page, so exactly one row stays tabbable
+  // even right after an action removed rows (SPEC §15.8).
+  const activeIndex = clampIndex(store.activeIndex.value, response.items.length);
+  const rowRefs = useRef(new Map<string, HTMLElement>());
+
+  // Keyboard focus lands on the roving row the store asked for (032, SPEC
+  // §15.8): `j`/`k` and Back to the list both request a row by key.
+  const focusRequest = store.focusRequest.value;
+  useEffect(() => {
+    if (focusRequest === null || focusRequest.target.kind !== "row") {
+      return;
+    }
+
+    rowRefs.current.get(focusRequest.target.key)?.focus();
+  }, [focusRequest]);
 
   // A page past the end (the server does not clamp the upper bound) still shows
   // the pagination, so the ‹ arrow gives a way back (plan §5).
@@ -114,16 +133,27 @@ function ReadyList(props: {
     return <p class="list__status">{strings.shell.empty}</p>;
   }
 
+  const registerRow = (key: string, el: HTMLElement | null): void => {
+    if (el === null) {
+      rowRefs.current.delete(key);
+    } else {
+      rowRefs.current.set(key, el);
+    }
+  };
+
   return (
     <>
       {response.items.length === 0 ? (
         <p class="list__status">{strings.shell.empty}</p>
       ) : (
-        <table class="list" aria-label={strings.shell.listLabel}>
+        <table class="list" role="grid" aria-label={strings.shell.listLabel} aria-multiselectable="true">
           <caption class="visually-hidden">{strings.shell.listLabel}</caption>
           <tbody>
-            {response.items.map((item) =>
-              conversationView && isThread(item) ? (
+            {response.items.map((item, index) => {
+              const key = rowKey(item);
+              const tabbable = isTabbable(activeIndex, index);
+              const selected = selection.has(key);
+              return conversationView && isThread(item) ? (
                 <ThreadRow
                   key={item.key}
                   thread={item}
@@ -132,6 +162,9 @@ function ReadyList(props: {
                   now={now}
                   locale={locale}
                   timeZone={timeZone}
+                  tabbable={tabbable}
+                  selected={selected}
+                  registerRef={(el) => registerRow(key, el)}
                 />
               ) : isMessage(item) ? (
                 <MessageRow
@@ -142,9 +175,12 @@ function ReadyList(props: {
                   now={now}
                   locale={locale}
                   timeZone={timeZone}
+                  tabbable={tabbable}
+                  selected={selected}
+                  registerRef={(el) => registerRow(key, el)}
                 />
-              ) : null,
-            )}
+              ) : null;
+            })}
           </tbody>
         </table>
       )}
@@ -153,9 +189,11 @@ function ReadyList(props: {
   );
 }
 
-/** openThread navigates to the conversation, keeping the current view and page. */
+/** openThread navigates to the conversation, moving focus to its heading (SPEC §15.8). */
 function openThread(store: ShellStore, threadKey: string): void {
-  void store.showRoute({ ...store.route.value, threadKey });
+  void store.showRoute({ ...store.route.value, threadKey }).then(() => {
+    store.requestFocus({ kind: "conversationHeading" });
+  });
 }
 
 /** isThread narrows a list item to a conversation row. */
@@ -168,29 +206,48 @@ function isMessage(item: ThreadSummary | MessageSummary): item is MessageSummary
   return "from" in item;
 }
 
-/** ThreadRow renders one conversation row. */
-function ThreadRow(props: {
-  readonly thread: ThreadSummary;
+/** RowProps are the shared row props (grid roving focus + selection, 032). */
+interface RowProps {
   readonly store: ShellStore;
   readonly me: string;
   readonly now: Date;
   readonly locale: string;
   readonly timeZone: string;
-}): JSX.Element {
-  const { thread, store, me, now, locale, timeZone } = props;
-  const className = thread.unread ? "row row--unread" : "row";
+  /** tabbable is the one row in the tab order (SPEC §15.8 roving focus). */
+  readonly tabbable: boolean;
+  /** selected mirrors the store selection into `aria-selected`. */
+  readonly selected: boolean;
+  readonly registerRef: (el: HTMLElement | null) => void;
+}
+
+/** rowAria exposes selection and unread state to assistive technology (SPEC §15.8). */
+function rowAria(tabbable: boolean, selected: boolean): { tabIndex: number; "aria-selected": boolean } {
+  return { tabIndex: tabbable ? 0 : -1, "aria-selected": selected };
+}
+
+/** ThreadRow renders one conversation row. */
+function ThreadRow(props: {
+  readonly thread: ThreadSummary;
+} & RowProps): JSX.Element {
+  const { thread, store, me, now, locale, timeZone, tabbable, selected, registerRef } = props;
+  const className = [thread.unread ? "row row--unread" : "row", selected ? "row--selected" : ""].filter((c) => c !== "").join(" ");
 
   return (
     <tr
+      ref={registerRef}
       class={className}
+      role="row"
+      tabIndex={rowAria(tabbable, selected).tabIndex}
+      aria-selected={rowAria(tabbable, selected)["aria-selected"]}
       data-unread={thread.unread ? "true" : "false"}
       onClick={() => openThread(store, thread.key)}
+      onFocus={() => store.setActiveRow(rowKey(thread))}
     >
-      <td class="row__participants">
+      <td role="gridcell" class="row__participants">
         {thread.unread ? <span class="visually-hidden">{strings.shell.unreadLabel}: </span> : null}
         {participantLabel(thread.participants, thread.messageCount, me)}
       </td>
-      <td class="row__subject">
+      <td role="gridcell" class="row__subject">
         <span class="row__subject-text">{thread.subject}</span>
         <span class="row__snippet"> — {thread.snippet}</span>
         {thread.hasAttachment ? (
@@ -200,7 +257,7 @@ function ThreadRow(props: {
         ) : null}
         <FolderChips folders={thread.folders} />
       </td>
-      <td class="row__date">{formatListDate(thread.date, { now, locale, timeZone })}</td>
+      <td role="gridcell" class="row__date">{formatListDate(thread.date, { now, locale, timeZone })}</td>
     </tr>
   );
 }
@@ -208,26 +265,26 @@ function ThreadRow(props: {
 /** MessageRow renders one message row (conversation view off). */
 function MessageRow(props: {
   readonly message: MessageSummary;
-  readonly store: ShellStore;
-  readonly me: string;
-  readonly now: Date;
-  readonly locale: string;
-  readonly timeZone: string;
-}): JSX.Element {
-  const { message, store, me, now, locale, timeZone } = props;
-  const className = message.unread ? "row row--unread" : "row";
+} & RowProps): JSX.Element {
+  const { message, store, me, now, locale, timeZone, tabbable, selected, registerRef } = props;
+  const className = [message.unread ? "row row--unread" : "row", selected ? "row--selected" : ""].filter((c) => c !== "").join(" ");
 
   return (
     <tr
+      ref={registerRef}
       class={className}
+      role="row"
+      tabIndex={rowAria(tabbable, selected).tabIndex}
+      aria-selected={rowAria(tabbable, selected)["aria-selected"]}
       data-unread={message.unread ? "true" : "false"}
       onClick={() => openThread(store, message.threadKey)}
+      onFocus={() => store.setActiveRow(rowKey(message))}
     >
-      <td class="row__participants">
+      <td role="gridcell" class="row__participants">
         {message.unread ? <span class="visually-hidden">{strings.shell.unreadLabel}: </span> : null}
         {senderLabel(message.from, me)}
       </td>
-      <td class="row__subject">
+      <td role="gridcell" class="row__subject">
         <span class="row__subject-text">{message.subject}</span>
         <span class="row__snippet"> — {message.snippet}</span>
         {message.hasAttachment ? (
@@ -237,7 +294,7 @@ function MessageRow(props: {
         ) : null}
         <FolderChips folders={[message.folder]} />
       </td>
-      <td class="row__date">{formatListDate(message.date, { now, locale, timeZone })}</td>
+      <td role="gridcell" class="row__date">{formatListDate(message.date, { now, locale, timeZone })}</td>
     </tr>
   );
 }

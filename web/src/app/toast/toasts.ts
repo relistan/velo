@@ -42,6 +42,12 @@ export interface ToastStore {
   show(message: string, options?: ShowOptions): number;
   /** dismiss removes a toast and clears its timer (idempotent). */
   dismiss(id: number): void;
+  /**
+   * newestUndoable returns the most recent toast that carries an Undo callback,
+   * or null. `z` reuses this so a shortcut undoes exactly what the newest Undo
+   * button would (032 plan §3.4).
+   */
+  newestUndoable(): Toast | null;
   /** dispose clears every toast and timer (called on unmount). */
   dispose(): void;
 }
@@ -84,5 +90,16 @@ export function createToastStore(clock: Clock): ToastStore {
     toasts.value = [];
   };
 
-  return { toasts, show, dismiss, dispose };
+  const newestUndoable = (): Toast | null => {
+    for (let i = toasts.value.length - 1; i >= 0; i--) {
+      const toast = toasts.value[i];
+      if (toast !== undefined && toast.undo !== undefined) {
+        return toast;
+      }
+    }
+
+    return null;
+  };
+
+  return { toasts, show, dismiss, newestUndoable, dispose };
 }

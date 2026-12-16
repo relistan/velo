@@ -9,6 +9,9 @@ import { MessageList } from "./MessageList";
 import { ToastHost } from "./ToastHost";
 import { ComposeWindow } from "../../compose/ComposeWindow";
 import { SettingsScreen } from "../settings/SettingsScreen";
+import { useShortcuts } from "../keyboard/useShortcuts";
+import { HelpDialog } from "../keyboard/HelpDialog";
+import { FolderPicker } from "../keyboard/FolderPicker";
 import type { ShellStore } from "./store";
 import "./shell.css";
 
@@ -16,7 +19,8 @@ import "./shell.css";
 // starts the store on mount and disposes it on unmount, renders the top bar and
 // navigation once, and lets the main area react to the store's signals. The
 // settings route swaps the list for the settings screen (031); theme and density
-// apply through data attributes on the shell root.
+// apply through data attributes on the shell root. The one keyboard seam (032)
+// is mounted here, with its help dialog and folder picker.
 export interface ShellBodyProps {
   readonly store: ShellStore;
   readonly session: SessionResponse;
@@ -32,14 +36,23 @@ export function ShellBody({ store, session, api, clock, locale, timeZone }: Shel
     return () => store.dispose();
   }, [store]);
 
+  // The single `keydown` seam for every shortcut in SPEC §15.6 (032 plan §1).
+  useShortcuts(store);
+
   const sync = store.syncProgress.value;
   const route = store.route.value;
   const currentSession = store.session.value ?? session;
   const settings = currentSession.settings;
+  const pending = store.pendingPrefix.value;
 
   return (
     <div class="shell" data-theme={settings.theme} data-density={settings.density}>
       <TopBar store={store} session={currentSession} clock={clock} />
+      {pending !== null ? (
+        <p class="shell__pending" role="status" aria-live="polite">
+          {strings.keyboard.pendingPrefix}
+        </p>
+      ) : null}
       <div class="shell__body">
         <Navigation store={store} />
         <main class="shell__main" aria-label={route.view === "settings" ? strings.settings.title : strings.shell.listLabel}>
@@ -58,6 +71,8 @@ export function ShellBody({ store, session, api, clock, locale, timeZone }: Shel
       {store.compose.value !== null ? (
         <ComposeWindow store={store.compose.value} api={api} clock={clock} onDiscard={() => store.closeCompose()} />
       ) : null}
+      {store.helpOpen.value ? <HelpDialog onClose={() => store.closeHelp()} /> : null}
+      {store.pickerOpen.value ? <FolderPicker store={store} onClose={() => store.closePicker()} /> : null}
       <ToastHost store={store} />
     </div>
   );
