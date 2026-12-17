@@ -1,5 +1,6 @@
 import type { JSX } from "preact";
 import { useRef } from "preact/hooks";
+import { useDeps } from "../deps";
 import type { ApiClient, SessionResponse } from "../api/types";
 import type { Navigation } from "../router/navigation";
 import type { Clock } from "../clock";
@@ -40,9 +41,21 @@ export function Shell(props: ShellProps): JSX.Element {
 
   // One store per mount (created lazily in a ref, never at module scope, and
   // never recreated on re-render), so navigation is subscribed exactly once.
+  const deps = useDeps();
   const storeRef = useRef<ShellStore | null>(null);
   if (storeRef.current === null) {
-    storeRef.current = createShellStore({ api, navigation, clock, locale, timeZone, eventSource, random, viewport, onSignedOut });
+    storeRef.current = createShellStore({
+      api,
+      navigation,
+      clock,
+      locale,
+      timeZone,
+      eventSource,
+      random,
+      viewport,
+      confirm: deps.confirm,
+      onSignedOut,
+    });
     storeRef.current.setSession(session);
   }
 

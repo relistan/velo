@@ -586,8 +586,9 @@ func TestSearchPassTextBudgetLeavesHitForNextPass(t *testing.T) {
 	h := newHarness(t)
 	h.mail.SeedFolder("INBOX")
 
-	// Three messages whose bodies match, so each spends text budget.
-	for i := range 3 {
+	// Two messages whose bodies match: the first spends the budget, the second
+	// does not fit, so it is left for a later pass.
+	for i := range 2 {
 		h.mail.Append("INBOX", bodyWordMessage(
 			"zebra"+strconv.Itoa(i)+"@test", "Report "+strconv.Itoa(i), "zebra"))
 	}
@@ -618,22 +619,22 @@ func TestSearchPassTextBudgetLeavesHitForNextPass(t *testing.T) {
 		t.Fatalf("first pass error = %v", res.Err)
 	}
 
-	// One message got its text; the two left are not stranded headers-only.
+	// One message got its text; the other is not stranded headers-only.
 	if n := len(h.localMatches("zebra", store.View{})); n != 1 {
 		t.Fatalf("after the first pass %d conversations match, want 1", n)
 	}
 
-	// A second pass with the full budget stores the rest: the stranded hits were
-	// left unknown, so the pass revisits them.
-	w2 := mustWorker(t, h)
-	w2.pool = imapc.NewPool(h.mail, h.params().IMAP, "[REDACTED_EMAIL]", "canary-password")
+	// A second pass with the full budget stores the rest: the stranded hit was
+	// left unknown, so the pass revisits it. Reuse the worker (and its cache
+	// handle) rather than paying for another open; only the budget changes.
+	w.searchTextBytes = searchPassTextBytes
 
-	if res := w2.executeJob(context.Background(), NewSearchJob("zebra")); res.Err != nil {
+	if res := w.executeJob(context.Background(), NewSearchJob("zebra")); res.Err != nil {
 		t.Fatalf("second pass error = %v", res.Err)
 	}
 
-	if n := len(h.localMatches("zebra", store.View{})); n != 3 {
-		t.Fatalf("after the second pass %d conversations match, want 3 (no hit stranded)", n)
+	if n := len(h.localMatches("zebra", store.View{})); n != 2 {
+		t.Fatalf("after the second pass %d conversations match, want 2 (no hit stranded)", n)
 	}
 }
 

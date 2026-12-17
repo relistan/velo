@@ -764,8 +764,112 @@ func TestDraftParseBack(t *testing.T) {
 		t.Errorf("MessageID = %q, want the saved %q", parsed.Message.MessageID, saved.MessageID)
 	}
 
+	if res.Draft.UID != saved.UID || res.Draft.UIDValidity != saved.UIDValidity {
+		t.Errorf("parse-back identity = %d / %d, want saved %d / %d",
+			res.Draft.UID, res.Draft.UIDValidity, saved.UID, saved.UIDValidity)
+	}
+
 	if len(parsed.Attachments) != 1 || parsed.Attachments[0].Filename != "notes.txt" {
 		t.Errorf("attachments = %+v, want notes.txt", parsed.Attachments)
+	}
+
+	// The reopened draft carries the in-place part as a stable upload ref, so a
+	// later full save re-embeds it instead of dropping it (037 B3).
+	if parsed.Attachments[0].UploadID == "" {
+		t.Errorf("reopened attachment has no upload id: %+v", parsed.Attachments[0])
+	}
+
+	if _, data, err := h.mgr.cfg.Paths.LoadUpload(hash, parsed.Attachments[0].UploadID); err != nil || string(data) != "notes" {
+		t.Errorf("materialized upload = %q, %v; want the attachment bytes", data, err)
+	}
+}
+
+// TestDraftParseBackPlainText proves a plain-text draft reopens with its text
+// intact instead of an empty body (037 B3).
+func TestDraftParseBackPlainText(t *testing.T) {
+	t.Parallel()
+
+	h := draftSaveHarness(t)
+
+	m := draftMessage()
+	m.Body = compose.Body{Text: "line one\nline two", Plain: true}
+
+	h.saveOne(&DraftSave{Key: "k1", Message: m, Full: true})
+
+	var msgs []store.CachedMessage
+	for attempt := 0; attempt < 4; attempt++ {
+		h.nextSync()
+
+		msgs = h.cacheMessages("Drafts")
+		if len(msgs) == 1 {
+			break
+		}
+	}
+
+	if len(msgs) != 1 {
+		t.Fatalf("cached drafts = %d, want 1", len(msgs))
+	}
+
+	res := h.submitDraft(NewDraftReadJob(msgs[0].ID))
+	if res.Err != nil {
+		t.Fatalf("read-draft error = %v", res.Err)
+	}
+
+	parsed := res.Draft.Parsed
+	if !parsed.Message.Body.Plain || !strings.Contains(parsed.Message.Body.Text, "line one") ||
+		!strings.Contains(parsed.Message.Body.Text, "line two") {
+		t.Errorf("plain body = %+v, want the draft text in plain mode", parsed.Message.Body)
+	}
+}
+
+// TestDraftParseBackPendingAttachments proves a size-gated autosave's omitted
+// attachment reopens as a pending upload, so the badge survives and the next
+// full save has the bytes (037 B4).
+func TestDraftParseBackPendingAttachments(t *testing.T) {
+	t.Parallel()
+
+	h := draftSaveHarnessWith(t, func(h *harness) {
+		h.mgr.cfg.DraftAutosaveBytes = 1
+	})
+
+	uploadID := "0a0b0c0d0e0f1015"
+	if err := h.mgr.cfg.Paths.SaveUpload(h.key.Hash(),
+		store.Upload{ID: uploadID, Name: "big.bin", Type: "application/octet-stream"}, []byte("pending bytes")); err != nil {
+		t.Fatalf("SaveUpload: %v", err)
+	}
+
+	saved := h.saveOne(&DraftSave{
+		Key:         "k1",
+		Message:     draftMessage(),
+		Attachments: []DraftAttachment{{UploadID: uploadID}},
+		Full:        false,
+	})
+	if !saved.OmittedAttachments {
+		t.Fatal("autosave did not omit the over-gate attachment")
+	}
+
+	var msgs []store.CachedMessage
+	for attempt := 0; attempt < 4; attempt++ {
+		h.nextSync()
+
+		msgs = h.cacheMessages("Drafts")
+		if len(msgs) == 1 {
+			break
+		}
+	}
+
+	if len(msgs) != 1 {
+		t.Fatalf("cached drafts = %d, want 1", len(msgs))
+	}
+
+	res := h.submitDraft(NewDraftReadJob(msgs[0].ID))
+	if res.Err != nil {
+		t.Fatalf("read-draft error = %v", res.Err)
+	}
+
+	parsed := res.Draft.Parsed
+	if len(parsed.PendingAttachments) != 1 || parsed.PendingAttachments[0].UploadID != uploadID {
+		t.Errorf("reopened pending = %+v, want the omitted upload", parsed.PendingAttachments)
 	}
 }
 

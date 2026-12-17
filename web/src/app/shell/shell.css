@@ -21,6 +21,11 @@
   line-height: 1;
   cursor: pointer;
   padding: var(--space-1);
+  min-width: 24px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .topbar__wordmark {
@@ -44,6 +49,11 @@
   background: transparent;
   cursor: pointer;
   padding: var(--space-1);
+  min-width: 24px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .topbar__account-button {
@@ -106,6 +116,11 @@
   background: transparent;
   cursor: pointer;
   padding: var(--space-1);
+  min-width: 24px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .searchform {
@@ -581,6 +596,11 @@
   background: transparent;
   cursor: pointer;
   padding: var(--space-1);
+  min-width: 24px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .shell__pending {
@@ -733,4 +753,104 @@
   .topbar__account {
     margin-left: 0;
   }
+}
+
+/* Folder management in the navigation (037, SPEC §8.2). The toggle sits under
+   the folder tree; its menu and dialog use the shared surface tokens so light
+   and dark both work. */
+.nav__folder-actions {
+  position: relative;
+  padding: 6px 12px 12px;
+}
+
+.nav__action-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.nav__action-toggle:hover {
+  color: var(--color-text);
+}
+
+.nav__action-menu {
+  position: absolute;
+  left: 12px;
+  bottom: 100%;
+  margin: 0 0 4px;
+  padding: 4px 0;
+  list-style: none;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+  z-index: 40;
+  min-width: 160px;
+}
+
+.nav__action-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+.nav__action-item:hover,
+.nav__action-item:focus-visible {
+  background: var(--color-surface-muted);
+}
+
+.nav__folder-dialog {
+  position: absolute;
+  left: 12px;
+  bottom: 100%;
+  width: 260px;
+  margin-bottom: 4px;
+  padding: 12px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  z-index: 45;
+}
+
+.nav__folder-dialog p {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.nav__folder-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.nav__folder-dialog-input {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.nav__folder-dialog-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 10px;
 }

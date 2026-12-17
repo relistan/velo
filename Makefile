@@ -160,13 +160,35 @@ dev:
 		echo "make dev: skipped, cmd/velo and web/ do not both exist yet" >&2; \
 	fi
 
-## e2e runs the end-to-end tier, or skips until it exists.
+## e2e runs the end-to-end tier (TESTING §2.4, §12.6; SPEC §19): it mints the
+## harness CA and accounts, starts deploy/ containers with readiness, builds the
+## web app and the e2etest-tagged binary, runs Playwright, and tears everything
+## down. The whole target is wall-clock clamped so a stuck tool cannot wedge it.
+E2E_CLAMP ?= 900
 e2e:
-	@if [ -d e2e ]; then \
-		echo "make e2e: e2e harness not wired yet" >&2; \
-	else \
-		echo "make e2e: skipped, e2e/ does not exist yet" >&2; \
-	fi
+	@set -euo pipefail; \
+	if [ ! -f e2e/package.json ]; then \
+		echo "make e2e: skipped, e2e/package.json does not exist yet" >&2; exit 0; \
+	fi; \
+	compose="$(COMPOSE)"; \
+	if ! $$compose version >/dev/null 2>&1; then \
+		if [ -x /opt/homebrew/bin/docker-compose ]; then compose=/opt/homebrew/bin/docker-compose; \
+		else echo "make e2e: no docker compose available" >&2; exit 1; fi; \
+	fi; \
+	mkdir -p deploy/.sink; \
+	echo "==> minting harness CA and accounts"; \
+	$(GO) run ./tools/interopcerts deploy/.certs; \
+	$(GO) run ./tools/interopaccts deploy/.accounts; \
+	echo "==> starting deploy/ containers"; \
+	$$compose -f $(COMPOSE_FILE) up -d --wait --wait-timeout 120; \
+	trap '$$compose -f $(COMPOSE_FILE) down -v >/dev/null 2>&1 || true' EXIT; \
+	echo "==> building web"; \
+	( cd web && $(NPM) ci >/dev/null && npx vite build ); \
+	mkdir -p web/dist && : > web/dist/.gitkeep; \
+	echo "==> installing e2e dependencies"; \
+	( cd e2e && $(NPM) ci >/dev/null ); \
+	echo "==> running Playwright"; \
+	timeout $(E2E_CLAMP) sh -c 'cd e2e && npx playwright test'
 
 ## clean removes build output (the web/dist/* glob spares the committed .gitkeep).
 clean:

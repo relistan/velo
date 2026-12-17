@@ -18,6 +18,14 @@ import (
 	"strings"
 )
 
+// RepoRoot returns the repository root, resolved from this source file so it
+// works regardless of the test's working directory.
+func RepoRoot() string {
+	_, file, _, _ := runtime.Caller(0)
+
+	return filepath.Join(filepath.Dir(file), "..", "..", "..")
+}
+
 // HostileDir returns the on-disk hostile corpus root
 // (testdata/sanitize/hostile), resolved from this source file so it works
 // regardless of the test working directory.

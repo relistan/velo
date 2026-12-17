@@ -108,6 +108,14 @@ func (p Paths) UserDir(h UserHash) string {
 	return filepath.Join(p.UsersDir(), string(h))
 }
 
+// UserCachePath returns the cache.db path for a user identified by its IMAP
+// endpoint and username, without opening anything. The e2e seeder uses it to
+// clear a cache it is about to rebuild; the hash rule is the same one OpenCache
+// uses, so the paths cannot drift.
+func (p Paths) UserCachePath(key UserKey) string {
+	return p.CacheDB(key.Hash())
+}
+
 // CacheDB returns one user's cache.db path (created by 009).
 func (p Paths) CacheDB(h UserHash) string {
 	return filepath.Join(p.UserDir(h), "cache.db")

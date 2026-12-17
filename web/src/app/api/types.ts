@@ -163,6 +163,34 @@ export interface DraftSaveResponse {
   };
 }
 
+/** One attachment on a parsed draft, as an in-place part ref (024). */
+export interface ParsedDraftAttachment {
+  readonly part: string;
+  readonly name: string;
+  readonly type: string;
+  readonly size: number;
+  /** uploadId is the stable upload reference for a reopened draft (037 B3). */
+  readonly uploadId?: string;
+}
+
+/** The GET /api/drafts/{id} answer: compose state plus the copy to supersede. */
+export interface ParsedDraft {
+  readonly uid: number;
+  readonly uidValidity: number;
+  readonly messageId: string;
+  readonly to: DraftAddress[];
+  readonly cc: DraftAddress[];
+  readonly bcc: DraftAddress[];
+  readonly subject: string;
+  readonly body: DraftBody;
+  readonly inReplyTo: string;
+  readonly references: string[];
+  readonly forwardedFrom: string;
+  readonly attachments: ParsedDraftAttachment[];
+  /** pendingAttachments were omitted by a size-gated autosave (037 B4). */
+  readonly pendingAttachments?: readonly ParsedDraftAttachment[];
+}
+
 /** The POST /api/drafts/{key}/send answer (025, SPEC §12.3). */
 export interface SendResponse {
   readonly send_id: string;
@@ -221,6 +249,8 @@ export interface ApiClient {
   undoSend(id: string): Promise<SendUndoResponse>;
   /** Delete a saved draft (026): DELETE /api/drafts/{key} with its identity. */
   deleteDraft(key: string, identity: DraftIdentity): Promise<void>;
+  /** Parse a stored draft back into compose state (024): GET /api/drafts/{id}. */
+  readDraft(id: number): Promise<ParsedDraft>;
   /** Upload one attachment file (026): POST /api/uploads. */
   upload(file: File): Promise<UploadResponse>;
   /** Plan and execute a mailbox action, returning the minted action id (021). */
@@ -430,4 +460,7 @@ export interface FolderRenameRequest {
 export interface FolderMutationResponse {
   readonly folder: FolderSummary;
 }
+
+/** The DELETE /api/folders/{id} refusal code when the folder holds messages. */
+export const folderNotEmptyCode = "folder_not_empty";
 

@@ -239,15 +239,34 @@ func cacheNeedsRebuild(ctx context.Context, db *sql.DB) (bool, error) {
 		return true, nil
 	}
 
-	for _, name := range cacheRequiredObjects() {
-		var n int
+	// One scan of sqlite_master rather than a query per required object: every
+	// open pays for the probe, and a warm cache opens on the hot path hundreds of
+	// times a minute (TESTING §7 treats open cost as a budget).
+	present := make(map[string]bool, len(cacheRequiredObjects()))
 
-		if err := db.QueryRowContext(ctx,
-			`SELECT count(*) FROM sqlite_master WHERE name = ?`, name).Scan(&n); err != nil {
+	rows, err := db.QueryContext(ctx, `SELECT name, type FROM sqlite_master`)
+	if err != nil {
+		return false, fmt.Errorf("store: inspect cache schema: %w", err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var name, kind string
+
+		if err := rows.Scan(&name, &kind); err != nil {
 			return false, fmt.Errorf("store: inspect cache schema: %w", err)
 		}
 
-		if n == 0 {
+		present[name] = true
+	}
+
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("store: inspect cache schema: %w", err)
+	}
+
+	for _, name := range cacheRequiredObjects() {
+		if !present[name] {
 			return true, nil
 		}
 	}

@@ -21,12 +21,17 @@ import type {
   ThreadsResponse,
   SendResponse,
   ViewKind,
+  ParsedDraft,
+  ParsedDraftAttachment,
 } from "../api/types";
+import { folderNotEmptyCode } from "../api/types";
 import type { Clock } from "../clock";
+import type { ConfirmFn } from "../confirm";
 import type { RandomSource } from "../random";
 import type { Viewport } from "../viewport";
 import { createComposeStore, type ComposeSeed, type ComposeStore } from "../../compose/state";
 import { seedForward, seedReply } from "../../compose/seed";
+import { plainCarriage } from "../../compose/plain";
 import type { DetailMessage } from "../api/types";
 import { eventNames, type EventSourceFactory, type EventSourceLike } from "../events";
 import { createToastStore, type Toast, type ToastAction } from "../toast/toasts";
@@ -44,6 +49,26 @@ import type { SelectFilter } from "../keyboard/commands";
 import { clampIndex, step as stepIndex } from "../keyboard/rovingFocus";
 import { baseRequest } from "./actionRequest";
 import { canDrop } from "./listInteractions";
+
+// draftAttachments maps a parsed draft's in-place parts and pending uploads onto
+// the compose store's attachment list. A reopened draft must carry both, or its
+// next full save would drop them (037 B3/B4).
+function draftAttachments(parsed: ParsedDraft): { uploadId: string; name: string; type: string }[] {
+  const out: { uploadId: string; name: string; type: string }[] = [];
+  const seen = new Set<string>();
+
+  for (const a of [...(parsed.attachments ?? []), ...(parsed.pendingAttachments ?? [])] as ParsedDraftAttachment[]) {
+    const uploadId = a.uploadId ?? "";
+    if (uploadId === "" || seen.has(uploadId)) {
+      continue;
+    }
+
+    seen.add(uploadId);
+    out.push({ uploadId, name: a.name, type: a.type });
+  }
+
+  return out;
+}
 
 /** DetailState is what the conversation area renders (018). */
 export type DetailState =
@@ -113,6 +138,8 @@ export interface ShellDeps {
    * shell behaves as a wide screen, which keeps older tests unchanged.
    */
   readonly viewport?: Viewport;
+  /** confirm asks before deleting a non-empty folder (037, TESTING §4.5). */
+  readonly confirm?: ConfirmFn;
 }
 
 /** The page cache is bounded so a long session does not grow without limit. */
@@ -260,6 +287,8 @@ export interface ShellStore {
   openCompose(seed?: ComposeSeed): void;
   /** reply opens a compose window seeded from a conversation message. */
   replyTo(message: DetailMessage, mode: "reply" | "reply_all" | "forward"): void;
+  /** openDraft parses a stored draft back into compose state (SPEC §12.1). */
+  openDraft(id: number): Promise<void>;
   /** closeCompose hides the window (used after a discard). */
   closeCompose(): void;
   /** showToast adds a toast; the caller may attach Undo. */
@@ -273,6 +302,15 @@ export interface ShellStore {
   toggleNav(): void;
   /** closeNav closes the drawer (a link, the backdrop or Esc); a no-op wide. */
   closeNav(): void;
+  /** createFolder makes a folder and reloads the navigation tree (037). */
+  createFolder(name: string): Promise<boolean>;
+  /** renameFolder renames a folder in place and reloads the tree (037). */
+  renameFolder(id: number, name: string): Promise<boolean>;
+  /**
+   * deleteFolder removes a folder, confirming with its message count when it is
+   * not empty (SPEC §8.2). It never calls the API before confirmation.
+   */
+  deleteFolder(id: number, currentName: string): Promise<boolean>;
   /** setSession records the loaded session (settings drive the list shape). */
   setSession(s: SessionResponse): void;
   /** start subscribes to navigation and loads the first page; call once. */
@@ -514,6 +552,46 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     });
   };
 
+  // openDraft reopens a stored draft (SPEC §12.1): the parse-back carries both
+  // the compose content and the server copy, so the reopened window adopts the
+  // identity its next save must supersede instead of appending a duplicate.
+  const openDraft = async (id: number): Promise<void> => {
+    let parsed: ParsedDraft;
+    try {
+      parsed = await deps.api.readDraft(id);
+    } catch (err) {
+      const message = (err as Partial<ApiError>).message;
+      showToast(message !== undefined && message !== "" ? message : strings.actions.failed, { tone: "error" });
+      return;
+    }
+
+    openCompose({
+      mode: "new",
+      messageId: parsed.messageId,
+      to: parsed.to,
+      cc: parsed.cc,
+      subject: parsed.subject,
+      // A plain-text draft parses back with body.text and no HTML. Seed the same
+      // escaped paragraph carriage the plain editor writes, so the textarea shows
+      // the text verbatim and the next full save derives the same text/plain
+      // through HTMLToText instead of treating it as markup (037 B3').
+      body: parsed.body.plain === true ? plainCarriage(parsed.body.text ?? "") : parsed.body.html,
+      plain: parsed.body.plain === true,
+      attachments: draftAttachments(parsed),
+      omittedAttachments: (parsed.pendingAttachments ?? []).length > 0,
+      inReplyTo: parsed.inReplyTo,
+      references: parsed.references,
+      forwardedFrom: parsed.forwardedFrom,
+    });
+
+    const current = compose.value;
+    if (current !== null) {
+      current.cc.value = parsed.cc;
+      current.bcc.value = parsed.bcc;
+      current.adoptIdentity({ messageId: parsed.messageId, uid: parsed.uid, uidValidity: parsed.uidValidity });
+    }
+  };
+
   const closeCompose = (): void => {
     compose.value = null;
   };
@@ -614,6 +692,14 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       return;
     }
 
+    // An empty folder tree means the first read raced the worker's sync; a
+    // changed hint cannot match a folder it does not yet know about, so reload
+    // the tree and the visible page instead of dropping the hint (037).
+    if (folders.value !== null && folders.value.folders.length === 0) {
+      void recoverFromEmptyFirstSync();
+      return;
+    }
+
     const affected = broad || listMatchesFolder(current, folders.value, folderIDs);
     if (affected) {
       void loadList(current, false);
@@ -681,6 +767,11 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       ...(canReopen && sendID !== undefined
         ? { action: { label: strings.toast.openDraft, run: () => reopenRetained(sendID, identity) } }
         : {}),
+      // An SMTP-auth refusal has a path to the fix: Settings' Accounts section
+      // holds the separate sending password (037, SPEC §5.6).
+      ...(payload.code === "smtp_auth"
+        ? { action: { label: strings.toast.updateCredentials, run: () => void showRoute({ view: "settings", tab: "accounts", page: 1 }) } }
+        : {}),
     });
 
     refreshSentAndDrafts();
@@ -714,6 +805,12 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
         if (payload.phase === "done") {
           syncProgress.value = null;
+          // The first sign-in read can race the worker's initial sync: the
+          // folder tree comes back empty and the list answers total 0, and a
+          // later `changed` hint cannot match an empty tree. Once the first
+          // sync finishes, reload the tree and the visible page so the mail
+          // appears without a manual refresh (037, SPEC §8.1).
+          void recoverFromEmptyFirstSync();
         } else {
           syncProgress.value = { phase: payload.phase, done: payload.done, total: payload.total };
         }
@@ -780,6 +877,23 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         return;
       }
     }
+  };
+
+  // recoverFromEmptyFirstSync repairs the sign-in/first-sync race by reloading
+  // the folder tree and refetching the visible page. It only acts while the tree
+  // is empty, so a later event on a healthy tree is handled by the normal path.
+  const recoverFromEmptyFirstSync = async (): Promise<void> => {
+    if (folders.value === null || folders.value.folders.length > 0) {
+      return;
+    }
+
+    await reloadFolders();
+
+    if (route.value.view === "settings") {
+      return;
+    }
+
+    await refresh();
   };
 
   // connectEvents opens the stream once (020, plan §3): subscribe in start,
@@ -1495,6 +1609,13 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       return;
     }
 
+    // A draft row reopens compose instead of a read-only conversation; the
+    // message id is the parse-back key (SPEC §12.1).
+    if (route.value.view === "drafts" && !isThreadRow(item)) {
+      void openDraft(item.id);
+      return;
+    }
+
     const key = isThreadRow(item) ? item.key : item.threadKey;
     void showRoute({ ...route.value, threadKey: key }).then(() => {
       requestFocus({ kind: "conversationHeading" });
@@ -1622,6 +1743,120 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
   };
 
+  // reloadFolders refreshes the tree after a create, rename or delete, and
+  // re-checks a folder route that the change may have removed (037).
+  const reloadFolders = async (): Promise<void> => {
+    try {
+      folders.value = await deps.api.folders();
+    } catch (err) {
+      if (isSignedOut(err)) {
+        signedOutOnce();
+        return;
+      }
+
+      folders.value = { folders: [], delim: "/" };
+    }
+
+    syncTitle();
+
+    if (route.value.view === "folder" && resolveFolderId(route.value.folderName, folders.value) === undefined) {
+      await showRoute({ view: "inbox", page: 1 });
+    }
+  };
+
+  const folderFailed = (err: unknown): void => {
+    if (isSignedOut(err)) {
+      signedOutOnce();
+      return;
+    }
+
+    const apiErr = err as Partial<ApiError>;
+    showToast(apiErr.message ?? strings.shell.folderActionFailed, { tone: "error" });
+  };
+
+  const createFolder = async (name: string): Promise<boolean> => {
+    const trimmed = name.trim();
+    if (trimmed === "") {
+      showToast(strings.shell.folderNameRequired, { tone: "error" });
+      return false;
+    }
+
+    // The API resolves a parent by cached folder id, not by name (013). Sending
+    // the route's name would make a create under a folder a top-level create.
+    const parentId = resolveFolderId(route.value.view === "folder" ? route.value.folderName : undefined, folders.value);
+    const parent = parentId === undefined ? undefined : String(parentId);
+
+    try {
+      await deps.api.createFolder(parent === undefined ? { name: trimmed } : { name: trimmed, parent });
+      await reloadFolders();
+      showToast(strings.shell.folderCreated);
+      return true;
+    } catch (err) {
+      folderFailed(err);
+      return false;
+    }
+  };
+
+  const renameFolder = async (id: number, name: string): Promise<boolean> => {
+    const trimmed = name.trim();
+    if (trimmed === "") {
+      showToast(strings.shell.folderNameRequired, { tone: "error" });
+      return false;
+    }
+
+    const folder = folders.value?.folders.find((f) => f.id === id);
+    const parent = folder?.parentId == null ? undefined : String(folder.parentId);
+
+    try {
+      await deps.api.renameFolder(id, parent === undefined ? { name: trimmed } : { name: trimmed, parent });
+      await reloadFolders();
+      showToast(strings.shell.folderRenamed);
+      return true;
+    } catch (err) {
+      folderFailed(err);
+      return false;
+    }
+  };
+
+  // deleteFolder confirms a non-empty delete with the count the server's
+  // refusal named, then retries with force; an empty folder deletes directly.
+  const deleteFolder = async (id: number, currentName: string): Promise<boolean> => {
+    const folder = folders.value?.folders.find((f) => f.id === id);
+    const count = folder?.total ?? 0;
+    const confirm = deps.confirm ?? (() => false);
+
+    try {
+      await deps.api.deleteFolder(id, false);
+    } catch (err) {
+      const apiErr = err as Partial<ApiError>;
+      if (apiErr.code !== folderNotEmptyCode) {
+        folderFailed(err);
+        return false;
+      }
+
+      const prompt = strings.shell.deleteFolderNonEmptyConfirm.replace("{count}", String(count));
+      if (!confirm(prompt)) {
+        return false;
+      }
+
+      try {
+        await deps.api.deleteFolder(id, true);
+      } catch (retryErr) {
+        folderFailed(retryErr);
+        return false;
+      }
+    }
+
+    if (route.value.view === "folder" && route.value.folderName === currentName) {
+      await showRoute({ view: "inbox", page: 1 });
+    }
+
+    await reloadFolders();
+    showToast(strings.shell.folderDeleted);
+
+    return true;
+  };
+
   return {
     session,
     folders,
@@ -1689,6 +1924,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     undoNewest,
     openCompose,
     replyTo,
+    openDraft,
     closeCompose,
     showToast,
     dismissToast,
@@ -1717,6 +1953,9 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         drawerOpen.value = false;
       }
     },
+    createFolder,
+    renameFolder,
+    deleteFolder,
     setSession: (s) => {
       session.value = s;
     },

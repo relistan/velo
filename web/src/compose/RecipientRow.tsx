@@ -108,6 +108,10 @@ export function RecipientRow(props: RecipientRowProps): JSX.Element {
 
   const onKeyDown = (ev: KeyboardEvent): void => {
     const key = (ev as KeyboardEvent).key;
+    // The DOM is the input's truth: a fast fill (autofill, paste, a programmatic
+    // test) can deliver Enter before Preact has committed the onInput state, so
+    // committing the closure's `text` would drop the address the person sees.
+    const typed = (ev.currentTarget as HTMLInputElement).value.trim();
 
     if (key === "ArrowDown" && open) {
       ev.preventDefault();
@@ -127,15 +131,15 @@ export function RecipientRow(props: RecipientRowProps): JSX.Element {
         const pick = suggestions[active]!;
         commit(pick.name === "" ? pick.addr : `${pick.name} <${pick.addr}>`);
       } else {
-        commit(text);
+        commit(typed);
       }
       return;
     }
 
     if (key === "," || key === ";" || key === "Tab") {
-      if (text.trim() !== "") {
+      if (typed !== "") {
         ev.preventDefault();
-        commit(text);
+        commit(typed);
       }
       return;
     }

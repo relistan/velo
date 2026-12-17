@@ -349,6 +349,8 @@ func newAPITestServer(t *testing.T, accounts *fakeAccounts, workers *fakeWorkers
 		accounts.paths = store.NewPaths(t.TempDir())
 	}
 
+	seedCache(t, accounts.paths, user.Key.Hash())
+
 	c, err := store.OpenCache(context.Background(), accounts.paths, user.Key.Hash(), nil, time.Unix(1_700_000_000, 0).UTC())
 	if err != nil {
 		t.Fatalf("OpenCache: %v", err)
@@ -390,6 +392,8 @@ func newAPITestServerWithAuth(
 		accounts.paths = store.NewPaths(t.TempDir())
 	}
 
+	seedCache(t, accounts.paths, user.Key.Hash())
+
 	c, err := store.OpenCache(context.Background(), accounts.paths, user.Key.Hash(), nil, time.Unix(1_700_000_000, 0).UTC())
 	if err != nil {
 		t.Fatalf("OpenCache: %v", err)
@@ -429,4 +433,15 @@ func authedRequest(
 // mutationHeaders is the CSRF header pair a state-changing request must carry.
 func mutationHeaders() map[string]string {
 	return map[string]string{"X-Velo": "1", "Origin": "https://velo.example.com"}
+}
+
+// seedCache plants the prepared-schema cache so OpenCache keeps it instead of
+// rebuilding the schema per test (TESTING §7). A test that wants the
+// "not-yet-synced" path skips this helper on purpose.
+func seedCache(t *testing.T, paths store.Paths, h store.UserHash) {
+	t.Helper()
+
+	if err := store.SeedCache(context.Background(), paths, h); err != nil {
+		t.Fatalf("SeedCache: %v", err)
+	}
 }

@@ -2,6 +2,7 @@ import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Editor } from "./tiptap";
 import { strings } from "../app/strings";
+import { plainCarriage, plainText } from "./plain";
 import "./compose.css";
 
 // The rich editor host (026, SPEC §15.5, TESTING §5.1/§12.3). It lazy-loads the
@@ -69,6 +70,9 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
         element: hostRef.current,
         extensions: mod.editorExtensions() as never,
         content: lastApplied.current,
+        editorProps: {
+          attributes: { "aria-label": strings.compose.body },
+        },
         onUpdate: ({ editor: e }) => {
           const html = e.getHTML();
           lastApplied.current = html;
@@ -108,7 +112,7 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
       {plain ? (
         <PlainEditor initialHtml={initialHtml} onChange={onChange} />
       ) : (
-        <div ref={hostRef} class="compose-editor__rich" aria-label={strings.compose.body} />
+        <div ref={hostRef} class="compose-editor__rich" />
       )}
       {!ready && !plain ? <p class="compose-editor__loading">{strings.compose.editorLoading}</p> : null}
     </div>
@@ -117,10 +121,10 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
 
 /** PlainEditor is the plain-text fallback: a textarea carrying the message text. */
 function PlainEditor(props: { readonly initialHtml: string; readonly onChange: (html: string) => void }): JSX.Element {
-  const [text, setText] = useState(props.initialHtml);
+  const [text, setText] = useState(plainText(props.initialHtml));
 
   useEffect(() => {
-    setText(props.initialHtml);
+    setText(plainText(props.initialHtml));
   }, [props.initialHtml]);
 
   return (
@@ -131,20 +135,10 @@ function PlainEditor(props: { readonly initialHtml: string; readonly onChange: (
       onInput={(ev) => {
         const value = (ev.currentTarget as HTMLTextAreaElement).value;
         setText(value);
-        props.onChange(value === "" ? "" : `<p>${escapeHTML(value).replace(/\n/g, "<br>")}</p>`);
+        props.onChange(plainCarriage(value));
       }}
     />
   );
-}
-
-/** escapeHTML escapes the five HTML-significant characters. */
-function escapeHTML(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&#34;")
-    .replace(/'/g, "&#39;");
 }
 
 /** runCommand maps one bar action onto the real ProseMirror command. */

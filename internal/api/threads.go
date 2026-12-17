@@ -229,7 +229,11 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 		size = settings.PageSize
 	}
 
-	if settings.ConversationView {
+	// Drafts are not conversations: each draft is an editable message the SPA
+	// reopens in compose, and the parse-back key is the cache row id. They stay
+	// message rows even when conversation view is on, so a row carries that id
+	// (SPEC §12.1).
+	if settings.ConversationView && view.Kind != store.ViewDrafts {
 		page, err := c.ListThreads(r.Context(), view, page, size)
 		if err != nil {
 			s.writeStoreError(w, r, err)

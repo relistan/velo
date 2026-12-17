@@ -79,6 +79,10 @@ func openTestCacheAt(t *testing.T, now time.Time) *Cache {
 
 	paths, hash := newCachePaths(t)
 
+	if err := SeedCache(context.Background(), paths, hash); err != nil {
+		t.Fatalf("SeedCache: %v", err)
+	}
+
 	c, err := OpenCache(context.Background(), paths, hash, nil, now)
 	if err != nil {
 		t.Fatalf("OpenCache: %v", err)

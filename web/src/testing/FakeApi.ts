@@ -9,6 +9,7 @@ import type {
   DraftIdentity,
   DraftSaveRequest,
   DraftSaveResponse,
+  ParsedDraft,
   FolderCreateRequest,
   FolderMutationResponse,
   FolderRenameRequest,
@@ -61,6 +62,7 @@ export type RecordedCall =
   | { readonly kind: "sendDraft"; readonly key: string; readonly request: DraftSaveRequest }
   | { readonly kind: "undoSend"; readonly id: string }
   | { readonly kind: "deleteDraft"; readonly key: string; readonly identity: DraftIdentity }
+  | { readonly kind: "readDraft"; readonly id: number }
   | { readonly kind: "upload"; readonly name: string }
   | { readonly kind: "settings" }
   | { readonly kind: "patchSettings"; readonly patch: SettingsPatch }
@@ -162,6 +164,8 @@ export class FakeApi implements ApiClient {
   private draftSaveReplies: { omittedAttachments: boolean; duplicate: boolean }[] = [];
   /** The next discard failure (null: succeed). */
   private deleteDraftError: ApiError | null = null;
+  /** The scripted parsed-draft answer keyed by message row id (024). */
+  private parsedDraftData = new Map<number, ParsedDraft>();
   /** The next upload failure (null: succeed). */
   private uploadError: ApiError | null = null;
   /** A counter so successive saves/sends get distinct identities. */
@@ -319,6 +323,13 @@ export class FakeApi implements ApiClient {
       .map((c) => ({ key: c.key, query: c.query }));
   }
 
+  /** readDraftCalls returns the cache row ids a draft parse-back requested (037). */
+  readDraftCalls(): number[] {
+    return this.calls
+      .filter((c): c is { kind: "readDraft"; id: number } => c.kind === "readDraft")
+      .map((c) => c.id);
+  }
+
   /** onFolderError scripts the next folder-mutation failure. */
   onFolderError(error: ApiError | null): this {
     this.folderError = error;
@@ -367,7 +378,9 @@ export class FakeApi implements ApiClient {
     this.calls.push({ kind: "createFolder", request });
 
     if (this.folderError !== null) {
-      throw this.folderError;
+      const error = this.folderError;
+      this.folderError = null;
+      throw error;
     }
 
     return { folder: this.mutatedFolder(request.name) };
@@ -377,7 +390,9 @@ export class FakeApi implements ApiClient {
     this.calls.push({ kind: "renameFolder", id, request });
 
     if (this.folderError !== null) {
-      throw this.folderError;
+      const error = this.folderError;
+      this.folderError = null;
+      throw error;
     }
 
     return { folder: this.mutatedFolder(request.name) };
@@ -387,7 +402,9 @@ export class FakeApi implements ApiClient {
     this.calls.push({ kind: "deleteFolder", id, force });
 
     if (this.folderError !== null) {
-      throw this.folderError;
+      const error = this.folderError;
+      this.folderError = null;
+      throw error;
     }
   }
 
@@ -510,6 +527,12 @@ export class FakeApi implements ApiClient {
   /** onDeleteDraftError scripts the next discard failure. */
   onDeleteDraftError(error: ApiError | null): this {
     this.deleteDraftError = error;
+    return this;
+  }
+
+  /** onParsedDraft scripts GET /api/drafts/{id}: compose state and its copy. */
+  onParsedDraft(id: number, parsed: ParsedDraft): this {
+    this.parsedDraftData.set(id, parsed);
     return this;
   }
 
@@ -637,6 +660,17 @@ export class FakeApi implements ApiClient {
     if (this.deleteDraftError !== null) {
       throw this.deleteDraftError;
     }
+  }
+
+  async readDraft(id: number): Promise<ParsedDraft> {
+    this.calls.push({ kind: "readDraft", id });
+
+    const parsed = this.parsedDraftData.get(id);
+    if (parsed === undefined) {
+      throw { status: 404, code: "not_found", message: "That draft does not exist." } satisfies ApiError;
+    }
+
+    return parsed;
   }
 
   async upload(file: File): Promise<UploadResponse> {

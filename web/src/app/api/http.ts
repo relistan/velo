@@ -8,6 +8,7 @@ import type {
   DraftIdentity,
   DraftSaveRequest,
   DraftSaveResponse,
+  ParsedDraft,
   FolderCreateRequest,
   FolderMutationResponse,
   FolderRenameRequest,
@@ -239,6 +240,12 @@ export class HttpApiClient implements ApiClient {
 
     // A successful discard is 204 No Content; readBody tolerates an empty body.
     await this.readBody(response);
+  }
+
+  async readDraft(id: number): Promise<ParsedDraft> {
+    const response = await this.request(`/api/drafts/${encodeURIComponent(String(id))}`, { method: "GET" });
+
+    return (await this.readBody(response)) as ParsedDraft;
   }
 
   async upload(file: File): Promise<UploadResponse> {

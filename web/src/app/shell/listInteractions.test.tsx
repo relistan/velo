@@ -6,7 +6,7 @@ import { FakeApi } from "../../testing/FakeApi";
 import { FakeConfirm } from "../../testing/FakeConfirm";
 import { FakeViewport } from "../../testing/FakeViewport";
 import { strings } from "../strings";
-import type { SessionResponse, ThreadDetail, ThreadSummary, ThreadsResponse } from "../api/types";
+import type { MessageSummary, ParsedDraft, SessionResponse, ThreadDetail, ThreadSummary, ThreadsResponse } from "../api/types";
 
 // The list's four interactions (034, SPEC §15.2/§15.3/§15.9): row affordances,
 // the select/action toolbar, drag and drop onto folders, and hover prefetch.
@@ -474,6 +474,128 @@ describe("drag and drop onto folders (034)", () => {
     expect(row.className).toContain("row--dragging");
     fireEvent.keyDown(row, { key: "Escape" });
     await waitFor(() => expect(row.className).not.toContain("row--dragging"));
+  });
+});
+
+describe("draft rows reopen compose (037, SPEC §12.1)", () => {
+  const draft: MessageSummary = {
+    id: 7,
+    threadKey: "draft-7",
+    from: { name: "Me", addr: address("me") },
+    subject: "Draft to finish",
+    snippet: "Draft body",
+    date: "2024-03-04T14:14:00Z",
+    folder: { id: 4, name: "Drafts", role: "drafts" },
+    unread: false,
+    starred: false,
+    hasAttachment: false,
+  };
+
+  function parsedDraft(): ParsedDraft {
+    return {
+      uid: 11,
+      uidValidity: 44,
+      messageId: "<draft-11@example.test>",
+      to: [{ name: "Bob", addr: address("bob") }],
+      cc: [],
+      bcc: [],
+      subject: "Draft to finish",
+      body: { html: "<p>Draft body</p>", plain: false },
+      inReplyTo: "",
+      references: [],
+      forwardedFrom: "",
+      attachments: [],
+    };
+  }
+
+  function parsedDraftWith(over: Partial<ParsedDraft>): ParsedDraft {
+    return { ...parsedDraft(), ...over };
+  }
+
+  function draftsApi(): FakeApi {
+    return new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("drafts", page([draft]))
+      .onParsedDraft(7, parsedDraft());
+  }
+
+  it("clicking a draft reopens it in compose instead of a read-only conversation", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = draftsApi();
+    const { navigation } = app(api, { path: "/drafts" });
+
+    await user.click(await screen.findByText("Draft to finish", { selector: ".row__subject-text" }));
+
+    const compose = await screen.findByRole("region", { name: "Draft to finish" });
+    expect((within(compose).getByLabelText(strings.compose.subject) as HTMLInputElement).value).toBe("Draft to finish");
+    expect(api.readDraftCalls()).toEqual([7]);
+    expect(api.threadCalls()).toHaveLength(0);
+    expect(navigation.path()).toBe("/drafts");
+  });
+
+  it("o on a focused draft row reopens compose too", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = draftsApi();
+    app(api, { path: "/drafts" });
+
+    const row = (await screen.findByText("Draft to finish", { selector: ".row__subject-text" })).closest("tr") as HTMLElement;
+    row.focus();
+    await user.keyboard("o");
+
+    await screen.findByRole("region", { name: "Draft to finish" });
+    expect(api.readDraftCalls()).toEqual([7]);
+    expect(api.threadCalls()).toHaveLength(0);
+  });
+
+  it("reopens a draft with its in-place attachments and pending badge", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("drafts", page([{ ...draft, hasAttachment: true }]))
+      .onParsedDraft(7, parsedDraftWith({
+        attachments: [{ part: "2", name: "notes.txt", type: "text/plain", size: 5, uploadId: "0a0b0c0d0e0f1011" }],
+        pendingAttachments: [{ part: "", name: "large.bin", type: "application/octet-stream", size: 10, uploadId: "0a0b0c0d0e0f1012" }],
+      }));
+    app(api, { path: "/drafts" });
+
+    await user.click(await screen.findByText("Draft to finish", { selector: ".row__subject-text" }));
+
+    const compose = await screen.findByRole("region", { name: "Draft to finish" });
+    const strip = within(compose).getByRole("list", { name: strings.compose.attachmentsHeading });
+    expect(within(strip).getByText("notes.txt")).toBeTruthy();
+    expect(within(strip).getByText("large.bin")).toBeTruthy();
+    expect(within(compose).getByText(strings.compose.attachmentsPending)).toBeTruthy();
+
+    // The next full save re-sends both upload refs, so closing the window no
+    // longer destroys the server copy's attachments (037 B3/B4).
+    await user.click(within(compose).getByRole("button", { name: strings.compose.close }));
+    const save = api.saveDraftCalls().at(-1)!;
+    expect(save.request.full).toBe(true);
+    expect(save.request.attachments.map((a) => a.name)).toEqual(["notes.txt", "large.bin"]);
+  });
+
+  it("reopens a plain-text draft with its text in plain mode", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("drafts", page([draft]))
+      .onParsedDraft(7, parsedDraftWith({ body: { html: "", text: "Hi <name> & co\nsecond line: a <b> c, x < y & z", plain: true } }));
+    app(api, { path: "/drafts" });
+
+    await user.click(await screen.findByText("Draft to finish", { selector: ".row__subject-text" }));
+
+    const compose = await screen.findByRole("region", { name: "Draft to finish" });
+    const body = within(compose).getByRole("textbox", { name: strings.compose.body }) as HTMLTextAreaElement;
+    const text = "Hi <name> & co\nsecond line: a <b> c, x < y & z";
+    expect(body.value).toBe(text);
+
+    await user.click(within(compose).getByRole("button", { name: strings.compose.close }));
+    const save = api.saveDraftCalls().at(-1)!;
+    expect(save.request.body.plain).toBe(true);
+    expect(save.request.body.html).toBe("<p>Hi &lt;name&gt; &amp; co<br>second line: a &lt;b&gt; c, x &lt; y &amp; z</p>");
   });
 });
 

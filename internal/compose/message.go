@@ -27,6 +27,10 @@ type Attachment struct {
 	ContentType string
 	Data        []byte
 	Ref         *PartRef
+	// UploadID is the compose-upload id the SPA referenced. A draft autosave that
+	// omits its attachments records these ids in draft-only headers, so a reopened
+	// window still knows which uploads are pending (037 B4).
+	UploadID string
 }
 
 // Body is the message body. HTML is the editor's HTML. Text, when set, is used
@@ -147,6 +151,20 @@ type ForwardOptions struct {
 // not a reply, so the original gets $Forwarded rather than the thread gaining a
 // reply edge.
 const headerForwardedFrom = "X-Velo-Forwarded-From"
+
+// headerPendingAttachment records one attachment an autosave omitted under the
+// size gate (037 B3/B4). The value is base64url(JSON{uploadId,name,type}), so a
+// filename can never inject a header line.
+const headerPendingAttachment = "X-Velo-Pending-Attachment"
+
+// PendingAttachment is one attachment an autosave omitted under the size gate.
+// The bytes still live in uploads/, so a reopened draft can show the pending
+// badge and the next full save can embed them (037 B4).
+type PendingAttachment struct {
+	UploadID    string
+	Filename    string
+	ContentType string
+}
 
 // Validation errors. Each returns a zero Built.
 var (

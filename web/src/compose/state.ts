@@ -39,6 +39,12 @@ export interface ComposeSeed {
   readonly subject?: string;
   /** body is the editor HTML (quote/forward block plus any typed text). */
   readonly body?: string;
+  /** plain starts the window in plain-text mode (a reopened plain draft). */
+  readonly plain?: boolean;
+  /** attachments are the upload refs a reopened draft already carries. */
+  readonly attachments?: readonly DraftAttachment[];
+  /** omittedAttachments starts the size-gate badge on a reopened draft. */
+  readonly omittedAttachments?: boolean;
   /** messageId is the id the draft reuses across saves (open from Drafts). */
   readonly messageId?: string;
   readonly inReplyTo?: string;
@@ -196,8 +202,8 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
   const bcc = signal<DraftAddress[]>([]);
   const subject = signal<string>(seed.subject ?? "");
   const html = signal<string>(seed.body ?? "");
-  const plain = signal<boolean>(false);
-  const attachments = signal<DraftAttachment[]>([]);
+  const plain = signal<boolean>(seed.plain === true);
+  const attachments = signal<DraftAttachment[]>([...(seed.attachments ?? [])]);
   const open = signal<boolean>(true);
   const minimized = signal<boolean>(false);
   const fullscreen = signal<boolean>(false);
@@ -206,7 +212,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
   const sending = signal<boolean>(false);
   const error = signal<string | null>(null);
   const saving = signal<boolean>(false);
-  const omittedAttachments = signal<boolean>(false);
+  const omittedAttachments = signal<boolean>(seed.omittedAttachments === true);
   const attachmentNotice = signal<boolean>(false);
   const conflictNotice = signal<boolean>(false);
 

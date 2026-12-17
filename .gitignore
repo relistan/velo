@@ -17,6 +17,11 @@ node_modules/
 # A stray root build (`go build ./cmd/velo`) lands here, not in /bin/.
 /velo
 
+# e2e harness build output and run state (037).
+/e2e/.bin/
+/e2e/test-results/
+/e2e/playwright-report/
+
 # Review/plan scratch probes: the engine snapshots the tree mid-stage, so a
 # probe that is not ignored rides into an item commit via `git add -A`.
 probe_*_test.go

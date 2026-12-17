@@ -2,6 +2,8 @@ package compose
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"net/mail"
 	"strings"
 
@@ -232,7 +234,57 @@ func buildHeader(m Message, opts Options, messageID string) gomail.Header {
 		h.Set(headerForwardedFrom, m.ForwardedFrom)
 	}
 
+	// An autosave that omitted attachments records the uploads it will embed on
+	// the next full save, so reopening the draft keeps the badge and the pending
+	// attachments instead of silently dropping them (037 B3/B4).
+	if opts.IncludeForwardedFrom && opts.OmitAttachments {
+		for _, a := range m.Attachments {
+			if a.UploadID == "" {
+				continue
+			}
+
+			h.Add(headerPendingAttachment, encodePendingAttachment(PendingAttachment{
+				UploadID: a.UploadID, Filename: a.Filename, ContentType: a.ContentType,
+			}))
+		}
+	}
+
 	return h
+}
+
+// encodePendingAttachment renders a pending attachment as a header-safe token.
+func encodePendingAttachment(p PendingAttachment) string {
+	raw, err := json.Marshal(struct {
+		UploadID string `json:"uploadId"`
+		Name     string `json:"name"`
+		Type     string `json:"type"`
+	}{UploadID: p.UploadID, Name: p.Filename, Type: p.ContentType})
+	if err != nil {
+		return ""
+	}
+
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// decodePendingAttachment parses a header value written by
+// encodePendingAttachment, returning false for a malformed value.
+func decodePendingAttachment(value string) (PendingAttachment, bool) {
+	var raw struct {
+		UploadID string `json:"uploadId"`
+		Name     string `json:"name"`
+		Type     string `json:"type"`
+	}
+
+	decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(value))
+	if err != nil {
+		return PendingAttachment{}, false
+	}
+
+	if err := json.Unmarshal(decoded, &raw); err != nil || raw.UploadID == "" {
+		return PendingAttachment{}, false
+	}
+
+	return PendingAttachment{UploadID: raw.UploadID, Filename: raw.Name, ContentType: raw.Type}, true
 }
 
 // setAddressList sets a header only when the list is non-empty. Entries that do

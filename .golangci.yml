@@ -107,6 +107,8 @@ linters:
         text: use the injected Clock
       - path: ^test/perf/
         text: use the injected Clock
+      - path: ^tools/e2eseed/
+        text: use the injected Clock
       - path: ^cmd/velo/
         text: ambient configuration
       - path: ^internal/(netguard|imapc|discover|api|imgfetch|smtpc)/

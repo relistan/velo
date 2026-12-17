@@ -213,6 +213,58 @@ func TestThreadsInboxPage(t *testing.T) {
 	}
 }
 
+// TestThreadsDraftsStayMessageRows proves Drafts always lists message rows, even
+// with conversation view on. Each draft is an editable message the SPA reopens
+// in compose, and the row id is the parse-back key (037, SPEC §12.1).
+func TestThreadsDraftsStayMessageRows(t *testing.T) {
+	t.Parallel()
+
+	settings := store.DefaultSettings()
+	settings.ConversationView = true
+
+	accounts := &fakeAccounts{settings: settings, paths: store.NewPaths(t.TempDir())}
+	h, c := newAPITestServer(t, accounts, nil)
+
+	drafts := seedAPIFolder(t, c, "Drafts", store.RoleDrafts)
+
+	id := seedDetailAPIMessage(t, c, drafts, 1, "draft@test", "Draft to finish", []string{"\\Seen", "\\Draft"}, "none", 0)
+
+	rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=drafts", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	var got struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	if len(got.Items) != 1 {
+		t.Fatalf("items = %d, want 1", len(got.Items))
+	}
+
+	// A thread row carries `key`; a draft must instead carry the message `id`.
+	var row map[string]json.RawMessage
+	if err := json.Unmarshal(got.Items[0], &row); err != nil {
+		t.Fatalf("decode row: %v", err)
+	}
+
+	if _, threaded := row["key"]; threaded {
+		t.Fatalf("drafts row is a conversation: %s", got.Items[0])
+	}
+
+	var rowID int64
+	if err := json.Unmarshal(row["id"], &rowID); err != nil {
+		t.Fatalf("draft row has no message id: %v (%s)", err, got.Items[0])
+	}
+
+	if rowID != id {
+		t.Errorf("draft row id = %d, want %d", rowID, id)
+	}
+}
+
 // TestFolderCreateEndpoint proves POST /api/folders goes through the worker and
 // answers 201 with the created folder (013).
 func TestFolderCreateEndpoint(t *testing.T) {

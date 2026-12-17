@@ -23,6 +23,14 @@ type ParsedAttachment struct {
 	Filename    string
 	ContentType string
 	Size        int64
+	// UploadID is the stable upload reference the worker materialized for a
+	// reopened draft (037 B3/B4). Empty on a raw ParseDraft result, because the
+	// parser is pure and cannot mint ids.
+	UploadID string
+	// Data is the attachment's decoded bytes. It lets the worker materialize a
+	// stable upload reference so a reopened draft keeps the attachment across
+	// autosaves that omit attachments under the size gate (037 B3/B4).
+	Data []byte
 }
 
 // ParsedDraft is a stored draft parsed back into compose state (SPEC §12.1,
@@ -33,7 +41,10 @@ type ParsedAttachment struct {
 type ParsedDraft struct {
 	Message     Message
 	Attachments []ParsedAttachment
-	Size        int64
+	// PendingAttachments are uploads an autosave omitted under the size gate
+	// (037 B3/B4). A reopened window carries them until its next full save.
+	PendingAttachments []PendingAttachment
+	Size               int64
 }
 
 // ParseDraft is the inverse of Build: it reads one stored draft message and
@@ -87,6 +98,12 @@ func ParseDraft(raw []byte) (ParsedDraft, error) {
 
 	out.Message.References, _ = h.MsgIDList("References")
 
+	for _, value := range h.Values(headerPendingAttachment) {
+		if pending, ok := decodePendingAttachment(value); ok {
+			out.PendingAttachments = append(out.PendingAttachments, pending)
+		}
+	}
+
 	var plain, htmlBody string
 
 	walkDraft(entity, nil, &out, &plain, &htmlBody)
@@ -97,6 +114,11 @@ func ParseDraft(raw []byte) (ParsedDraft, error) {
 	// to the HTML would then re-save a stale plain alternative (024 review B3).
 	// Plain mode is the one case where text/plain *is* the body.
 	if htmlBody == "" {
+		// The editor and compose.Build use LF; MIME decodes text/plain with
+		// CRLF, so normalize it back or a reopened plain draft re-saves different
+		// bytes (037 B3').
+		plain = strings.ReplaceAll(plain, "\r\n", "\n")
+		plain = strings.ReplaceAll(plain, "\r", "\n")
 		out.Message.Body = Body{Text: plain, Plain: true}
 	} else {
 		out.Message.Body = Body{HTML: htmlBody}
@@ -206,6 +228,7 @@ func walkDraft(e *message.Entity, path []int, out *ParsedDraft, plain, htmlBody 
 		Filename:    filename,
 		ContentType: mediaType,
 		Size:        int64(len(body)),
+		Data:        body,
 	})
 }
 

@@ -466,7 +466,9 @@ func TestDraftParseReturnsComposeState(t *testing.T) {
 	}
 
 	h := draftServer(t, draftTestAccounts(t), func(*worker.Job) worker.JobResult {
-		return worker.JobResult{Draft: &worker.DraftResult{Parsed: parsed}}
+		return worker.JobResult{Draft: &worker.DraftResult{
+			UID: 7, UIDValidity: 9, MessageID: parsed.Message.MessageID, Parsed: parsed,
+		}}
 	})
 
 	rec := authedRequest(t, h, http.MethodGet, "/api/drafts/7", "", nil)
@@ -485,6 +487,10 @@ func TestDraftParseReturnsComposeState(t *testing.T) {
 
 	if len(got.Attachments) != 1 || got.Attachments[0].Part != "2" || got.Attachments[0].Name != "notes.txt" {
 		t.Errorf("attachments = %+v, want the part ref", got.Attachments)
+	}
+
+	if got.UID != 7 || got.UIDValidity != 9 {
+		t.Errorf("identity = uid %d / validity %d, want 7 / 9", got.UID, got.UIDValidity)
 	}
 }
 

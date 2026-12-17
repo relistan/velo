@@ -117,6 +117,10 @@ func TestParseDraftRoundTrip(t *testing.T) {
 		if a.Size <= 0 {
 			t.Errorf("attachment %+v has no size", a)
 		}
+
+		if len(a.Data) != int(a.Size) {
+			t.Errorf("attachment %q has %d bytes, want %d", a.Filename, len(a.Data), a.Size)
+		}
 	}
 
 	if !seen["notes.txt/text/plain"] || !seen["chart.png/image/png"] {
@@ -125,6 +129,53 @@ func TestParseDraftRoundTrip(t *testing.T) {
 
 	if parsed.Size != int64(len(built.Raw)) {
 		t.Errorf("Size = %d, want %d", parsed.Size, len(built.Raw))
+	}
+}
+
+// TestParseDraftPendingAttachments proves a size-gated autosave records the
+// uploads it omitted, so a reopened draft can keep them (037 B4). A header value
+// that is not a valid token is ignored rather than failing the whole draft.
+func TestParseDraftPendingAttachments(t *testing.T) {
+	t.Parallel()
+
+	m := baseMessage()
+	m.Attachments = []compose.Attachment{
+		{Filename: "large.bin", ContentType: "application/octet-stream", Data: []byte("bytes"), UploadID: "0a0b0c0d0e0f1011"},
+	}
+
+	opts := baseOptions()
+	opts.IncludeForwardedFrom = true
+	opts.OmitAttachments = true
+
+	built, err := compose.Build(m, opts)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	parsed, err := compose.ParseDraft(built.Raw)
+	if err != nil {
+		t.Fatalf("ParseDraft: %v", err)
+	}
+
+	if len(parsed.PendingAttachments) != 1 {
+		t.Fatalf("pending = %+v, want the omitted upload", parsed.PendingAttachments)
+	}
+
+	p := parsed.PendingAttachments[0]
+	if p.UploadID != "0a0b0c0d0e0f1011" || p.Filename != "large.bin" || p.ContentType != "application/octet-stream" {
+		t.Errorf("pending = %+v, want the upload id, name and type", p)
+	}
+
+	// A malformed pending header is dropped, not fatal: the draft still parses.
+	raw := bytes.Replace(built.Raw, []byte("X-Velo-Pending-Attachment: "), []byte("X-Velo-Pending-Attachment: !!"), 1)
+
+	parsed, err = compose.ParseDraft(raw)
+	if err != nil {
+		t.Fatalf("ParseDraft(malformed pending): %v", err)
+	}
+
+	if len(parsed.PendingAttachments) != 0 {
+		t.Errorf("pending = %+v, want the malformed value dropped", parsed.PendingAttachments)
 	}
 }
 
@@ -156,6 +207,49 @@ func TestParseDraftPlainMode(t *testing.T) {
 
 	if !strings.Contains(parsed.Message.Body.Text, "line one") {
 		t.Errorf("Text = %q", parsed.Message.Body.Text)
+	}
+}
+
+// TestParseDraftPlainRoundTrip is the 037 B3' contract: a plain draft whose
+// text looks like markup and has line breaks parses back into compose state and
+// re-saves the same text/plain byte for byte. Seeding the raw text as editor HTML
+// would instead treat it as markup on display and on the next HTMLToText pass.
+func TestParseDraftPlainRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	const text = "Hi <name> & co\nsecond line: a <b> c, x < y & z\n"
+
+	m := baseMessage()
+	m.Body = compose.Body{Text: text, Plain: true}
+
+	opts := baseOptions()
+
+	first, err := compose.Build(m, opts)
+	if err != nil {
+		t.Fatalf("Build(first): %v", err)
+	}
+
+	parsed, err := compose.ParseDraft(first.Raw)
+	if err != nil {
+		t.Fatalf("ParseDraft: %v", err)
+	}
+
+	if !parsed.Message.Body.Plain {
+		t.Fatalf("Body.Plain = false, want true")
+	}
+
+	second, err := compose.Build(parsed.Message, opts)
+	if err != nil {
+		t.Fatalf("Build(second): %v", err)
+	}
+
+	reparsed, err := compose.ParseDraft(second.Raw)
+	if err != nil {
+		t.Fatalf("ParseDraft(second): %v", err)
+	}
+
+	if reparsed.Message.Body.Text != text {
+		t.Errorf("round-tripped text = %q, want %q", reparsed.Message.Body.Text, text)
 	}
 }
 

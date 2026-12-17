@@ -149,7 +149,14 @@ describe("send toasts and Undo Send (027)", () => {
 
     const toast = store.toasts.value.find((t) => t.message === strings.toast.sendBlocked);
     expect(toast).toBeTruthy();
-    expect(toast?.action?.label).toBe(strings.toast.openDraft);
+    // An SMTP-auth refusal has two recovery paths: reopen the retained draft
+    // and go straight to the separate sending password (037, SPEC §5.6).
+    expect(toast?.action?.label).toBe(strings.toast.updateCredentials);
+
+    toast?.action?.run();
+    await Promise.resolve();
+    expect(store.route.value.view).toBe("settings");
+    expect(store.route.value.tab).toBe("accounts");
   });
 
   it("a send{sent} event adds no duplicate toast and refreshes Sent/Drafts", async () => {

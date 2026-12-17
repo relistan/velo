@@ -17,6 +17,7 @@ export const strings = {
     undoSendFailed: "That message was already sent.",
     openDraftFailed: "The draft couldn't be reopened. It is still in Drafts.",
     sendBlocked: "Sending is blocked: the mail server refused your sending password. Your sign-in is unaffected.",
+    updateCredentials: "Update credentials",
   },
 
   actions: {
@@ -135,6 +136,21 @@ export const strings = {
       trash: "Trash",
     },
     foldersHeading: "Folders",
+    // Folder management (037, SPEC §8.2/§19).
+    foldersActions: "Folder actions",
+    newFolder: "New folder",
+    newFolderPrompt: "New folder name",
+    renameFolder: "Rename folder",
+    renameFolderPrompt: "Rename folder to",
+    deleteFolder: "Delete folder",
+    deleteFolderPrompt: "Delete this folder?",
+    deleteFolderNonEmptyConfirm: "This folder has {count} messages. Delete the folder and its mail?",
+    cancelDialog: "Cancel",
+    folderCreated: "Folder created.",
+    folderRenamed: "Folder renamed.",
+    folderDeleted: "Folder deleted.",
+    folderActionFailed: "Couldn't update that folder. Please try again.",
+    folderNameRequired: "Please give the folder a name.",
     syncingProgress: "Syncing mail… {done} of {total}",
     skipToContent: "Skip to content",
     drawerClose: "Close navigation",
@@ -351,6 +367,7 @@ export const strings = {
     clearSendingPassword: "Clear sending password",
     sendingPasswordCleared: "Sending password cleared; sending now uses your sign-in password.",
     sendingPasswordFailed: "Couldn't update the sending password. Please try again.",
+    updateCredentials: "Update credentials",
 
     signOutHeading: "Sign out",
     signOutOthers: "Sign out everywhere else",

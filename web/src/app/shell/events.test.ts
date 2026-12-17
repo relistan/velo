@@ -91,6 +91,13 @@ function threadCalls(api: FakeApi): number {
   return api.calls.filter((c) => c.kind === "threads").length;
 }
 
+/** flush drains the resolved-promise chain the recovery path awaits. */
+async function flush(): Promise<void> {
+  for (let i = 0; i < 8; i++) {
+    await Promise.resolve();
+  }
+}
+
 describe("shell events", () => {
   it("opens exactly one stream on start and disposes it on dispose", async () => {
     const api = new FakeApi().onFolders(folders).onThreads("inbox", page(1, "x"));
@@ -237,6 +244,31 @@ describe("shell events", () => {
 
     events.last()?.push("sync", { phase: "done", done: 4, total: 4 });
     expect(store.syncProgress.value).toBeNull();
+    store.dispose();
+  });
+
+  it("recovers the list when the first sync finishes after an empty first read", async () => {
+    // The sign-in read can race the worker's first sync: folders and threads
+    // answer empty, and a later `changed` hint cannot match an unknown folder.
+    // The sync `done` frame must reload the tree and the visible page (037).
+    const api = new FakeApi().onThreads("inbox", page(1, "x"));
+    const nav = new FakeNavigation("/inbox");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    expect(store.folders.value?.folders).toHaveLength(0);
+    expect(store.listState.value.kind).toBe("ready");
+    const before = threadCalls(api);
+
+    // The sync completes and the cache is now populated.
+    api.onFolders(folders);
+    events.last()?.push("sync", { phase: "done", done: 4, total: 4 });
+    await flush();
+
+    expect(store.folders.value?.folders).toHaveLength(2);
+    expect(threadCalls(api)).toBe(before + 1);
+    expect(store.listState.value.kind).toBe("ready");
     store.dispose();
   });
 

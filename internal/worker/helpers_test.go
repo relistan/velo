@@ -168,6 +168,10 @@ func newHarnessAt(t *testing.T, paths store.Paths, roles RoleStore, velo *store.
 		syncs: make(chan syncRecord, 64),
 	}
 
+	// Open a prepared-schema cache first, so the worker's own OpenCache keeps it
+	// instead of parsing the schema per test (TESTING §7).
+	seedCache(t, paths, h.key.Hash())
+
 	authFailure := func(_ context.Context, userID int64) {
 		h.mu.Lock()
 		h.authEnd = append(h.authEnd, userID)
@@ -375,7 +379,10 @@ func openTestCacheForWorker(t *testing.T) *store.Cache {
 
 	key := store.UserKey{IMAPHost: "imap.example.test", IMAPPort: 993, Username: "corpus@example.test"}
 
-	c, err := store.OpenCache(context.Background(), store.NewPaths(t.TempDir()), key.Hash(), nil, testsupport.NewClock(t).Now())
+	paths := store.NewPaths(t.TempDir())
+	seedCache(t, paths, key.Hash())
+
+	c, err := store.OpenCache(context.Background(), paths, key.Hash(), nil, testsupport.NewClock(t).Now())
 	if err != nil {
 		t.Fatalf("OpenCache: %v", err)
 	}
@@ -569,4 +576,14 @@ func mustWorker(t *testing.T, h *harness) *worker {
 	t.Cleanup(func() { _ = c.Close() })
 
 	return newWorker(h.mgr.cfg, h.params(), c)
+}
+
+// seedCache plants a prepared-schema cache at paths for h, so the next
+// OpenCache keeps it instead of rebuilding the schema (TESTING §7).
+func seedCache(t *testing.T, paths store.Paths, h store.UserHash) {
+	t.Helper()
+
+	if err := store.SeedCache(context.Background(), paths, h); err != nil {
+		t.Fatalf("SeedCache: %v", err)
+	}
 }

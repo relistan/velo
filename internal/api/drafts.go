@@ -90,15 +90,19 @@ type draftSaveResponse struct {
 
 // draftAttachmentResponse is one attachment on a parsed draft.
 type draftAttachmentResponse struct {
-	Part string `json:"part"`
-	Name string `json:"name"`
-	Type string `json:"type"`
-	Size int64  `json:"size"`
+	Part     string `json:"part"`
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Size     int64  `json:"size"`
+	UploadID string `json:"uploadId,omitempty"`
 }
 
 // draftParseResponse is the GET /api/drafts/{id} answer: the compose state the
-// draft carries, with its attachments as in-place part refs.
+// draft carries, with its attachments as in-place part refs and the identity a
+// reopened window must supersede on its next save.
 type draftParseResponse struct {
+	UID           uint32                    `json:"uid"`
+	UIDValidity   uint32                    `json:"uidValidity"`
 	MessageID     string                    `json:"messageId"`
 	To            []draftAddressJSON        `json:"to"`
 	Cc            []draftAddressJSON        `json:"cc"`
@@ -109,6 +113,8 @@ type draftParseResponse struct {
 	References    []string                  `json:"references"`
 	ForwardedFrom string                    `json:"forwardedFrom"`
 	Attachments   []draftAttachmentResponse `json:"attachments"`
+	// PendingAttachments are the uploads a size-gated autosave omitted (037 B4).
+	PendingAttachments []draftAttachmentResponse `json:"pendingAttachments,omitempty"`
 }
 
 // isDraftPath reports whether p is /api/drafts/{seg} (one segment, no deeper).
@@ -324,7 +330,7 @@ func (s *server) serveDraftParse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, s.apiLogger(), http.StatusOK, draftParseToJSON(*res.Parsed))
+	writeJSON(w, s.apiLogger(), http.StatusOK, draftParseToJSON(*res))
 }
 
 // draftIDPath parses /api/drafts/{id}, where id is a positive cache row id.
@@ -574,26 +580,37 @@ func trimmedRefs(in []string) []string {
 	return out
 }
 
-// draftParseToJSON maps a parsed draft onto the wire shape.
-func draftParseToJSON(p compose.ParsedDraft) draftParseResponse {
+// draftParseToJSON maps a parsed draft and its identity onto the wire shape.
+func draftParseToJSON(res worker.DraftResult) draftParseResponse {
+	p := *res.Parsed
 	attachments := make([]draftAttachmentResponse, 0, len(p.Attachments))
 	for _, a := range p.Attachments {
 		attachments = append(attachments, draftAttachmentResponse{
-			Part: a.Part, Name: a.Filename, Type: a.ContentType, Size: a.Size,
+			Part: a.Part, Name: a.Filename, Type: a.ContentType, Size: a.Size, UploadID: a.UploadID,
+		})
+	}
+
+	pending := make([]draftAttachmentResponse, 0, len(p.PendingAttachments))
+	for _, a := range p.PendingAttachments {
+		pending = append(pending, draftAttachmentResponse{
+			Name: a.Filename, Type: a.ContentType, UploadID: a.UploadID,
 		})
 	}
 
 	return draftParseResponse{
-		MessageID:     p.Message.MessageID,
-		To:            draftAddressesToJSON(p.Message.To),
-		Cc:            draftAddressesToJSON(p.Message.Cc),
-		Bcc:           draftAddressesToJSON(p.Message.Bcc),
-		Subject:       p.Message.Subject,
-		Body:          draftBodyJSON{HTML: p.Message.Body.HTML, Text: p.Message.Body.Text, Plain: p.Message.Body.Plain},
-		InReplyTo:     p.Message.InReplyTo,
-		References:    p.Message.References,
-		ForwardedFrom: p.Message.ForwardedFrom,
-		Attachments:   attachments,
+		UID:                res.UID,
+		UIDValidity:        res.UIDValidity,
+		MessageID:          p.Message.MessageID,
+		To:                 draftAddressesToJSON(p.Message.To),
+		Cc:                 draftAddressesToJSON(p.Message.Cc),
+		Bcc:                draftAddressesToJSON(p.Message.Bcc),
+		Subject:            p.Message.Subject,
+		Body:               draftBodyJSON{HTML: p.Message.Body.HTML, Text: p.Message.Body.Text, Plain: p.Message.Body.Plain},
+		InReplyTo:          p.Message.InReplyTo,
+		References:         p.Message.References,
+		ForwardedFrom:      p.Message.ForwardedFrom,
+		Attachments:        attachments,
+		PendingAttachments: pending,
 	}
 }
 

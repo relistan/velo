@@ -392,7 +392,16 @@ function RowShell(props: {
       tabIndex={rowAria(tabbable, selected).tabIndex}
       aria-selected={rowAria(tabbable, selected)["aria-selected"]}
       data-unread={unread ? "true" : "false"}
-      onClick={() => openThread(store, openKey)}
+      onClick={() => {
+        // A Drafts row reopens compose instead of a read-only conversation
+        // (SPEC §12.1): the message id is the parse-back key.
+        if (store.route.value.view === "drafts" && isMessage(item)) {
+          void store.openDraft(item.id);
+          return;
+        }
+
+        openThread(store, openKey);
+      }}
       onFocus={() => store.setActiveRow(key)}
       onMouseOver={(ev: MouseEvent) => {
         // Preact has no synthetic mouseenter; a relatedTarget inside the row

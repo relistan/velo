@@ -1,5 +1,5 @@
 import type { JSX } from "preact";
-import { useEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { FolderSummary } from "../api/types";
 import { strings } from "../strings";
 import type { ShellStore } from "./store";
@@ -30,11 +30,13 @@ export function Navigation({ store }: { readonly store: ShellStore }): JSX.Eleme
   const navOpen = store.navOpen.value;
   const expanded = store.nav.value === "expanded";
   const drawerRef = useRef<HTMLElement | null>(null);
+  const [folderActionsOpen, setFolderActionsOpen] = useState(false);
+  const [folderDialog, setFolderDialog] = useState<FolderDialog | null>(null);
 
   // Below 768 px the drawer is a modal overlay: Esc closes it and returns focus
   // to the menu button that opened it (SPEC §15.9, plan §4). The wide rail is
   // not modal and never traps a keyboard user.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!narrow || !drawerOpen) {
       return undefined;
     }
@@ -109,8 +111,181 @@ export function Navigation({ store }: { readonly store: ShellStore }): JSX.Eleme
           ))}
         </ul>
         <FolderSection store={store} />
+        <FolderManagement
+          store={store}
+          open={folderActionsOpen}
+          setOpen={setFolderActionsOpen}
+          dialog={folderDialog}
+          setDialog={setFolderDialog}
+        />
       </nav>
     </>
+  );
+}
+
+/** FolderDialog is the in-progress create/rename/delete form (037, SPEC §8.2). */
+type FolderDialog =
+  | { readonly kind: "create"; readonly name: string }
+  | { readonly kind: "rename"; readonly id: number; readonly current: string; readonly name: string }
+  | { readonly kind: "delete"; readonly id: number; readonly current: string };
+
+/**
+ * FolderManagement is the navigation's folder affordance (037, SPEC §8.2,
+ * §19): create, rename the current folder, and delete it with a confirmation.
+ * It only calls the injected API through the store, so the container rules and
+ * the accessible names are the same in tests and production.
+ */
+function FolderManagement(props: {
+  readonly store: ShellStore;
+  readonly open: boolean;
+  readonly setOpen: (open: boolean) => void;
+  readonly dialog: FolderDialog | null;
+  readonly setDialog: (dialog: FolderDialog | null) => void;
+}): JSX.Element {
+  const route = props.store.route.value;
+  const currentFolder = route.view === "folder"
+    ? props.store.folders.value?.folders.find((f) => f.name === route.folderName)
+    : undefined;
+
+  return (
+    <div class="nav__folder-actions">
+      <button
+        type="button"
+        class="nav__action-toggle"
+        aria-haspopup="menu"
+        aria-expanded={props.open}
+        onClick={() => props.setOpen(!props.open)}
+      >
+        <span aria-hidden="true">⋯</span>
+        <span class="nav__action-label">{strings.shell.foldersActions}</span>
+      </button>
+      {props.open ? (
+        <ul class="nav__action-menu" role="menu" aria-label={strings.shell.foldersActions}>
+          <li role="none">
+            <button
+              type="button"
+              role="menuitem"
+              class="nav__action-item"
+              onClick={() => {
+                props.setOpen(false);
+                props.setDialog({ kind: "create", name: "" });
+              }}
+            >
+              {strings.shell.newFolder}
+            </button>
+          </li>
+          {currentFolder !== undefined ? (
+            <>
+              <li role="none">
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="nav__action-item"
+                  onClick={() => {
+                    props.setOpen(false);
+                    props.setDialog({ kind: "rename", id: currentFolder.id, current: currentFolder.name, name: currentFolder.name });
+                  }}
+                >
+                  {strings.shell.renameFolder}
+                </button>
+              </li>
+              <li role="none">
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="nav__action-item"
+                  onClick={() => {
+                    props.setOpen(false);
+                    props.setDialog({ kind: "delete", id: currentFolder.id, current: currentFolder.name });
+                  }}
+                >
+                  {strings.shell.deleteFolder}
+                </button>
+              </li>
+            </>
+          ) : null}
+        </ul>
+      ) : null}
+      {props.dialog !== null ? <FolderDialogForm store={props.store} dialog={props.dialog} onClose={() => props.setDialog(null)} /> : null}
+    </div>
+  );
+}
+
+/** FolderDialogForm renders the create/rename prompt and the delete confirmation. */
+function FolderDialogForm(props: {
+  readonly store: ShellStore;
+  readonly dialog: FolderDialog;
+  readonly onClose: () => void;
+}): JSX.Element {
+  const { dialog, store, onClose } = props;
+  const [name, setName] = useState(dialog.kind === "create" || dialog.kind === "rename" ? dialog.name : "");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (): Promise<void> => {
+    setBusy(true);
+    setError(null);
+
+    let ok: boolean;
+    if (dialog.kind === "create") {
+      ok = await store.createFolder(name);
+    } else if (dialog.kind === "rename") {
+      ok = await store.renameFolder(dialog.id, name);
+    } else {
+      ok = await store.deleteFolder(dialog.id, dialog.current);
+    }
+
+    setBusy(false);
+    if (ok) {
+      onClose();
+    } else if (dialog.kind !== "delete") {
+      setError(strings.shell.folderActionFailed);
+    }
+  };
+
+  return (
+    <div class="nav__folder-dialog" role="dialog" aria-modal="true" aria-label={strings.shell.foldersActions}>
+      {dialog.kind === "delete" ? (
+        <>
+          <p>{strings.shell.deleteFolderPrompt}</p>
+          <div class="nav__folder-dialog-actions">
+            <button type="button" class="nav__action-item" onClick={() => void submit()} disabled={busy}>
+              {strings.shell.deleteFolder}
+            </button>
+            <button type="button" class="nav__action-item" onClick={onClose} disabled={busy}>
+              {strings.shell.cancelDialog}
+            </button>
+          </div>
+        </>
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
+          <label class="nav__folder-dialog-field">
+            <span>{dialog.kind === "create" ? strings.shell.newFolderPrompt : strings.shell.renameFolderPrompt}</span>
+            <input
+              class="nav__folder-dialog-input"
+              type="text"
+              value={name}
+              onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)}
+              autoFocus
+            />
+          </label>
+          {error !== null ? <p role="alert">{error}</p> : null}
+          <div class="nav__folder-dialog-actions">
+            <button type="submit" class="nav__action-item" disabled={busy}>
+              {dialog.kind === "create" ? strings.shell.newFolder : strings.shell.renameFolder}
+            </button>
+            <button type="button" class="nav__action-item" onClick={onClose} disabled={busy}>
+              {strings.shell.cancelDialog}
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
   );
 }
 

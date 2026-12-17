@@ -109,7 +109,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 func serve(cfg *config.Config, logger *slog.Logger) error {
 	ctx := context.Background()
 
-	clock := clockwork.NewRealClock()
+	clock := newServerClock()
 
 	st, err := store.Open(ctx, cfg.DataDir, logger)
 	if err != nil {
@@ -222,7 +222,7 @@ func runServer(
 
 	// Drain: close event streams first so their SSE writers return, then stop
 	// accepting and wait for in-flight requests within the budget (020, SPEC §17).
-	drainCtx, cancel := clockwork.WithTimeout(context.Background(), clock, drainTimeout)
+	drainCtx, cancel := drainContext(clock)
 	defer cancel()
 
 	app.stopStreams(drainCtx)

@@ -2,7 +2,9 @@ package worker
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -340,10 +342,106 @@ func (w *worker) resolveDraftUploads(refs []DraftAttachment) ([]compose.Attachme
 			ct = upload.Type
 		}
 
-		out = append(out, compose.Attachment{Filename: name, ContentType: ct, Data: data})
+		out = append(out, compose.Attachment{
+			Filename: name, ContentType: ct, Data: data, UploadID: ref.UploadID,
+		})
 	}
 
 	return out, nil
+}
+
+// reopenDraftAttachments materializes each parsed attachment as a stable upload
+// reference (037 B3). The draft copy's parts are already on the server; writing
+// their bytes to the user's uploads/ directory under an id minted from the
+// draft's Message-ID and part path makes the SPA's next save an ordinary full
+// save that re-embeds them. The same pre-allocated ids are reused on every
+// reopen, so a draft reopened twice does not accumulate uploads. A vanished or
+// over-cap part is skipped rather than failing the open; the attachment strip
+// simply does not show it.
+func (w *worker) reopenDraftAttachments(parsed *compose.ParsedDraft) []compose.Attachment {
+	if parsed == nil || len(parsed.Attachments) == 0 {
+		return nil
+	}
+
+	hash := w.params.UserKey.Hash()
+	now := w.cfg.Clock.Now()
+
+	out := make([]compose.Attachment, 0, len(parsed.Attachments))
+
+	for i := range parsed.Attachments {
+		a := &parsed.Attachments[i]
+
+		if len(a.Data) == 0 {
+			continue
+		}
+
+		if int64(len(a.Data)) > w.attachmentCap() {
+			continue
+		}
+
+		id := draftAttachmentUploadID(parsed.Message.MessageID, a.Part)
+		a.UploadID = id
+
+		upload := store.Upload{ID: id, Name: a.Filename, Type: a.ContentType}
+		if err := w.cfg.Paths.SaveUpload(hash, upload, a.Data); err != nil {
+			w.log.Warn("worker: materialize draft attachment", "user_hash", w.hash)
+
+			continue
+		}
+
+		if err := w.cfg.Paths.TouchUpload(hash, id, now); err != nil {
+			w.log.Warn("worker: touch draft attachment", "user_hash", w.hash)
+		}
+
+		out = append(out, compose.Attachment{
+			Filename: a.Filename, ContentType: a.ContentType, Data: a.Data, UploadID: id,
+		})
+	}
+
+	return out
+}
+
+// draftAttachmentUploadID derives the stable upload id a reopened draft uses for
+// one in-place part. It is 32 lowercase hex characters, the shape upload ids
+// take, and incorporates the draft Message-ID so two drafts' part "2" never
+// collide.
+func draftAttachmentUploadID(messageID, part string) string {
+	sum := sha256.Sum256([]byte(messageID + "\x00" + part))
+
+	return hex.EncodeToString(sum[:16])
+}
+
+// pendingDraftAttachments resolves the uploads a size-gated autosave recorded on
+// the draft but did not embed, so a reopened window still shows them and the
+// next full save re-embeds them (037 B4). A swept upload is skipped rather than
+// failing the open: the draft is still readable, and the stale reference simply
+// disappears.
+func (w *worker) pendingDraftAttachments(parsed *compose.ParsedDraft) []DraftAttachment {
+	if parsed == nil || len(parsed.PendingAttachments) == 0 {
+		return nil
+	}
+
+	refs := make([]DraftAttachment, 0, len(parsed.PendingAttachments))
+	for _, a := range parsed.PendingAttachments {
+		refs = append(refs, DraftAttachment{
+			UploadID: a.UploadID, Filename: a.Filename, ContentType: a.ContentType,
+		})
+	}
+
+	out := make([]DraftAttachment, 0, len(refs))
+
+	hash := w.params.UserKey.Hash()
+	for _, ref := range refs {
+		if _, _, err := w.cfg.Paths.LoadUpload(hash, ref.UploadID); err != nil {
+			w.log.Warn("worker: pending draft attachment is gone", "user_hash", w.hash)
+
+			continue
+		}
+
+		out = append(out, ref)
+	}
+
+	return out
 }
 
 // ensureDraftsFolder returns the cached Drafts folder, creating it (with the
@@ -535,7 +633,34 @@ func (w *worker) readDraft(ctx context.Context, messageID int64) JobResult {
 		return JobResult{Err: ErrDraftNotFound}
 	}
 
-	return JobResult{Draft: &DraftResult{Parsed: &parsed}}
+	// The parse-back is also the identity the reopened window must supersede.
+	// Without it, the first save from the reopened draft would APPEND a second
+	// copy instead of replacing this one (SPEC §12.1).
+	validity, err := w.cache.FolderUIDValidity(ctx, msg.FolderID)
+	if err != nil {
+		return JobResult{Err: fmt.Errorf("worker: read draft folder validity: %w", err)}
+	}
+
+	// A reopened draft's attachments are in-place parts on the server (SPEC
+	// §12.1). Materialize them as stable upload references so the SPA's next
+	// save re-embeds them instead of dropping them (037 B3).
+	parsed.Message.Attachments = w.reopenDraftAttachments(&parsed)
+
+	// A size-gated autosave recorded the uploads it omitted. Carry them back as
+	// the window's pending attachments so the badge and a later full save still
+	// have them (037 B4).
+	for _, ref := range w.pendingDraftAttachments(&parsed) {
+		parsed.Message.Attachments = append(parsed.Message.Attachments, compose.Attachment{
+			Filename: ref.Filename, ContentType: ref.ContentType, UploadID: ref.UploadID,
+		})
+	}
+
+	return JobResult{Draft: &DraftResult{
+		UID:         msg.UID,
+		UIDValidity: validity,
+		MessageID:   parsed.Message.MessageID,
+		Parsed:      &parsed,
+	}}
 }
 
 // fetchDraftRaw fetches a draft's raw message on the foreground lane and caches
