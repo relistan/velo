@@ -36,3 +36,7 @@ SUPERVISOR.md
 deploy/.certs/
 deploy/.sink/
 deploy/.accounts/
+
+# Local run state: the operator config and the data directory it points at.
+/velo.toml
+/data/
