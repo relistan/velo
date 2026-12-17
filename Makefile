@@ -11,7 +11,7 @@ GO ?= go
 NPM ?= npm
 
 .PHONY: help test test-go test-web test-integration test-interop test-perf \
-	test-all lint fmt web build dev e2e clean
+	test-all lint fmt web build dev docker e2e clean
 
 help: ## Show this help.
 	@echo "Velo make targets:"
@@ -26,6 +26,7 @@ help: ## Show this help.
 	@echo "  fmt               gofmt + golangci-lint --fix"
 	@echo "  web               build the SPA, skipped until web/ exists"
 	@echo "  build             build the velo binary, skipped until cmd/velo exists"
+	@echo "  docker            build the velo:latest container image"
 	@echo "  dev               run in dev mode, skipped until cmd/velo and web/ exist"
 	@echo "  e2e               end-to-end tier, skipped until e2e/ exists"
 	@echo "  clean             remove build output"
@@ -151,6 +152,15 @@ build: web
 	else \
 		echo "make build: skipped, cmd/velo does not exist yet" >&2; \
 	fi
+
+## docker builds the distroless shipping image (SPEC §17, §20). The build is
+## wall-clock clamped so a stuck registry or compile cannot wedge CI; the image
+## name is the one README.md and docs/operator.md use.
+DOCKER ?= docker
+IMAGE ?= velo:latest
+DOCKER_CLAMP ?= 1200
+docker:
+	timeout $(DOCKER_CLAMP) $(DOCKER) build -f deploy/Dockerfile --load -t $(IMAGE) .
 
 ## dev runs Velo in development mode, or skips until it can.
 dev:

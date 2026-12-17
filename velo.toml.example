@@ -1,0 +1,56 @@
+# Velo configuration (SPEC §4). Copy this file to ./velo.toml or
+# /etc/velo/velo.toml and replace the two example mail servers. Only
+# imap.host and smtp.host are required; every other value below is a
+# production-sensible default. Unknown keys are rejected at startup.
+
+listen     = "127.0.0.1:8080"             # plain HTTP behind your HTTPS proxy
+public_url = "https://mail.example.com"   # the address users type in the browser
+data_dir   = "/var/lib/velo"
+
+[tls]                                     # built-in HTTPS; leave empty behind a proxy
+acme_domain = ""
+# cert = "/etc/velo/cert.pem"
+# key  = "/etc/velo/key.pem"
+
+[http]
+# Proxy addresses allowed to set X-Forwarded-For. A same-host proxy is
+# 127.0.0.1, and the README's container quickstart runs with host networking,
+# so the container sees the proxy at 127.0.0.1 too. If you publish a port
+# mapping instead, the peer is the runtime's port-forwarding address rather
+# than 127.0.0.1; discover it and list it here (docs/operator.md §3).
+trusted_proxies = ["127.0.0.1"]
+
+[imap]
+host     = "imap.example.com"
+port     = 993
+security = "tls"                          # "tls" | "starttls"
+
+[smtp]
+host       = "smtp.example.com"
+port       = 587
+security   = "starttls"                   # "tls" | "starttls"
+auth       = true                         # false only for a trusted internal relay
+saves_sent = "auto"                       # "auto" | true | false
+
+[custom_servers]
+allow                  = false            # may users enter their own servers?
+allowed_hosts          = []               # globs; empty means any host if allowed
+allowed_ports          = [143, 993, 465, 587]
+allow_private_networks = false            # keep false on an untrusted network
+
+[limits]
+attachment_mb      = 25                   # per message, total
+draft_autosave_mb  = 1                    # above this, autosave skips attachments
+session_days       = 30                   # "stay signed in" lifetime, sliding
+session_idle_hours = 12                   # browser-session lifetime, sliding
+cache_idle_days    = 30                   # cache deleted after this long unused
+body_days          = 90                   # bodies fetched for search within this window
+body_disk_mb       = 512                  # cap on cached bodies and raw messages
+
+[tls_trust]
+ca_file = ""                              # extra CA bundle for the mail servers
+
+# Optional: adopt users when an old mail server is retired (SPEC §9.1).
+# [[user_migration]]
+# from = "imap.old.example.com:993"
+# to   = "imap.example.com:993"

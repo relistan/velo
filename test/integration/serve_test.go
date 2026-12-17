@@ -38,9 +38,10 @@ type readinessLine struct {
 
 // veloProcess is a running child and the channel its exit code arrives on.
 type veloProcess struct {
-	cmd  *exec.Cmd
-	wait chan error
-	addr string
+	cmd     *exec.Cmd
+	wait    chan error
+	addr    string
+	dataDir string
 }
 
 // TestServeWholeProcess brings the binary up, proves the HTTP surface from the
@@ -248,7 +249,7 @@ func startVeloWith(t *testing.T, bin string, configFor func(dataDir string) stri
 		wait <- cmd.Wait()
 	}()
 
-	proc := &veloProcess{cmd: cmd, wait: wait}
+	proc := &veloProcess{cmd: cmd, wait: wait, dataDir: dataDir}
 
 	t.Cleanup(func() {
 		if cmd.Process != nil {
