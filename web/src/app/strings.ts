@@ -241,6 +241,7 @@ export const strings = {
     minimize: "Minimize",
     fullscreen: "Full screen",
     close: "Close",
+    popOut: "Pop out",
     attach: "Attach files",
     removeAttachment: "Remove attachment",
     attachmentsHeading: "Attachments",
@@ -289,6 +290,11 @@ export const strings = {
     downloadMessage: "Download message",
     closeLightbox: "Close preview",
     lightboxLabel: "Image preview",
+    previewPDF: "Preview",
+    pdfPreviewLabel: "PDF preview",
+    pdfPreviewFallback: "Couldn't show this PDF here. Download it instead.",
+    showQuoted: "Show quoted text",
+    hideQuoted: "Hide quoted text",
   },
 
   signIn: {

@@ -95,9 +95,21 @@ export function ShellBody({ store, session, api, clock, locale, timeZone, onThem
           {strings.shell.syncingProgress.replace("{done}", String(sync.done)).replace("{total}", String(sync.total))}
         </p>
       ) : null}
-      {store.compose.value !== null ? (
-        <ComposeWindow store={store.compose.value} api={api} clock={clock} onDiscard={() => store.closeCompose()} />
-      ) : null}
+      {/* Only open windows take a dock slot: a closed entry left in the
+          collection (sent or dismissed without removal) must not push the
+          remaining windows left and leave a hole (038 review B2). */}
+      {store.composeWindows.value
+        .filter((win) => win.open.value)
+        .map((win, index) => (
+          <ComposeWindow
+            key={win.draftKey}
+            store={win}
+            api={api}
+            clock={clock}
+            stackIndex={index}
+            onDiscard={() => store.closeCompose(win.draftKey)}
+          />
+        ))}
       {store.helpOpen.value ? <HelpDialog onClose={() => store.closeHelp()} /> : null}
       {store.pickerOpen.value ? <FolderPicker store={store} onClose={() => store.closePicker()} /> : null}
       <ToastHost store={store} />

@@ -253,8 +253,8 @@ async function until(predicate: () => boolean): Promise<void> {
   throw new Error("until: predicate never became true");
 }
 
-describe("superseding a compose full-saves the typed text (027 B2)", () => {
-  it("files the in-progress message when Compose opens a new window inside the debounce", async () => {
+describe("opening a second compose window (038, SPEC §15.5)", () => {
+  it("keeps the first window and its typed text instead of superseding it", async () => {
     const clock = new FakeClock();
     const events = new FakeEventSourceFactory();
     const api = new FakeApi();
@@ -262,25 +262,26 @@ describe("superseding a compose full-saves the typed text (027 B2)", () => {
     await store.start();
 
     // Type into A, inside the 2 s quiet window, then press Compose again.
-    store.openCompose({ mode: "new", subject: "A", to: [{ name: "", addr: "a@example.test" }] });
+    store.openCompose({ mode: "new", subject: "A", to: [{ name: "", addr: "[REDACTED_EMAIL]" }] });
     const a = store.compose.value!;
     const aKey = a.draftKey;
     a.setBody("<p>typed text</p>");
     expect(clock.pending()).toBeGreaterThan(0);
 
     store.openCompose({ mode: "new", subject: "B" });
+
+    // Both windows stay open, ordered with the newest last (leftmost on screen).
+    expect(store.composeWindows.value).toEqual([a, store.compose.value]);
+    expect(a.open.value).toBe(true);
+
+    // A's own autosave still fires, so text typed inside the debounce is filed
+    // rather than lost; opening B did not cancel it.
+    clock.advance(2_100);
     await flush();
 
-    // A was full-saved carrying the typed body, exactly as a close would.
     const aSaves = api.saveDraftCalls().filter((c) => c.key === aKey);
-    expect(aSaves).toHaveLength(1);
-    expect(aSaves[0]!.request.full).toBe(true);
-    expect(aSaves[0]!.request.body.html).toBe("<p>typed text</p>");
-
-    // No timer is left behind to fire A's autosave a second time.
-    clock.advance(5_000);
-    await flush();
-    expect(api.saveDraftCalls().filter((c) => c.key === aKey)).toHaveLength(1);
+    expect(aSaves.length).toBeGreaterThan(0);
+    expect(aSaves[aSaves.length - 1]!.request.body.html).toBe("<p>typed text</p>");
   });
 
   it("does not re-save an already-sent store when it is superseded", async () => {

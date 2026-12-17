@@ -3,8 +3,13 @@
    from the shared tokens so light and dark both work (033 refines dark). */
 
 .compose {
+  /* Each further window docks one 540 px slot to the left (038, §15.5); the
+     per-window offset arrives as a custom property, so this rule keeps owning
+     the base 16 px inset and the full-screen/small-screen rules below can set
+     `right` without fighting an inline style (038 review B1). */
   position: fixed;
-  right: 16px;
+  --compose-offset: 0px;
+  right: calc(16px + var(--compose-offset, 0px));
   bottom: 0;
   width: 540px;
   max-width: calc(100vw - 32px);

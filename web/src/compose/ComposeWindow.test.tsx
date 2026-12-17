@@ -48,14 +48,14 @@ function deps(api: FakeApi, clock: FakeClock): Deps {
   };
 }
 
-function renderWindow(seed: ComposeSeed = { mode: "new" }, api = new FakeApi()) {
+function renderWindow(seed: ComposeSeed = { mode: "new" }, api = new FakeApi(), stackIndex?: number) {
   const clock = new FakeClock();
   const store = createComposeStore(seed, { api, clock, random: new FakeRandom() });
   const d = deps(api, clock);
 
   const { unmount } = render(
     <DepsContext.Provider value={d}>
-      <ComposeWindow store={store} api={api} clock={clock} />
+      <ComposeWindow store={store} api={api} clock={clock} stackIndex={stackIndex} />
     </DepsContext.Provider>,
   );
 
@@ -63,6 +63,21 @@ function renderWindow(seed: ComposeSeed = { mode: "new" }, api = new FakeApi()) 
 }
 
 describe("ComposeWindow", () => {
+  it("keeps the dock offset in a custom property, never an inline right (038 B1)", async () => {
+    const user = userEvent.setup({ delay: null });
+    renderWindow({ mode: "new" }, new FakeApi(), 2);
+
+    const section = document.querySelector("section.compose") as HTMLElement;
+    expect(section.style.right).toBe("");
+    expect(section.style.getPropertyValue("--compose-offset")).toBe("1096px");
+
+    // Full screen is a class the stylesheet applies; an inline right would beat
+    // it, so it must stay absent after toggling.
+    await user.click(screen.getByRole("button", { name: strings.compose.fullscreen }));
+    expect(section.classList.contains("compose--fullscreen")).toBe(true);
+    expect(section.style.right).toBe("");
+  });
+
   it("shows the window controls and the To/Subject fields by role and name", () => {
     renderWindow();
 

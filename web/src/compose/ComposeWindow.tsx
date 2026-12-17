@@ -20,6 +20,14 @@ export interface ComposeWindowProps {
   readonly clock: Clock;
   /** onDiscard runs after the draft is discarded (026 wires it to the shell). */
   readonly onDiscard?: (key: string) => void;
+  /** stackIndex docks this window to the left of earlier ones (038, §15.5). */
+  readonly stackIndex?: number;
+  /** inline renders the same editor in place instead of docked (038, §15.4). */
+  readonly inline?: boolean;
+  /** onPopOut moves an inline draft into the docked collection. */
+  readonly onPopOut?: () => void;
+  /** onCloseInline closes an inline draft. */
+  readonly onCloseInline?: () => void;
 }
 
 const formattingCommands: readonly { command: EditorCommand; label: string }[] = [
@@ -35,7 +43,7 @@ const formattingCommands: readonly { command: EditorCommand; label: string }[] =
   { command: "clear", label: strings.compose.clearFormatting },
 ];
 
-export function ComposeWindow({ store, api, clock, onDiscard }: ComposeWindowProps): JSX.Element | null {
+export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, inline = false, onPopOut, onCloseInline }: ComposeWindowProps): JSX.Element | null {
   const [invalidField, setInvalidField] = useState<string | null>(null);
   const runRef = useRef<((command: EditorCommand, value?: string) => void) | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -98,9 +106,9 @@ export function ComposeWindow({ store, api, clock, onDiscard }: ComposeWindowPro
   };
 
   const className = [
-    "compose",
-    store.fullscreen.value ? "compose--fullscreen" : "",
-    store.minimized.value ? "compose--minimized" : "",
+    inline ? "compose compose--inline" : "compose",
+    store.fullscreen.value && !inline ? "compose--fullscreen" : "",
+    store.minimized.value && !inline ? "compose--minimized" : "",
   ]
     .filter((c) => c !== "")
     .join(" ");
@@ -108,6 +116,10 @@ export function ComposeWindow({ store, api, clock, onDiscard }: ComposeWindowPro
   return (
     <section
       class={className}
+      // The dock offset travels as a custom property so the full-screen and
+      // small-screen rules can still control `right` without an inline style
+      // outranking them (038 review B1).
+      style={{ "--compose-offset": `${stackIndex * 548}px`, zIndex: 50 + stackIndex }}
       aria-label={store.title.value}
       onKeyDown={onKeyDown}
       onPaste={onPaste}
@@ -120,19 +132,32 @@ export function ComposeWindow({ store, api, clock, onDiscard }: ComposeWindowPro
       <header class="compose__titlebar">
         <h2 class="compose__title">{store.title.value}</h2>
         <div class="compose__window-controls">
-          <button type="button" class="compose__control" aria-label={strings.compose.minimize} onClick={() => void store.minimize()}>
-            <span aria-hidden="true">–</span>
-          </button>
-          <button type="button" class="compose__control" aria-label={strings.compose.fullscreen} onClick={() => store.toggleFullscreen()}>
-            <span aria-hidden="true">⤢</span>
-          </button>
-          <button type="button" class="compose__control" aria-label={strings.compose.close} onClick={() => void store.close()}>
-            <span aria-hidden="true">×</span>
-          </button>
+          {inline ? (
+            <>
+              <button type="button" class="compose__control" aria-label={strings.compose.popOut} onClick={onPopOut}>
+                {strings.compose.popOut}
+              </button>
+              <button type="button" class="compose__control" aria-label={strings.compose.close} onClick={onCloseInline}>
+                <span aria-hidden="true">×</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" class="compose__control" aria-label={strings.compose.minimize} onClick={() => void store.minimize()}>
+                <span aria-hidden="true">–</span>
+              </button>
+              <button type="button" class="compose__control" aria-label={strings.compose.fullscreen} onClick={() => store.toggleFullscreen()}>
+                <span aria-hidden="true">⤢</span>
+              </button>
+              <button type="button" class="compose__control" aria-label={strings.compose.close} onClick={() => void store.close()}>
+                <span aria-hidden="true">×</span>
+              </button>
+            </>
+          )}
         </div>
       </header>
 
-      {store.minimized.value ? null : (
+      {store.minimized.value && !inline ? null : (
         <div class="compose__body">
           <RecipientRow
             label={strings.compose.to}

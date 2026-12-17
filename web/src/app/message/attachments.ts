@@ -54,3 +54,15 @@ export function openLightbox(part: PartMeta): LightboxState {
 export function closeLightbox(): LightboxState {
   return closedLightbox;
 }
+
+/** isPDFPart reports whether the part's declared type is a PDF, the only type
+ * offered the browser's inline viewer (038, SPEC §13.5). */
+export function isPDFPart(part: PartMeta): boolean {
+  return part.contentType.toLowerCase().startsWith("application/pdf");
+}
+
+/** previewURL builds the PDF preview URL, the same part under ?preview=1 so the
+ * server answers inline with its sandbox CSP (038). */
+export function previewURL(messageId: number, part: string): string {
+  return `${partURL(messageId, part)}?preview=1`;
+}

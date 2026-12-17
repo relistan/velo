@@ -80,4 +80,16 @@ test.describe("axe", () => {
       });
     }
   }
+
+  test("PDF preview overlay is clean at desktop", async ({ page, velo }) => {
+    await signIn(page, velo);
+    await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo").click();
+    await expect(page.getByRole("heading", { name: "Welcome to Velo" })).toBeVisible();
+    await page
+      .getByRole("region", { name: strings.message.attachmentsHeading })
+      .getByRole("button", { name: strings.message.previewPDF })
+      .click();
+    await expect(page.getByRole("dialog", { name: strings.message.pdfPreviewLabel })).toBeVisible();
+    await expectNoAxeViolations(page, "pdf preview overlay");
+  });
 });

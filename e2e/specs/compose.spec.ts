@@ -37,7 +37,9 @@ test.describe("compose", () => {
     });
     await expect(compose.getByRole("list", { name: strings.compose.attachmentsHeading })).toContainText("send-me.txt");
 
-    await compose.getByRole("button", { name: strings.compose.send }).click();
+    // Exact: the attachment row's "Remove attachment: send-me.txt" also
+    // contains "send" and would make a substring match ambiguous.
+    await compose.getByRole("button", { name: strings.compose.send, exact: true }).click();
 
     const toast = page.getByRole("status").filter({ hasText: strings.toast.sent });
     await expect(toast).toBeVisible();
@@ -58,12 +60,13 @@ test.describe("compose", () => {
     await expect(reopened.getByLabel(strings.compose.subject)).toHaveValue("Keep this one");
   });
 
-  test("reply seeds the recipient and a Re: subject", async ({ page, velo }) => {
+  test("reply seeds the recipient and a Re: subject inline", async ({ page, velo }) => {
     await signIn(page, velo);
     await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo").click();
     await page.getByRole("button", { name: strings.compose.reply, exact: true }).click();
 
-    const compose = page.getByRole("region", { name: /^Re: Welcome to Velo$/ });
+    // A reply starts inline under the last message, not docked (038, §15.4).
+    const compose = page.locator(".conversation__inline-compose").getByRole("region", { name: /^Re: Welcome to Velo$/ });
     await expect(compose).toBeVisible();
     await expect(compose.getByLabel(strings.compose.subject)).toHaveValue("Re: Welcome to Velo");
   });
@@ -73,7 +76,7 @@ test.describe("compose", () => {
     await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo").click();
     await page.getByRole("button", { name: strings.compose.forward }).click();
 
-    const compose = page.getByRole("region", { name: /^Fwd: Welcome to Velo$/ });
+    const compose = page.locator(".conversation__inline-compose").getByRole("region", { name: /^Fwd: Welcome to Velo$/ });
     await expect(compose).toBeVisible();
     await expect(compose.getByLabel(strings.compose.subject)).toHaveValue("Fwd: Welcome to Velo");
 
@@ -82,6 +85,49 @@ test.describe("compose", () => {
     await expect(body).toContainText("---------- Forwarded message ---------");
     await expect(body).toContainText("Subject: Welcome to Velo");
     await expect(body).toContainText("This is Welcome to Velo.");
+  });
+
+  test("pops an inline reply out into a docked window with its content", async ({ page, velo }) => {
+    await signIn(page, velo);
+    await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo").click();
+    await page.getByRole("button", { name: strings.compose.reply, exact: true }).click();
+
+    const inline = page.locator(".conversation__inline-compose");
+    await expect(inline).toBeVisible();
+    const subject = inline.getByLabel(strings.compose.subject);
+    await subject.fill("Popped out reply");
+    await inline.getByRole("button", { name: strings.compose.popOut }).click();
+
+    // Exactly one docked window, carrying the same content; no inline duplicate.
+    const docked = page.locator(".shell > section.compose");
+    await expect(docked).toHaveCount(1);
+    await expect(page.getByRole("region", { name: "Popped out reply" })).toBeVisible();
+    await expect(inline).toHaveCount(0);
+  });
+
+  test("keeps two compose windows open and sends both", async ({ page, velo }) => {
+    await signIn(page, velo);
+
+    // Two windows stack right-to-left instead of superseding each other.
+    await fillNew(page, recipient, "First window");
+    await page.getByRole("button", { name: strings.compose.title }).click();
+    await expect(page.locator(".shell > section.compose")).toHaveCount(2);
+
+    // Send the newest (leftmost) window; the first stays open.
+    // Locate the second window by position: its accessible name becomes the
+    // typed subject, so a region-by-name locator would go stale mid-test.
+    const second = page.locator(".shell > section.compose").nth(1);
+    await second.getByRole("combobox", { name: strings.compose.to }).pressSequentially(recipient);
+    await second.getByRole("combobox", { name: strings.compose.to }).press("Enter");
+    await second.getByLabel(strings.compose.subject).fill("Second window");
+    await second.getByRole("button", { name: strings.compose.send }).click();
+
+    await expect(page.locator(".shell > section.compose")).toHaveCount(1);
+    // The first window is still there with its own subject and can send.
+    const remaining = page.getByRole("region", { name: "First window" });
+    await expect(remaining).toBeVisible();
+    await remaining.getByRole("button", { name: strings.compose.send }).click();
+    await expect(page.locator(".shell > section.compose")).toHaveCount(0);
   });
 
   test("autosaves a draft, then reopens it from Drafts", async ({ page, velo }) => {
@@ -246,5 +292,30 @@ test.describe("compose", () => {
     const alert = page.getByRole("alert").filter({ hasText: strings.toast.sendBlocked });
     await alert.getByRole("button", { name: strings.toast.updateCredentials }).click();
     await expect(page.getByRole("heading", { name: strings.settings.sendingPasswordHeading })).toBeVisible();
+  });
+
+  test("previews a PDF in a plain frame under the response sandbox CSP", async ({ page, velo }) => {
+    await signIn(page, velo);
+    await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo").click();
+    await expect(page.getByRole("heading", { name: "Welcome to Velo" })).toBeVisible();
+
+    const attachments = page.getByRole("region", { name: strings.message.attachmentsHeading });
+    await attachments.getByRole("button", { name: strings.message.previewPDF }).click();
+
+    const dialog = page.getByRole("dialog", { name: strings.message.pdfPreviewLabel });
+    const frame = dialog.locator("iframe");
+    // Chromium refuses its PDF viewer inside a sandbox-attribute frame, so the
+    // overlay is a plain iframe and the part response's CSP is the sandbox.
+    await expect(frame).toHaveAttribute("src", /\/parts\/[^?]+\?preview=1$/);
+    await expect(frame).not.toHaveAttribute("sandbox");
+
+    // The response really is the sandbox: application/pdf inline with the
+    // sandbox CSP and nosniff (038, §13.5).
+    const res = await page.request.get(await frame.getAttribute("src").then((s) => new URL(s ?? "", velo.url).toString()));
+    expect(res.status()).toBe(200);
+    expect(res.headers()["content-type"]).toContain("application/pdf");
+    expect(res.headers()["content-disposition"]).toContain("inline");
+    expect(res.headers()["content-security-policy"]).toContain("sandbox");
+    expect(res.headers()["x-content-type-options"]).toBe("nosniff");
   });
 });

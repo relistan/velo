@@ -48,4 +48,24 @@ test.describe("list", () => {
     await expect(prev).toBeEnabled();
     await expect(next).toBeDisabled();
   });
+
+  test("folds quoted history inside the body frame and reveals it", async ({ page, velo }) => {
+    await signIn(page, velo);
+    const grid = page.getByRole("grid", { name: strings.shell.listLabel });
+    await grid.getByText("Welcome to Velo").click();
+    await expect(page.getByRole("heading", { name: "Welcome to Velo" })).toBeVisible();
+
+    const frame = page.frameLocator(`iframe[title="${strings.message.iframeTitle}"]`);
+    const quote = frame.locator("div.velo-quote").first();
+    const toggle = frame.getByRole("button", { name: strings.message.showQuoted });
+
+    // The newest text stays visible, the quoted history is folded (038, §13.2).
+    await expect(frame.getByText(/This is Welcome to Velo\./)).toBeVisible();
+    await expect(toggle).toBeVisible();
+    await expect(quote).toBeHidden();
+
+    await toggle.click();
+    await expect(quote).toBeVisible();
+    await expect(frame.getByRole("button", { name: strings.message.hideQuoted })).toBeVisible();
+  });
 });

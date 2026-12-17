@@ -281,16 +281,39 @@ export interface ShellStore {
    * would (032 plan §3.4). A no-op when no toast carries Undo.
    */
   undoNewest(): void;
-  /** compose is the one docked compose window, or null when closed (026). */
+  /**
+   * compose is the active (most recently opened) docked window, or null when
+   * none is open (026). Kept for callers that act on one window.
+   */
   readonly compose: Signal<ComposeStore | null>;
-  /** openCompose opens a new-message window (one at a time). */
+  /**
+   * composeWindows is the ordered docked-window collection (038, SPEC §15.5):
+   * index 0 docks rightmost, later windows dock to its left.
+   */
+  readonly composeWindows: Signal<readonly ComposeStore[]>;
+  /** openCompose opens a new-message window beside any already open. */
   openCompose(seed?: ComposeSeed): void;
-  /** reply opens a compose window seeded from a conversation message. */
+  /** reply opens an inline compose seeded from the conversation's last message. */
   replyTo(message: DetailMessage, mode: "reply" | "reply_all" | "forward"): void;
+  /**
+   * inlineReply is the inline compose under the last message (038, SPEC §15.4),
+   * or null. It holds the exact store the popout adopts, so content survives.
+   */
+  readonly inlineReply: Signal<ComposeStore | null>;
+  /**
+   * inlineReplyThread is the thread key the inline draft was started under
+   * (038, SPEC §15.4). The conversation renders the draft only while its own
+   * thread key matches, so a reply can never appear under another conversation.
+   */
+  readonly inlineReplyThread: Signal<string | null>;
+  /** popOutInline moves the inline draft into the docked window collection. */
+  popOutInline(): void;
+  /** closeInline closes the inline draft, full-saving it first. */
+  closeInline(): void;
   /** openDraft parses a stored draft back into compose state (SPEC §12.1). */
   openDraft(id: number): Promise<void>;
-  /** closeCompose hides the window (used after a discard). */
-  closeCompose(): void;
+  /** closeCompose removes one window (its draft key) or the active one. */
+  closeCompose(key?: string): void;
   /** showToast adds a toast; the caller may attach Undo. */
   showToast(message: string, options?: { tone?: "info" | "error"; undo?: () => void; action?: ToastAction }): number;
   /** dismissToast removes a toast (never throws on an unknown id). */
@@ -415,9 +438,56 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   const searching = signal(false);
   let searchNoticeTimer: number | undefined;
 
-  // The one docked compose window (026). Opening replaces any existing window;
-  // the window itself owns its state, the shell only holds the reference.
+  // The docked compose windows (026, 038). Opening another adds a window beside
+  // the existing ones instead of replacing them; each store owns its own state
+  // and the shell only holds the ordered collection. Index 0 docks rightmost.
+  const composeWindows = signal<readonly ComposeStore[]>([]);
   const compose = signal<ComposeStore | null>(null);
+  const inlineReply = signal<ComposeStore | null>(null);
+  const inlineReplyThread = signal<string | null>(null);
+
+  // composeWindowCap bounds simultaneously docked windows; past it the oldest
+  // still-open window is minimized rather than dropped (038 plan §3).
+  const composeWindowCap = 4;
+
+  const setComposeWindows = (list: readonly ComposeStore[]): void => {
+    composeWindows.value = list;
+    compose.value = list[list.length - 1] ?? null;
+  };
+
+  const isRetained = (store: ComposeStore): boolean => {
+    for (const retained of retainedSends.values()) {
+      if (retained === store) {
+        return true;
+      }
+    }
+
+    return false;
+  };
+
+  // pruneComposeWindows drops windows that are closed and not retained for Undo
+  // Send / Open draft, so a long session does not grow the collection.
+  const pruneComposeWindows = (list: readonly ComposeStore[]): ComposeStore[] =>
+    list.filter((w) => w.open.value || isRetained(w));
+
+  // addComposeWindow appends a window at the left end, minimizing the oldest
+  // still-open one when the cap would be exceeded.
+  const addComposeWindow = (store: ComposeStore): void => {
+    const current = pruneComposeWindows(composeWindows.value);
+    const open = current.filter((w) => w.open.value && !w.minimized.value);
+
+    if (open.length >= composeWindowCap) {
+      void open[0]?.minimize();
+    }
+
+    setComposeWindows([...current, store]);
+  };
+
+  // removeComposeWindow removes one window (reflowing the rest) and disposes it.
+  const removeComposeWindow = (store: ComposeStore): void => {
+    setComposeWindows(composeWindows.value.filter((w) => w !== store));
+    store.dispose();
+  };
 
   // The keyboard layer's screen state (032, SPEC §15.6/§15.8). These are per-mount
   // signals like the rest, never module-level (TESTING §12.2).
@@ -464,14 +534,6 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
     retainedSends.delete(sendID);
 
-    // If another window is open, file it with a full save before showing the
-    // retained one, so the user's in-progress text is saved and the visible
-    // window is coherent (027 review note 1).
-    const current = compose.value;
-    if (current !== null && current !== retained && current.open.value) {
-      void current.save(true);
-    }
-
     // Adopt the server's live draft copy before any further save, so the next
     // save supersedes the copy the send appended rather than claiming a stale
     // identity and manufacturing a duplicate (027 B3, SPEC §12.1).
@@ -481,7 +543,12 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
     retained.open.value = true;
     retained.minimized.value = false;
-    compose.value = retained;
+
+    // Bring the exact retained store back beside any other open windows, active
+    // and leftmost, so undo and failure recovery reopen the right content once
+    // even with several windows open (038 plan §4).
+    const others = composeWindows.value.filter((w) => w !== retained);
+    setComposeWindows([...others, retained]);
 
     return true;
   };
@@ -490,6 +557,13 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // window and shows the arm-time toast (SPEC §12.3 step 3). Undo is valid only
   // now, so the toast is driven by this response, not the later `sent` event.
   const acceptSend = (store: ComposeStore, res: SendResponse): void => {
+    // A send from the inline editor leaves it; the toast carries Undo/Open
+    // draft, which reopen the retained store in the docked collection (038).
+    if (inlineReply.value === store) {
+      inlineReply.value = null;
+      inlineReplyThread.value = null;
+    }
+
     retainSend(store, res.send_id);
     const sendID = res.send_id;
     showToast(strings.toast.sent, {
@@ -503,21 +577,9 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       return;
     }
 
-    // A new window supersedes the one it replaces. File the in-progress message
-    // with a full save, exactly as a close would, so any text typed inside the
-    // 2 s autosave window is not silently discarded (027 B2, P1, SPEC §12.1). Do
-    // not dispose it: a sent window is retained by send_id for Undo Send and must
-    // stay re-activatable (027 B1). An already-sent or closed store has
-    // `open === false` and is not re-saved, which would append a draft copy.
-    const prev = compose.value;
-    if (prev !== null) {
-      if (prev.open.value) {
-        void prev.save(true);
-      } else {
-        prev.cancelPendingAutosave();
-      }
-    }
-
+    // Opening another window no longer supersedes the open one: both stay
+    // docked and each keeps autosaving independently (038, SPEC §15.5). A
+    // closed, non-retained window is pruned by addComposeWindow.
     const store = createComposeStore(seed, {
       api: deps.api,
       random: deps.random,
@@ -525,22 +587,47 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       signature: session.value?.settings.signature ?? "",
       onSendAccepted: (res) => acceptSend(store, res),
     });
-    compose.value = store;
+    addComposeWindow(store);
   };
 
   const replyTo = (message: DetailMessage, mode: "reply" | "reply_all" | "forward"): void => {
-    const me = session.value?.user.username ?? "";
-    const seed = mode === "forward" ? seedForward(message) : seedReply(message, me, mode === "reply_all");
-
-    openCompose(seed);
-
-    // Fill the quoted/forwarded body from the sanitized original, then splice
-    // the signature below the typed body and above the quote (§15.5).
-    const current = compose.value;
-    if (current === null) {
+    if (deps.random === undefined) {
       return;
     }
 
+    const me = session.value?.user.username ?? "";
+    const seed = mode === "forward" ? seedForward(message) : seedReply(message, me, mode === "reply_all");
+
+    // A reply/forward starts inline under the last message (038, SPEC §15.4).
+    // Only "pop out" promotes it to a docked window; its draft key and server
+    // identity are minted once here, so the popout is the same draft, never a
+    // second copy. A newer reply replaces the previous inline draft, filing it
+    // with a full save first so no typed text is lost.
+    const prev = inlineReply.value;
+    if (prev !== null) {
+      if (prev.open.value) {
+        void prev.save(true);
+      } else {
+        prev.cancelPendingAutosave();
+      }
+
+      prev.dispose();
+    }
+
+    const current = createComposeStore(seed, {
+      api: deps.api,
+      random: deps.random,
+      clock: deps.clock,
+      signature: session.value?.settings.signature ?? "",
+      onSendAccepted: (res) => acceptSend(current, res),
+    });
+    inlineReply.value = current;
+    inlineReplyThread.value = route.value.threadKey ?? null;
+
+    // Fill the quoted/forwarded body from the sanitized original, then splice
+    // the signature below the typed body and above the quote (§15.5). If the
+    // fetch fails or the draft is popped out first, the store is the same one,
+    // so the quote lands in whichever surface now shows it.
     void deps.api.messageHTML(message.id).then((bodyHTML) => {
       void import("../../compose/quote").then((q) => {
         const quote = mode === "forward" ? q.forwardBlock(quoteOriginal(message, bodyHTML)) :
@@ -550,6 +637,28 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         current.seedQuote(quote);
       });
     });
+  };
+
+  const popOutInline = (): void => {
+    const current = inlineReply.value;
+    if (current === null) {
+      return;
+    }
+
+    inlineReply.value = null;
+    inlineReplyThread.value = null;
+    addComposeWindow(current);
+  };
+
+  const closeInline = (): void => {
+    const current = inlineReply.value;
+    if (current === null) {
+      return;
+    }
+
+    inlineReply.value = null;
+    inlineReplyThread.value = null;
+    void current.close();
   };
 
   // openDraft reopens a stored draft (SPEC §12.1): the parse-back carries both
@@ -592,8 +701,11 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
   };
 
-  const closeCompose = (): void => {
-    compose.value = null;
+  const closeCompose = (key?: string): void => {
+    const target = key === undefined ? compose.value : composeWindows.value.find((w) => w.draftKey === key) ?? null;
+    if (target !== null) {
+      removeComposeWindow(target);
+    }
   };
 
   const toastStore = createToastStore(deps.clock);
@@ -1875,6 +1987,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     announce,
     toasts,
     compose,
+    composeWindows,
     selection,
     dragKeys,
     dropTarget,
@@ -1924,6 +2037,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     undoNewest,
     openCompose,
     replyTo,
+    inlineReply,
+    inlineReplyThread,
+    popOutInline,
+    closeInline,
     openDraft,
     closeCompose,
     showToast,
@@ -1976,7 +2093,15 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       clearSearchNotice();
       cancelPrefetch();
       endDrag();
-      compose.value?.dispose();
+      inlineReply.value?.dispose();
+      inlineReply.value = null;
+      inlineReplyThread.value = null;
+      for (const win of composeWindows.value) {
+        win.dispose();
+      }
+
+      composeWindows.value = [];
+      compose.value = null;
       for (const retained of retainedSends.values()) {
         retained.dispose();
       }

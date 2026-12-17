@@ -4,6 +4,7 @@ import { strings } from "../strings";
 import {
   attachmentLabel,
   isImagePart,
+  isPDFPart,
   openLightbox,
   partURL,
   rawURL,
@@ -11,6 +12,7 @@ import {
   type PartMeta,
 } from "./attachments";
 import { Lightbox } from "./Lightbox";
+import { PdfPreview } from "./PdfPreview";
 import "./message.css";
 
 // AttachmentList is the download/preview affordance for one message's parts (017,
@@ -26,6 +28,7 @@ export interface AttachmentListProps {
 export function AttachmentList(props: AttachmentListProps): JSX.Element {
   const { messageId, parts } = props;
   const [lightbox, setLightbox] = useState<LightboxState>({ open: false, part: null });
+  const [pdf, setPDF] = useState<PartMeta | null>(null);
 
   return (
     <section class="attachments" aria-label={strings.message.attachmentsHeading}>
@@ -43,9 +46,20 @@ export function AttachmentList(props: AttachmentListProps): JSX.Element {
                 {strings.message.openImage}
               </button>
             ) : (
-              <a class="attachments__action" href={partURL(messageId, part.part)} download>
-                {strings.message.downloadAttachment}
-              </a>
+              <>
+                {isPDFPart(part) ? (
+                  <button
+                    type="button"
+                    class="attachments__action"
+                    onClick={() => setPDF(part)}
+                  >
+                    {strings.message.previewPDF}
+                  </button>
+                ) : null}
+                <a class="attachments__action" href={partURL(messageId, part.part)} download>
+                  {strings.message.downloadAttachment}
+                </a>
+              </>
             )}
           </li>
         ))}
@@ -66,6 +80,7 @@ export function AttachmentList(props: AttachmentListProps): JSX.Element {
           onClose={() => setLightbox({ open: false, part: null })}
         />
       ) : null}
+      {pdf !== null ? <PdfPreview messageId={messageId} part={pdf} onClose={() => setPDF(null)} /> : null}
     </section>
   );
 }

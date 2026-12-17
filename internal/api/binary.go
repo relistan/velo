@@ -118,11 +118,30 @@ func (s *server) serveMessagePart(w http.ResponseWriter, r *http.Request) {
 
 	ct := http.DetectContentType(res.Bytes)
 	disposition := "attachment"
-	if strings.HasPrefix(ct, "image/") {
+
+	// A PDF opens in the browser's own viewer only through ?preview=1, where the
+	// response itself is the sandbox: application/pdf inline with binaryCSP and
+	// nosniff, so the viewer renders it while nothing inside can run or escape
+	// (SPEC §13.5, 038). Every other part, preview or not, stays a download.
+	if r.URL.Query().Get("preview") == "1" && isPDFPart(meta, ct) {
+		ct = "application/pdf"
+		disposition = "inline"
+	} else if strings.HasPrefix(ct, "image/") {
 		disposition = "inline"
 	}
 
 	s.writeBytes(w, r, res.Bytes, ct, contentDisposition(disposition, attachmentName(meta, part)))
+}
+
+// isPDFPart reports whether a part is a PDF, by its declared type or the
+// server's own sniff of the bytes. The viewer is only offered for real PDF
+// content; a mislabeled part still fails closed behind nosniff.
+func isPDFPart(meta store.Part, sniffed string) bool {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(meta.ContentType)), "application/pdf") {
+		return true
+	}
+
+	return strings.HasPrefix(sniffed, "application/pdf")
 }
 
 // serveMessageRaw answers GET /api/messages/{id}/raw (SPEC §13.5, §14.2).

@@ -2,7 +2,7 @@ import type { JSX } from "preact";
 import { useCallback, useRef, useState } from "preact/hooks";
 import type { ApiClient, ApiError } from "../api/types";
 import { strings } from "../strings";
-import { frameError, frameSandbox, frameSrc, hiddenImageCount, type ImageConsent } from "./frame";
+import { foldQuotes, frameError, frameSandbox, frameSrc, hiddenImageCount, type ImageConsent } from "./frame";
 import "./message.css";
 
 // MessageBody renders one message inside the strict, script-less iframe
@@ -51,6 +51,12 @@ export function MessageBody(props: MessageBodyProps): JSX.Element {
 
     const code = frameError(doc);
     setError(code === null ? null : strings.message.showImagesError);
+
+    // Fold quoted history behind a "•••" toggle (038). This mutates the
+    // same-origin frame document from the parent; nothing in it can run.
+    if (code === null) {
+      foldQuotes(doc);
+    }
 
     setHidden(consent === "hidden" ? hiddenImageCount(doc) : 0);
   }, [consent]);

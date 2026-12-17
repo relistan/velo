@@ -117,3 +117,21 @@
   border-radius: var(--radius-sm);
   padding: var(--space-1);
 }
+
+/* Inline reply (038, SPEC §15.4): the same compose editor under the last
+ * message, only docked when popped out. */
+.conversation__inline-compose {
+  margin-top: var(--space-3);
+}
+
+.compose--inline {
+  position: static;
+  width: auto;
+  max-width: none;
+  max-height: none;
+  right: auto;
+  bottom: auto;
+  z-index: auto;
+  animation: none;
+  border-radius: var(--radius-md);
+}

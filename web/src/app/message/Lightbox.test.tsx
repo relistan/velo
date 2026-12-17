@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { strings } from "../strings";
 import { AttachmentList } from "./AttachmentList";
 import { Lightbox } from "./Lightbox";
-import { partURL, rawURL, type PartMeta } from "./attachments";
+import { isPDFPart, partURL, previewURL, rawURL, type PartMeta } from "./attachments";
 
 // The lightbox and attachments affordance (017, plan §5): an image part uses the
 // part helper URL, never a sender URL; Escape and the backdrop close it; the raw
@@ -68,5 +68,36 @@ describe("AttachmentList", () => {
 
     const eml = screen.getByText(strings.message.downloadMessage) as HTMLAnchorElement;
     expect(eml.getAttribute("href")).toBe(rawURL(7, true));
+  });
+
+  it("offers Preview for a PDF and opens the viewer overlay", () => {
+    render(<AttachmentList messageId={7} parts={[pdfPart]} />);
+
+    fireEvent.click(screen.getByText(strings.message.previewPDF));
+
+    const frame = screen.getByTitle("report.pdf") as HTMLIFrameElement;
+    // A plain iframe (no sandbox attribute): Chromium refuses its PDF viewer in
+    // a sandbox-attribute frame, so the response CSP is the sandbox (038).
+    expect(frame.hasAttribute("sandbox")).toBe(false);
+    expect(frame.getAttribute("src")).toBe(previewURL(7, "1.3"));
+    expect(frame.getAttribute("src")).toContain("?preview=1");
+  });
+
+  it("shows a download fallback when the PDF viewer fails", () => {
+    render(<AttachmentList messageId={7} parts={[pdfPart]} />);
+
+    fireEvent.click(screen.getByText(strings.message.previewPDF));
+    fireEvent.error(screen.getByTitle("report.pdf"));
+
+    expect(screen.getByText(strings.message.pdfPreviewFallback)).toBeTruthy();
+  });
+
+  it("keeps a non-PDF, non-image part download-only and off the viewer", () => {
+    const textPart: PartMeta = { part: "1.4", filename: "notes.txt", contentType: "text/plain", size: 9, inline: false };
+    render(<AttachmentList messageId={7} parts={[textPart]} />);
+
+    expect(screen.queryByText(strings.message.previewPDF)).toBeNull();
+    expect(isPDFPart(textPart)).toBe(false);
+    expect(isPDFPart(pdfPart)).toBe(true);
   });
 });

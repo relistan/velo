@@ -303,3 +303,58 @@ func itoa(id int64) string { return strconv.FormatInt(id, 10) }
 func enc(s string) string { return url.QueryEscape(s) }
 
 var _ = httptest.NewRecorder
+
+// TestPartEndpointPDFPreview proves a PDF part is inline only through the
+// explicit ?preview=1 trigger, while other parts stay downloads and the
+// response keeps its sandbox CSP and nosniff (038, SPEC §13.5). Chromium's
+// viewer is refused in a sandbox-attribute iframe, so the response CSP is the
+// sandbox the preview depends on.
+func TestPartEndpointPDFPreview(t *testing.T) {
+	t.Parallel()
+
+	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
+	h, c := newAPITestServer(t, accounts, partBytesWorker(map[string][]byte{
+		"1": []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF"),
+		"2": []byte("plain text body"),
+	}, false))
+
+	msg := seedPartInCache(t, c,
+		store.Part{Part: "1", Filename: "report.pdf", ContentType: "application/pdf"},
+		store.Part{Part: "2", Filename: "notes.txt", ContentType: "text/plain"},
+	)
+
+	base := "/api/messages/" + itoa(msg.ID) + "/parts/"
+
+	preview := authedRequest(t, h, http.MethodGet, base+"1?preview=1", "", nil)
+	if preview.Code != http.StatusOK {
+		t.Fatalf("preview status = %d (%s)", preview.Code, preview.Body.String())
+	}
+
+	if ct := preview.Header().Get("Content-Type"); ct != "application/pdf" {
+		t.Errorf("preview content type = %q, want application/pdf", ct)
+	}
+
+	if d := preview.Header().Get("Content-Disposition"); !strings.HasPrefix(d, "inline") {
+		t.Errorf("preview disposition = %q, want inline", d)
+	}
+
+	if preview.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("preview nosniff missing")
+	}
+
+	if preview.Header().Get("Content-Security-Policy") != binaryCSP {
+		t.Errorf("preview CSP = %q, want the sandbox policy", preview.Header().Get("Content-Security-Policy"))
+	}
+
+	// Without the trigger the same part is a download.
+	direct := authedRequest(t, h, http.MethodGet, base+"1", "", nil)
+	if d := direct.Header().Get("Content-Disposition"); !strings.HasPrefix(d, "attachment") {
+		t.Errorf("direct disposition = %q, want attachment", d)
+	}
+
+	// ?preview=1 never makes a non-PDF part inline.
+	other := authedRequest(t, h, http.MethodGet, base+"2?preview=1", "", nil)
+	if d := other.Header().Get("Content-Disposition"); !strings.HasPrefix(d, "attachment") {
+		t.Errorf("text preview disposition = %q, want attachment", d)
+	}
+}

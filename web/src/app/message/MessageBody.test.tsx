@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/preact";
 import { describe, expect, it } from "vitest";
 import { FakeApi } from "../../testing/FakeApi";
 import { MessageBody } from "./MessageBody";
-import { frameError, frameSandbox, frameSrc, hiddenImageCount } from "./frame";
+import { foldQuotes, frameError, frameSandbox, frameSrc, hiddenImageCount, quoteFoldClass } from "./frame";
 import { strings } from "../strings";
 
 // The message body frame tests (016, plan §5). They prove the exact sandbox
@@ -56,6 +56,48 @@ describe("frame helpers", () => {
     expect(hiddenImageCount(parseFrame(`<body data-velo-hidden-images="oops"></body>`))).toBe(0);
     expect(frameError(parseFrame(`<body data-velo-error="not-found"></body>`))).toBe("not-found");
     expect(frameError(parseFrame(hiddenBody))).toBeNull();
+  });
+});
+
+describe("quote folding (038)", () => {
+  const quotedBody = `<body data-velo-message="1">
+    <div><p>Newest reply text</p>
+      <div class="velo-quote"><blockquote>Old quoted history</blockquote></div>
+    </div>
+  </body>`;
+
+  it("folds each velo-quote root behind a toggle and reveals it on click", () => {
+    const doc = parseFrame(quotedBody);
+
+    expect(foldQuotes(doc)).toBe(1);
+
+    const quote = doc.querySelector("div.velo-quote") as HTMLElement;
+    expect(quote.hidden).toBe(true);
+
+    const toggle = doc.querySelector(`.${quoteFoldClass}`) as HTMLButtonElement;
+    expect(toggle).toBeTruthy();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    toggle.click();
+    expect(quote.hidden).toBe(false);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+    // The newest reply text stays outside the folded root, so it is unaffected.
+    expect(doc.body.textContent).toContain("Newest reply text");
+  });
+
+  it("leaves a quote-less body unchanged", () => {
+    const doc = parseFrame(`<body data-velo-message="1"><p>Just text</p></body>`);
+
+    expect(foldQuotes(doc)).toBe(0);
+    expect(doc.querySelector(`.${quoteFoldClass}`)).toBeNull();
+  });
+
+  it("is idempotent: a second load pass folds nothing twice", () => {
+    const doc = parseFrame(quotedBody);
+    foldQuotes(doc);
+    expect(foldQuotes(doc)).toBe(0);
+    expect(doc.querySelectorAll(`.${quoteFoldClass}`)).toHaveLength(1);
   });
 });
 

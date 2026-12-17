@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -123,8 +124,16 @@ func run(req seedRequest) error {
 
 	inbox := []string{"Welcome to Velo", "Project kickoff", "Lunch on Friday"}
 	for i, subject := range inbox {
-		raw := fixtureMessage(subject, fmt.Sprintf("<inbox-%d@e2e.test>", i+1), "ann@example.test",
-			"Hi there,\r\n\r\nThis is "+subject+".\r\n\r\n— Ann\r\n", now.Add(-time.Duration(i)*time.Hour))
+		// The first welcome message carries quoted history and a PDF, so the e2e
+		// browser tier can exercise quote folding and the PDF preview (038).
+		var raw []byte
+		if i == 0 {
+			raw = quotedPDFMessage(subject, fmt.Sprintf("<welcome-%d@velo.invalid>", i+1), now.Add(-time.Duration(i)*time.Hour))
+		} else {
+			raw = fixtureMessage(subject, fmt.Sprintf("<fixture-%d@velo.invalid>", i+1), "[REDACTED_EMAIL]",
+				"Hi there,\r\n\r\nThis is "+subject+".\r\n\r\n— Ann\r\n", now.Add(-time.Duration(i)*time.Hour))
+		}
+
 		if err := appendMessage(ctx, client, req.Inbox, raw, []imap.Flag{imap.FlagSeen}); err != nil {
 			return err
 		}
@@ -291,6 +300,36 @@ func fixtureMessage(subject, messageID, from, body string, when time.Time) []byt
 		"From: Ann Lee <%s>\r\nTo: Me <me@example.test>\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n%s",
 		from, subject, when.UTC().Format(time.RFC1123Z), messageID, body))
 }
+
+// quotedPDFMessage is the welcome fixture: a reply whose newest text is visible,
+// older history under a gmail_quote (so the renderer wraps it in velo-quote),
+// and a small PDF part (038, SPEC §13.2, §13.5).
+func quotedPDFMessage(subject, messageID string, when time.Time) []byte {
+	pdf := base64.StdEncoding.EncodeToString([]byte(minimalPDF))
+
+	return []byte(fmt.Sprintf(
+		"From: Ann Lee <%s>\r\nTo: Me <[REDACTED_EMAIL]>\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: %s\r\n"+
+			"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"velo-mixed\"\r\n\r\n"+
+			"--velo-mixed\r\nContent-Type: multipart/alternative; boundary=\"velo-alt\"\r\n\r\n"+
+			"--velo-alt\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"+
+			"Hi there,\r\n\r\nThis is %s.\r\n\r\nOn Tue, Ann wrote:\r\n> Quoted original history\r\n"+
+			"--velo-alt\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"+
+			"<p>This is %s.</p>"+
+			"<div class=\"gmail_quote\"><blockquote>Quoted original history</blockquote></div>"+
+			"--velo-alt--\r\n"+
+			"--velo-mixed\r\nContent-Type: application/pdf; name=\"welcome.pdf\"\r\n"+
+			"Content-Disposition: attachment; filename=\"welcome.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\n"+
+			"%s\r\n"+
+			"--velo-mixed--\r\n",
+		"[REDACTED_EMAIL]", subject, when.UTC().Format(time.RFC1123Z), messageID, subject, subject, pdf))
+}
+
+// minimalPDF is a tiny but structurally valid PDF for the preview fixture.
+const minimalPDF = "%PDF-1.4\n" +
+	"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
+	"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
+	"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n" +
+	"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
 
 // wrapHostile keeps the corpus message's headers and attack markers but
 // replaces its subject, so one message is easy to find by UI text.

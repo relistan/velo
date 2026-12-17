@@ -1,11 +1,12 @@
 import type { JSX } from "preact";
 import { useEffect, useRef } from "preact/hooks";
-import type { DetailMessage, Participant, ThreadFolderChip, ViewKind } from "../api/types";
+import type { ApiClient, DetailMessage, Participant, ThreadFolderChip, ViewKind } from "../api/types";
 import { useDeps } from "../deps";
 import { formatListDate } from "../format";
 import type { Clock } from "../clock";
 import { AttachmentList } from "../message/AttachmentList";
 import { MessageBody } from "../message/MessageBody";
+import { ComposeWindow } from "../../compose/ComposeWindow";
 import { strings } from "../strings";
 import type { ShellStore } from "../shell/store";
 import { ActionToolbar } from "./ActionToolbar";
@@ -25,6 +26,7 @@ export interface ConversationViewProps {
 
 export function ConversationView({ store, clock, locale, timeZone }: ConversationViewProps): JSX.Element {
   const state = store.detailState.value;
+  const deps = useDeps();
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const messageRefs = useRef<(HTMLElement | null)[]>([]);
@@ -119,7 +121,37 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
           );
         })}
       </div>
+      <InlineReply store={store} api={deps.api} clock={clock} threadKey={threadKey} />
     </article>
+  );
+}
+
+/**
+ * InlineReply is the reply/compose editor directly under the last message
+ * (038, SPEC §15.4). It is the same ComposeWindow in inline mode; "Pop out"
+ * moves the draft into the docked collection with its content and identity
+ * intact, never a duplicate.
+ */
+function InlineReply({ store, api, clock, threadKey }: { readonly store: ShellStore; readonly api: ApiClient; readonly clock: Clock; readonly threadKey: string | undefined }): JSX.Element | null {
+  const reply = store.inlineReply.value;
+  // The draft belongs to the conversation it was started in (038 review B3):
+  // navigating to another thread must not paint it under that thread's last
+  // message. The store keeps it until a newer reply, send, popout or close.
+  if (reply === null || !reply.open.value || store.inlineReplyThread.value !== (threadKey ?? null)) {
+    return null;
+  }
+
+  return (
+    <div class="conversation__inline-compose">
+      <ComposeWindow
+        store={reply}
+        api={api}
+        clock={clock}
+        inline
+        onPopOut={() => store.popOutInline()}
+        onCloseInline={() => store.closeInline()}
+      />
+    </div>
   );
 }
 
