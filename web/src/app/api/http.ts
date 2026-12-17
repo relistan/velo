@@ -79,6 +79,7 @@ export class HttpApiClient implements ApiClient {
     if (query.folder !== undefined) {
       params.set("folder", String(query.folder));
     }
+
     if (query.page !== undefined) {
       params.set("page", String(query.page));
     }
@@ -100,6 +101,10 @@ export class HttpApiClient implements ApiClient {
     const params = new URLSearchParams({ view: query.view });
     if (query.folder !== undefined) {
       params.set("folder", String(query.folder));
+    }
+
+    if (query.prefetch === true) {
+      params.set("prefetch", "1");
     }
 
     const response = await this.request(

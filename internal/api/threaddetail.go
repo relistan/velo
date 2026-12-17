@@ -119,6 +119,13 @@ func (s *server) serveThreadDetail(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, s.apiLogger(), http.StatusOK, detailToJSON(detail))
 
+	// A hover prefetch (034, SPEC §15.1 P6) reads the conversation into the
+	// client cache without marking it read; only a genuine open submits the
+	// mark-read-on-open job.
+	if r.URL.Query().Get("prefetch") == "1" {
+		return
+	}
+
 	unread := unreadIDs(detail.Messages)
 	if len(unread) > 0 {
 		s.submitMarkRead(user, sess.auth, unread)

@@ -152,6 +152,7 @@ function FolderSection({ store }: { readonly store: ShellStore }): JSX.Element |
         nodes={tree}
         delim={delim}
         current={route}
+        store={store}
         onGo={(name) => go(store, () => void store.showRoute({ view: "folder", folderName: name, page: 1 }))}
       />
     </div>
@@ -205,12 +206,47 @@ function FolderTree(props: {
   readonly nodes: FolderNode[];
   readonly delim: string;
   readonly current: Route;
+  readonly store: ShellStore;
   readonly onGo: (name: string) => void;
 }): JSX.Element {
   return (
     <ul class="nav__tree">
       {props.nodes.map((node) => (
-        <li key={node.folder.id}>
+        <li
+          key={node.folder.id}
+          class={[
+            "nav__folder-node",
+            props.store.dropTarget.value === node.folder.name ? "nav__folder-node--drop" : "",
+            props.store.dragKeys.value !== null && props.store.canDropOnFolder(node.folder.name)
+              ? "nav__folder-node--droppable"
+              : "",
+          ]
+            .filter((c) => c !== "")
+            .join(" ")}
+          onDragOver={(ev: DragEvent) => {
+            // Only a movable folder claims the drop; every other target leaves
+            // the browser's default refusal in place and sends no request.
+            if (!props.store.canDropOnFolder(node.folder.name)) {
+              return;
+            }
+
+            ev.preventDefault();
+            if (ev.dataTransfer != null) {
+              ev.dataTransfer.dropEffect = "move";
+            }
+
+            props.store.setDropTarget(node.folder.name);
+          }}
+          onDragLeave={() => {
+            if (props.store.dropTarget.value === node.folder.name) {
+              props.store.setDropTarget(null);
+            }
+          }}
+          onDrop={(ev: DragEvent) => {
+            ev.preventDefault();
+            void props.store.dropOnFolder(node.folder.name);
+          }}
+        >
           <NavLink
             label={displayFolderName(node.folder, props.delim)}
             route={{ view: "folder", folderName: node.folder.name, page: 1 }}
@@ -220,7 +256,13 @@ function FolderTree(props: {
             onGo={() => props.onGo(node.folder.name)}
           />
           {node.children.length > 0 ? (
-            <FolderTree nodes={node.children} delim={props.delim} current={props.current} onGo={props.onGo} />
+            <FolderTree
+              nodes={node.children}
+              delim={props.delim}
+              current={props.current}
+              store={props.store}
+              onGo={props.onGo}
+            />
           ) : null}
         </li>
       ))}

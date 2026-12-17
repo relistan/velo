@@ -43,6 +43,7 @@ import {
 import type { SelectFilter } from "../keyboard/commands";
 import { clampIndex, step as stepIndex } from "../keyboard/rovingFocus";
 import { baseRequest } from "./actionRequest";
+import { canDrop } from "./listInteractions";
 
 /** DetailState is what the conversation area renders (018). */
 export type DetailState =
@@ -117,6 +118,9 @@ export interface ShellDeps {
 /** The page cache is bounded so a long session does not grow without limit. */
 const maxCachedPages = 32;
 
+/** The hover dwell before a prefetch request, on the injected clock (034). */
+const prefetchDelayMs = 150;
+
 /** ShellStore is the shell's state and behaviour. */
 export interface ShellStore {
   readonly session: Signal<SessionResponse | null>;
@@ -185,6 +189,13 @@ export interface ShellStore {
   readonly pickerMode: Signal<"go" | "move">;
   /** pendingPrefix is the `g`/`*` prefix awaiting its second key, or null. */
   readonly pendingPrefix: Signal<string | null>;
+  /**
+   * dragKeys is the row-key payload of an in-progress native drag (034), or
+   * null. A selected row drags the selection; an unselected row drags itself.
+   */
+  readonly dragKeys: Signal<ReadonlySet<string> | null>;
+  /** dropTarget is the folder name under an acceptable drag, or null. */
+  readonly dropTarget: Signal<string | null>;
   /** focusRequest names the control the keyboard last asked to focus. */
   readonly focusRequest: Signal<FocusRequest | null>;
   openHelp(): void;
@@ -208,6 +219,22 @@ export interface ShellStore {
   selectFilter(filter: SelectFilter): void;
   /** clearSelection empties the selection. */
   clearSelection(): void;
+  /** actOnRow applies an action to exactly one row (checkbox/star/hover). */
+  actOnRow(item: ThreadSummary | MessageSummary, op: ActionKind, target?: string): Promise<void>;
+  /** prefetch schedules a 150 ms non-mutating detail read on pointer hover. */
+  prefetch(threadKey: string): void;
+  /** cancelPrefetch cancels a pending hover timer (leave/unmount/route/action). */
+  cancelPrefetch(): void;
+  /** beginDrag records the drag payload (selected rows or the one row). */
+  beginDrag(keys: ReadonlySet<string>): void;
+  /** endDrag clears the payload and target (drop, leave, Esc, blur, unmount). */
+  endDrag(): void;
+  /** setDropTarget records the folder under an acceptable drag. */
+  setDropTarget(name: string | null): void;
+  /** canDropOnFolder reports whether a folder accepts the current drag. */
+  canDropOnFolder(name: string): boolean;
+  /** dropOnFolder moves the dragged rows to a folder through the move op. */
+  dropOnFolder(name: string): Promise<void>;
   /**
    * actOnCurrentOrSelection applies an action to the selection if any, else the
    * open conversation, else the active row. It is a no-op where the target is
@@ -364,6 +391,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   const pendingPrefix = signal<string | null>(null);
   const focusRequest = signal<FocusRequest | null>(null);
   let focusSeq = 0;
+  const dragKeys = signal<ReadonlySet<string> | null>(null);
+  const dropTarget = signal<string | null>(null);
 
   const requestFocus = (target: FocusTarget): void => {
     focusSeq++;
@@ -509,6 +538,12 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
   const cache = new Map<string, ThreadsResponse>();
   const detailCache = new Map<string, ThreadDetail>();
+  // A prefetch (034) lands in the same detail cache a genuine open reads, but is
+  // marked so the open still issues its normal non-prefetch GET and marks read
+  // (SPEC §15.1 P6, §15.4).
+  const prefetchedDetails = new Set<string>();
+  const prefetchesInFlight = new Set<string>();
+  let prefetchTimer: number | undefined;
   // A per-key request sequence: a response is applied only if it is the latest
   // for its key, so two quick refreshes cannot apply out of order (§3).
   const sequences = new Map<string, number>();
@@ -517,7 +552,13 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // for route A from overwriting route B after two quick navigations (§3).
   let generation = 0;
 
-  const signedOutOnce = once(deps.onSignedOut);
+  // signedOutState lets a late prefetch answer stand down once any request has
+  // collapsed the shell to sign-in (034 plan §4.5).
+  let signedOutState = false;
+  const signedOutOnce = once(() => {
+    signedOutState = true;
+    deps.onSignedOut();
+  });
 
   // pageSize and conversationView come from the session settings once loaded;
   // before that, sensible defaults keep a first render harmless.
@@ -803,6 +844,73 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     detailState.value = { kind: "error", message: apiErr.message ?? "" };
   };
 
+  // prefetch reads a row's conversation into the detail cache without marking it
+  // read (034 plan §4.5). It runs only on pointer hover, after a 150 ms dwell
+  // on the injected clock; leaving, unmount, a route/action change, a modal or a
+  // drag cancels it before it fires. A cached or in-flight key is skipped, and
+  // failures stay silent (404/503), except a 401 that signs out once.
+  const schedulePrefetch = (threadKey: string): void => {
+    cancelPrefetch();
+    if (
+      signedOutState ||
+      dragKeys.value !== null ||
+      route.value.threadKey === threadKey ||
+      pickerOpen.value ||
+      helpOpen.value
+    ) {
+      return;
+    }
+
+    const current = route.value;
+    if (current.view === "settings") {
+      return;
+    }
+
+    const query = detailQueryFor(current);
+    const key = detailKey(threadKey, query);
+    if (detailCache.has(key) || prefetchesInFlight.has(key)) {
+      return;
+    }
+
+    prefetchTimer = deps.clock.setTimeout(() => {
+      prefetchTimer = undefined;
+      if (signedOutState || detailCache.has(key) || prefetchesInFlight.has(key)) {
+        return;
+      }
+
+      prefetchesInFlight.add(key);
+      deps.api
+        .thread(threadKey, { ...query, prefetch: true })
+        .then((detail) => {
+          prefetchesInFlight.delete(key);
+          if (signedOutState) {
+            return;
+          }
+
+          const canonicalKey = detail.key !== "" ? detail.key : threadKey;
+          detailCache.set(key, detail);
+          detailCache.set(detailKey(canonicalKey, query), detail);
+          prefetchedDetails.add(key);
+          prefetchedDetails.add(detailKey(canonicalKey, query));
+        })
+        .catch((err: unknown) => {
+          prefetchesInFlight.delete(key);
+          if (isSignedOut(err)) {
+            signedOutOnce();
+          }
+          // Every other prefetch failure is silent: a hover is not a request
+          // the person made, so it never toasts or replaces the screen.
+        });
+    }, prefetchDelayMs);
+  };
+
+  const cancelPrefetch = (): void => {
+    if (prefetchTimer !== undefined) {
+      deps.clock.clearTimeout(prefetchTimer);
+      prefetchTimer = undefined;
+    }
+  };
+
   // detailQueryFor builds the same view/folder the list uses, so an open from
   // Spam or a folder scopes the detail request too (plan §4.4). A settings route
   // never opens a conversation, so it is not reachable here.
@@ -825,16 +933,21 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     const query = detailQueryFor(current);
     const cacheKey = detailKey(key, query);
 
-    if (useCache) {
-      const hit = detailCache.get(cacheKey);
-      if (hit !== undefined) {
-        detailState.value = { kind: "ready", detail: hit };
+    // Any cached hit paints immediately, prefetched or not. A genuine open of a
+    // prefetched entry still issues the normal non-prefetch GET (which marks it
+    // read, SPEC §15.4) and refreshes the cache when it lands; only a
+    // non-prefetched hit short-circuits with no request (034 plan §4.5).
+    const cached = useCache ? detailCache.get(cacheKey) : undefined;
+    if (cached !== undefined) {
+      detailState.value = { kind: "ready", detail: cached };
+      if (!prefetchedDetails.has(cacheKey)) {
         return;
       }
+    } else {
+      detailState.value = { kind: "loading" };
     }
 
     const gen = generation;
-    detailState.value = { kind: "loading" };
 
     try {
       const detail = await deps.api.thread(key, query);
@@ -847,6 +960,9 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       // refetch, so the detail already fetched renders and bookmarks survive
       // (030 plan §3 decision 5).
       const canonicalKey = detail.key !== "" ? detail.key : key;
+      // A normal read supersedes its prefetch: later opens use the cache.
+      prefetchedDetails.delete(cacheKey);
+      prefetchedDetails.delete(detailKey(canonicalKey, query));
       detailCache.set(cacheKey, detail);
       detailCache.set(detailKey(canonicalKey, query), detail);
 
@@ -982,6 +1098,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
   const applyRoute = async (next: Route, useCache: boolean): Promise<void> => {
     generation++;
+    cancelPrefetch();
 
     // Leaving a search (or changing the query) ends any notice at once, so a
     // stale one never outlives the results it described (030 plan §3).
@@ -1148,6 +1265,15 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         kind: "ready",
         response: { total: Math.max(0, list.response.total - (removes ? removed : 0)), items },
       };
+      if (removes) {
+        // After an optimistic removal, drop gone keys so the toolbar count never
+        // names mail that has left the page (034 plan §5).
+        const present = new Set(items.map(rowKey));
+        const kept = [...selection.value].filter((key) => present.has(key));
+        if (kept.length !== selection.value.size) {
+          selection.value = new Set(kept);
+        }
+      }
     }
 
     const detail = detailState.value;
@@ -1160,6 +1286,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   };
 
   const performAction = async (req: ActionRequest): Promise<void> => {
+    cancelPrefetch();
+    endDrag();
     applyOptimistic(req);
     inFlight++;
 
@@ -1299,6 +1427,64 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
   const clearSelection = (): void => {
     selection.value = new Set();
+  };
+
+  // actOnRow applies an action to exactly one row, for the checkbox's star and
+  // the hover controls (034 plan §4.3). It never opens the conversation.
+  const actOnRow = async (item: ThreadSummary | MessageSummary, op: ActionKind, target?: string): Promise<void> => {
+    const current = route.value;
+    const extra = target !== undefined ? { target } : {};
+    if (isThreadRow(item)) {
+      await performAction({ op, ...baseRequest(current, folders.value, [item.key]), ...extra });
+    } else {
+      await performAction({ op, ...baseRequest(current, folders.value, []), messages: [item.id], ...extra });
+    }
+  };
+
+  // Drag payload and target (034 plan §4.4). The dropped keys are resolved in
+  // render order, so one drop always sends one view-scoped move.
+  const beginDrag = (keys: ReadonlySet<string>): void => {
+    cancelPrefetch();
+    dragKeys.value = keys.size === 0 ? null : new Set(keys);
+  };
+
+  const endDrag = (): void => {
+    dragKeys.value = null;
+    dropTarget.value = null;
+  };
+
+  const setDropTarget = (name: string | null): void => {
+    if (name === null) {
+      dropTarget.value = null;
+      return;
+    }
+
+    const keys = dragKeys.value;
+    dropTarget.value =
+      keys !== null && canDrop(route.value, folders.value, listItems(), keys, name) ? name : null;
+  };
+
+  const canDropOnFolder = (name: string): boolean => {
+    const keys = dragKeys.value;
+    return keys !== null && canDrop(route.value, folders.value, listItems(), keys, name);
+  };
+
+  const dropOnFolder = async (name: string): Promise<void> => {
+    const keys = dragKeys.value;
+    endDrag();
+    if (keys === null || !canDrop(route.value, folders.value, listItems(), keys, name)) {
+      return;
+    }
+
+    const targets = targetsFor(listItems(), keys);
+    const base = baseRequest(route.value, folders.value, targets.threads);
+    await performAction({
+      op: "move",
+      ...base,
+      ...(targets.messages.length > 0 ? { messages: targets.messages } : {}),
+      ...(targets.threads.length === 0 ? { threads: undefined } : {}),
+      target: name,
+    });
   };
 
   // openActive opens the roving-focus row; the conversation heading then takes
@@ -1455,6 +1641,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     toasts,
     compose,
     selection,
+    dragKeys,
+    dropTarget,
     activeIndex,
     helpOpen,
     pickerOpen,
@@ -1485,6 +1673,14 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     selectActive,
     selectFilter,
     clearSelection,
+    actOnRow,
+    prefetch: schedulePrefetch,
+    cancelPrefetch,
+    beginDrag,
+    endDrag,
+    setDropTarget,
+    canDropOnFolder,
+    dropOnFolder,
     actOnCurrentOrSelection,
     openActive,
     backToList,
@@ -1539,6 +1735,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       eventSource?.close();
       eventSource = undefined;
       clearSearchNotice();
+      cancelPrefetch();
+      endDrag();
       compose.value?.dispose();
       for (const retained of retainedSends.values()) {
         retained.dispose();

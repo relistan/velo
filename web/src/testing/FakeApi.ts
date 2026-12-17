@@ -349,6 +349,8 @@ export class FakeApi implements ApiClient {
   async thread(key: string, query: ThreadDetailQuery): Promise<ThreadDetail> {
     this.calls.push({ kind: "thread", key, query });
 
+    // A prefetch read (034) is non-mutating on the server; the fake only records
+    // the flag on the call and answers from the same scripted detail.
     if (this.detailError !== null) {
       throw this.detailError;
     }

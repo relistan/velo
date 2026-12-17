@@ -1,5 +1,5 @@
 import type { JSX } from "preact";
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type {
   MessageSummary,
   Participant,
@@ -13,9 +13,12 @@ import { pageRange } from "../list/pageRange";
 import { ConversationView } from "../conversation/ConversationView";
 import { strings } from "../strings";
 import { Pagination } from "./Pagination";
+import { ListToolbar } from "./ListToolbar";
+import { useDeps } from "../deps";
 import { rowKey } from "../keyboard/selection";
 import { clampIndex, isTabbable } from "../keyboard/rovingFocus";
 import type { ShellStore } from "./store";
+
 
 // The message list (014, SPEC §15.3, plan §2.5). The session's conversationView
 // setting decides which row component renders; the client never guesses. Text is
@@ -141,8 +144,22 @@ function ReadyList(props: {
     }
   };
 
+  const toggleRow = (key: string): void => {
+    // One model: the checkbox follows the same selection signal as `x`/`*` and
+    // the toolbar menu (034 plan §4.1).
+    const next = new Set(selection);
+    if (next.has(key)) {
+      next.delete(key);
+    } else {
+      next.add(key);
+    }
+
+    store.selection.value = next;
+  };
+
   return (
     <>
+      <ListToolbar store={store} items={response.items} locale={locale} />
       {response.items.length === 0 ? (
         <p class="list__status">{strings.shell.empty}</p>
       ) : (
@@ -164,6 +181,8 @@ function ReadyList(props: {
                   timeZone={timeZone}
                   tabbable={tabbable}
                   selected={selected}
+                  dropActive={store.dragKeys.value?.has(key) === true}
+                  toggleSelected={() => toggleRow(key)}
                   registerRef={(el) => registerRow(key, el)}
                 />
               ) : isMessage(item) ? (
@@ -177,6 +196,8 @@ function ReadyList(props: {
                   timeZone={timeZone}
                   tabbable={tabbable}
                   selected={selected}
+                  dropActive={store.dragKeys.value?.has(key) === true}
+                  toggleSelected={() => toggleRow(key)}
                   registerRef={(el) => registerRow(key, el)}
                 />
               ) : null;
@@ -217,6 +238,10 @@ interface RowProps {
   readonly tabbable: boolean;
   /** selected mirrors the store selection into `aria-selected`. */
   readonly selected: boolean;
+  /** dropActive is true while this row is part of the current drag payload. */
+  readonly dropActive: boolean;
+  /** toggleSelected flips this row in the shared selection model. */
+  readonly toggleSelected: () => void;
   readonly registerRef: (el: HTMLElement | null) => void;
 }
 
@@ -229,36 +254,28 @@ function rowAria(tabbable: boolean, selected: boolean): { tabIndex: number; "ari
 function ThreadRow(props: {
   readonly thread: ThreadSummary;
 } & RowProps): JSX.Element {
-  const { thread, store, me, now, locale, timeZone, tabbable, selected, registerRef } = props;
-  const className = [thread.unread ? "row row--unread" : "row", selected ? "row--selected" : ""].filter((c) => c !== "").join(" ");
-
+  const { thread, store, me, now, locale, timeZone, tabbable, selected } = props;
   return (
-    <tr
-      ref={registerRef}
-      class={className}
-      role="row"
-      tabIndex={rowAria(tabbable, selected).tabIndex}
-      aria-selected={rowAria(tabbable, selected)["aria-selected"]}
-      data-unread={thread.unread ? "true" : "false"}
-      onClick={() => openThread(store, thread.key)}
-      onFocus={() => store.setActiveRow(rowKey(thread))}
-    >
-      <td role="gridcell" class="row__participants">
-        {thread.unread ? <span class="visually-hidden">{strings.shell.unreadLabel}: </span> : null}
-        {participantLabel(thread.participants, thread.messageCount, me)}
-      </td>
-      <td role="gridcell" class="row__subject">
-        <span class="row__subject-text">{thread.subject}</span>
-        <span class="row__snippet"> — {thread.snippet}</span>
-        {thread.hasAttachment ? (
-          <span class="row__attachment" aria-label={strings.shell.attachmentLabel} title={strings.shell.attachmentLabel}>
-            <span aria-hidden="true">@</span>
-          </span>
-        ) : null}
-        <FolderChips folders={thread.folders} />
-      </td>
-      <td role="gridcell" class="row__date">{formatListDate(thread.date, { now, locale, timeZone })}</td>
-    </tr>
+    <RowShell
+      item={thread}
+      store={store}
+      tabbable={tabbable}
+      selected={selected}
+      dropActive={props.dropActive}
+      toggleSelected={props.toggleSelected}
+      registerRef={props.registerRef}
+      openKey={thread.key}
+      unread={thread.unread}
+      starred={thread.starred}
+      subject={thread.subject}
+      hasAttachment={thread.hasAttachment}
+      date={thread.date}
+      participants={participantLabel(thread.participants, thread.messageCount, me)}
+      chips={<FolderChips folders={thread.folders} />}
+      now={now}
+      locale={locale}
+      timeZone={timeZone}
+    />
   );
 }
 
@@ -266,8 +283,106 @@ function ThreadRow(props: {
 function MessageRow(props: {
   readonly message: MessageSummary;
 } & RowProps): JSX.Element {
-  const { message, store, me, now, locale, timeZone, tabbable, selected, registerRef } = props;
-  const className = [message.unread ? "row row--unread" : "row", selected ? "row--selected" : ""].filter((c) => c !== "").join(" ");
+  const { message, store, me, now, locale, timeZone, tabbable, selected } = props;
+  return (
+    <RowShell
+      item={message}
+      store={store}
+      tabbable={tabbable}
+      selected={selected}
+      dropActive={props.dropActive}
+      toggleSelected={props.toggleSelected}
+      registerRef={props.registerRef}
+      openKey={message.threadKey}
+      unread={message.unread}
+      starred={message.starred}
+      subject={message.subject}
+      hasAttachment={message.hasAttachment}
+      date={message.date}
+      participants={senderLabel(message.from, me)}
+      chips={<FolderChips folders={[message.folder]} />}
+      now={now}
+      locale={locale}
+      timeZone={timeZone}
+    />
+  );
+}
+
+/**
+ * RowShell is the one row body both shapes share (034, SPEC §15.3): a leading
+ * checkbox and star outside the open target, then participants, subject and
+ * date. Pointer hover (or focus) reveals Archive/Delete/Mark read-unread in
+ * place of the date; below 768 px those live in the toolbar instead (SPEC
+ * §15.9). The row is draggable and every inner control stops propagation, so
+ * none of them opens the conversation.
+ */
+function RowShell(props: {
+  readonly item: ThreadSummary | MessageSummary;
+  readonly store: ShellStore;
+  readonly tabbable: boolean;
+  readonly selected: boolean;
+  readonly dropActive: boolean;
+  readonly toggleSelected: () => void;
+  readonly registerRef: (el: HTMLElement | null) => void;
+  readonly openKey: string;
+  readonly unread: boolean;
+  readonly starred: boolean;
+  readonly subject: string;
+  readonly hasAttachment: boolean;
+  readonly date: string;
+  readonly participants: string;
+  readonly chips: JSX.Element | null;
+  readonly now: Date;
+  readonly locale: string;
+  readonly timeZone: string;
+}): JSX.Element {
+  const {
+    item,
+    store,
+    tabbable,
+    selected,
+    dropActive,
+    toggleSelected,
+    registerRef,
+    openKey,
+    unread,
+    starred,
+    subject,
+    hasAttachment,
+    date,
+    participants,
+    chips,
+    now,
+    locale,
+    timeZone,
+  } = props;
+  const [hovered, setHovered] = useState(false);
+  const deps = useDeps();
+  const narrow = store.narrow.value;
+  const className = [
+    "row",
+    unread ? "row--unread" : "",
+    selected ? "row--selected" : "",
+    dropActive ? "row--dragging" : "",
+    hovered ? "row--hover" : "",
+  ]
+    .filter((c) => c !== "")
+    .join(" ");
+
+  const key = rowKey(item);
+  const markOp = unread ? "mark_read" : "mark_unread";
+  const starOp = starred ? "unstar" : "star";
+  // In Trash/Spam Delete is permanent, exactly as the keyboard and narrow
+  // toolbar already treat it (034 review B6, SPEC §8.4/§15.4).
+  const destructive = store.route.value.view === "trash" || store.route.value.view === "spam";
+  const deleteOp = destructive ? "delete_forever" : "delete";
+  const deleteLabel = destructive ? strings.actions.deleteForever : strings.actions.delete;
+  const stop = (ev: Event): void => ev.stopPropagation();
+
+  const dragKeysForRow = (): Set<string> => {
+    // A selected row drags the whole selection; an unselected row drags itself.
+    return selected ? new Set(store.selection.value) : new Set([key]);
+  };
 
   return (
     <tr
@@ -276,25 +391,127 @@ function MessageRow(props: {
       role="row"
       tabIndex={rowAria(tabbable, selected).tabIndex}
       aria-selected={rowAria(tabbable, selected)["aria-selected"]}
-      data-unread={message.unread ? "true" : "false"}
-      onClick={() => openThread(store, message.threadKey)}
-      onFocus={() => store.setActiveRow(rowKey(message))}
+      data-unread={unread ? "true" : "false"}
+      onClick={() => openThread(store, openKey)}
+      onFocus={() => store.setActiveRow(key)}
+      onMouseOver={(ev: MouseEvent) => {
+        // Preact has no synthetic mouseenter; a relatedTarget inside the row
+        // means a child-to-child move, not a fresh enter (034).
+        if (ev.relatedTarget !== null && ev.currentTarget instanceof Node && ev.currentTarget.contains(ev.relatedTarget as Node)) {
+          return;
+        }
+
+        setHovered(true);
+        store.prefetch(openKey);
+      }}
+      onMouseOut={(ev: MouseEvent) => {
+        if (ev.relatedTarget !== null && ev.currentTarget instanceof Node && ev.currentTarget.contains(ev.relatedTarget as Node)) {
+          return;
+        }
+
+        setHovered(false);
+        store.cancelPrefetch();
+      }}
+      onBlur={() => setHovered(false)}
+      draggable
+      onDragStart={(ev: DragEvent) => {
+        const keys = dragKeysForRow();
+        if (ev.dataTransfer != null) {
+          ev.dataTransfer.effectAllowed = "move";
+          ev.dataTransfer.setData("application/x-velo-rows", JSON.stringify([...keys]));
+        }
+
+        store.beginDrag(keys);
+      }}
+      onDragEnd={() => store.endDrag()}
+      onKeyDown={(ev: KeyboardEvent) => {
+        // Esc clears an in-progress drag (034 plan §5).
+        if (ev.key === "Escape") {
+          store.endDrag();
+        }
+      }}
     >
+      <td role="gridcell" class="row__check">
+        <input
+          type="checkbox"
+          checked={selected}
+          aria-label={strings.shell.rowCheckbox.replace("{subject}", subject)}
+          onClick={stop}
+          onChange={() => toggleSelected()}
+        />
+      </td>
+      <td role="gridcell" class="row__star">
+        <button
+          type="button"
+          class={starred ? "row__star-button row__star-button--on" : "row__star-button"}
+          aria-label={starred ? strings.shell.unstarRow : strings.shell.starRow}
+          aria-pressed={starred}
+          onClick={(ev) => {
+            ev.stopPropagation();
+            void store.actOnRow(item, starOp);
+          }}
+        >
+          <span aria-hidden="true">{starred ? "★" : "☆"}</span>
+        </button>
+      </td>
       <td role="gridcell" class="row__participants">
-        {message.unread ? <span class="visually-hidden">{strings.shell.unreadLabel}: </span> : null}
-        {senderLabel(message.from, me)}
+        {unread ? <span class="visually-hidden">{strings.shell.unreadLabel}: </span> : null}
+        {participants}
       </td>
       <td role="gridcell" class="row__subject">
-        <span class="row__subject-text">{message.subject}</span>
-        <span class="row__snippet"> — {message.snippet}</span>
-        {message.hasAttachment ? (
+        <span class="row__subject-text">{subject}</span>
+        <span class="row__snippet"> — {item.snippet}</span>
+        {hasAttachment ? (
           <span class="row__attachment" aria-label={strings.shell.attachmentLabel} title={strings.shell.attachmentLabel}>
             <span aria-hidden="true">@</span>
           </span>
         ) : null}
-        <FolderChips folders={[message.folder]} />
+        {chips}
       </td>
-      <td role="gridcell" class="row__date">{formatListDate(message.date, { now, locale, timeZone })}</td>
+      <td role="gridcell" class="row__date">
+        <span class="row__date-text">{formatListDate(date, { now, locale, timeZone })}</span>
+        {!narrow ? (
+          <span class="row__hover-actions">
+            <button
+              type="button"
+              class="row__hover-action"
+              aria-label={strings.actions.archive}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                void store.actOnRow(item, "archive");
+              }}
+            >
+              <span aria-hidden="true">⇩</span>
+            </button>
+            <button
+              type="button"
+              class="row__hover-action"
+              aria-label={deleteLabel}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                if (destructive && !deps.confirm(strings.actions.confirmDelete)) {
+                  return;
+                }
+
+                void store.actOnRow(item, deleteOp);
+              }}
+            >
+              <span aria-hidden="true">✕</span>
+            </button>
+            <button
+              type="button"
+              class="row__hover-action"
+              aria-label={unread ? strings.actions.markRead : strings.actions.markUnread}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                void store.actOnRow(item, markOp);
+              }}
+            >
+              <span aria-hidden="true">{unread ? "✉" : "●"}</span>
+            </button>
+          </span>
+        ) : null}
+      </td>
     </tr>
   );
 }

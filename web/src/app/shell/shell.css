@@ -393,10 +393,146 @@
 }
 
 .row__date {
+  position: relative;
   text-align: right;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   color: var(--color-text-muted);
+}
+
+/* Row affordances (034, SPEC §15.3). The checkbox and star sit outside the
+ * open target; the hover controls replace the date without moving it. */
+.row__check,
+.row__star {
+  width: 1px;
+  padding-right: 0;
+}
+
+.row__star-button {
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  padding: 0 var(--space-1);
+}
+
+.row__star-button--on {
+  color: var(--color-accent);
+}
+
+.row__date-text {
+  display: inline-block;
+}
+
+.row__hover-actions {
+  display: none;
+  position: absolute;
+  inset-inline-end: var(--row-padding-x);
+  top: 50%;
+  transform: translateY(-50%);
+  gap: var(--space-1);
+}
+
+.row--hover .row__date-text,
+.row:focus-within .row__date-text {
+  visibility: hidden;
+}
+
+.row--hover .row__hover-actions,
+.row:focus-within .row__hover-actions {
+  display: inline-flex;
+}
+
+.row__hover-action {
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  padding: 0 var(--space-1);
+}
+
+/* Below 768 px the hover actions move into the toolbar (SPEC §15.9). */
+@media (max-width: 767px) {
+  .row__hover-actions {
+    display: none !important;
+  }
+}
+
+.row--dragging > td {
+  opacity: 0.4;
+}
+
+/* Drag and drop onto folders (034, SPEC §15.2). A target that accepts the
+ * current drag and the hovered one are both visibly marked, not by colour
+ * alone: the droppable node gets an outline, the hovered node a filled tint. */
+.nav__folder-node--droppable > .nav__link {
+  outline: 1px dashed var(--color-accent);
+  outline-offset: -1px;
+}
+
+.nav__folder-node--drop > .nav__link {
+  background: color-mix(in srgb, var(--color-accent) 18%, transparent);
+}
+
+/* The list toolbar (034, SPEC §15.2). */
+.list-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  font-size: 13px;
+}
+
+.list-toolbar__count {
+  font-weight: 600;
+}
+
+.list-toolbar__select {
+  position: relative;
+}
+
+.list-toolbar__button {
+  border: none;
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+}
+
+.list-toolbar__button:hover {
+  background: var(--color-chip-bg);
+}
+
+.list-toolbar__menu {
+  position: absolute;
+  z-index: 20;
+  top: 100%;
+  left: 0;
+  margin: 0;
+  padding: var(--space-1);
+  list-style: none;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  min-width: 140px;
+}
+
+.list-toolbar__menuitem {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+  padding: var(--space-1) var(--space-2);
+}
+
+.list-toolbar__menuitem:hover,
+.list-toolbar__menuitem:focus-visible {
+  background: var(--color-chip-bg);
 }
 
 .row__folder {

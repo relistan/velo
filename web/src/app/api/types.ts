@@ -352,6 +352,11 @@ export interface ThreadsQuery {
 export interface ThreadDetailQuery {
   readonly view: ViewKind;
   readonly folder?: number;
+  /**
+   * prefetch marks a non-mutating hover read (034, SPEC §15.1 P6): the server
+   * answers the conversation but skips mark-read-on-open.
+   */
+  readonly prefetch?: boolean;
 }
 
 /** The GET /api/threads answer: total plus one page of items. */

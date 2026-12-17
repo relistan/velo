@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hexops/autogold/v2"
@@ -201,6 +202,60 @@ func TestThreadDetailSubmitsMarkRead(t *testing.T) {
 	if len(jobs[0].MessageIDs) != 1 || jobs[0].MessageIDs[0] != unreadID {
 		t.Errorf("mark-read ids = %v, want only the unread row %d", jobs[0].MessageIDs, unreadID)
 	}
+}
+
+// TestThreadDetailPrefetchSkipsMarkRead proves a hover prefetch (034, SPEC
+// §15.1 P6) answers the conversation but submits no mark-read job, while a
+// genuine open of the same conversation still does.
+func TestThreadDetailPrefetchSkipsMarkRead(t *testing.T) {
+	t.Parallel()
+
+	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
+	workers := &fakeWorkers{}
+	h, c := newAPITestServer(t, accounts, workers)
+
+	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+	unreadID := seedDetailAPIMessage(t, c, inbox, 1, "p1@test", "Unread", nil, "none", 0)
+
+	// The mark-read submit runs on its own goroutine, so the absence of a job is
+	// only meaningful at a real quiescence point. synctest.Wait returns once every
+	// goroutine the handler started has finished or is durably blocked, which
+	// proves the prefetch submitted nothing without polling (TESTING §11.4).
+	synctest.Test(t, func(t *testing.T) {
+		rec := authedRequest(t, h, http.MethodGet, "/api/threads/keyp1@test?prefetch=1", "", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("prefetch status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+		}
+
+		var out threadDetailResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode prefetch body: %v", err)
+		}
+
+		if out.Key != "keyp1@test" || len(out.Messages) != 1 {
+			t.Errorf("prefetch body = %+v, want the conversation", out)
+		}
+
+		synctest.Wait()
+
+		if jobs := workers.submittedJobs(); len(jobs) != 0 {
+			t.Fatalf("prefetch submitted %+v, want no job", jobs)
+		}
+
+		// A genuine open still submits exactly one mark-read job.
+		rec = authedRequest(t, h, http.MethodGet, "/api/threads/keyp1@test", "", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("open status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+		}
+
+		synctest.Wait()
+
+		jobs := workers.submittedJobs()
+		if len(jobs) != 1 || jobs[0].Kind != worker.JobMarkRead ||
+			len(jobs[0].MessageIDs) != 1 || jobs[0].MessageIDs[0] != unreadID {
+			t.Fatalf("jobs = %+v, want one JobMarkRead for %d from the genuine open", jobs, unreadID)
+		}
+	})
 }
 
 // TestThreadDetailSpamViewIncludesSpamCopies proves a spam-view request includes
