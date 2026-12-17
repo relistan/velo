@@ -219,7 +219,7 @@ func (s *server) writeActionError(w http.ResponseWriter, r *http.Request, err er
 		errors.Is(err, mailbox.ErrNoDestination):
 		s.writeInvalidRequest(w, "That action isn't possible on this mailbox.")
 	default:
-		s.apiLogger().Error("api: action failed", "path", logPath(r.URL.Path), "error", err)
+		s.apiLogger().Error("api: action failed", userLogAttrs(r, "path", logPath(r.URL.Path), "error", err)...)
 		writeFailure(w, s.apiLogger(), Failure{
 			Status: http.StatusBadGateway, Code: "mail_server_error", Message: actionErrorText,
 		})

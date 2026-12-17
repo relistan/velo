@@ -11,6 +11,7 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -71,6 +72,10 @@ type StartParams struct {
 type Authenticated struct {
 	UserID   int64
 	Remember bool
+	// SessionHash is sha256(session id), the same fixed-size key the store holds
+	// the session under. The API keys its per-session rate limit with it, so the
+	// limiter never sees the raw cookie (SPEC §16, P2/P4).
+	SessionHash [sha256.Size]byte
 	// IMAPPassword decrypts and returns the session's IMAP password on demand.
 	IMAPPassword func() (string, error)
 	// SMTPPassword decrypts and returns the session's separate SMTP password on
@@ -306,10 +311,14 @@ func (m *Manager) refresh(
 
 // authenticated builds the result with on-demand decode hooks over vs.
 func (m *Manager) authenticated(vs vault.Session, row store.Session, cookie *Cookie) Authenticated {
+	var sessionHash [sha256.Size]byte
+	copy(sessionHash[:], vs.IDHash())
+
 	a := Authenticated{
-		UserID:    row.UserID,
-		Remember:  row.Remember,
-		NewCookie: cookie,
+		UserID:      row.UserID,
+		Remember:    row.Remember,
+		SessionHash: sessionHash,
+		NewCookie:   cookie,
 		IMAPPassword: func() (string, error) {
 			pt, err := vs.Open(row.IMAPSecret, vault.PurposeIMAP, row.UserID)
 			if err != nil {

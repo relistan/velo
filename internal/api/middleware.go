@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 // securityHeaders adds the SPEC.md §16 response headers to every response,
@@ -47,15 +49,91 @@ func requestLog(l *slog.Logger, clock Clock, next http.Handler) http.Handler {
 		start := clock.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 
+		// A per-request holder lets the auth edge record the user-key hash after
+		// the session resolves; this log line runs after the handler, so it can
+		// name the user without any handler having to thread the value back.
+		fields := &logFields{}
+		r = r.WithContext(context.WithValue(r.Context(), logFieldsKey{}, fields))
+
 		next.ServeHTTP(rec, r)
 
-		l.Info("http request",
+		attrs := []any{
 			"method", r.Method,
 			"path", logPath(r.URL.Path),
 			"status", rec.status,
 			"duration", clock.Now().Sub(start),
-		)
+		}
+		attrs = append(attrs, fields.attrs()...)
+
+		l.Info("http request", attrs...)
 	})
+}
+
+// logFieldsKey is the context key carrying the per-request log holder.
+type logFieldsKey struct{}
+
+// logFields is the mutable per-request record the middleware reads after the
+// handler returns: only a short user-key hash may be added (SPEC §16).
+type logFields struct {
+	mu       sync.Mutex
+	userHash string
+}
+
+// setUserHash records the request's short user-key hash for the request log.
+func (f *logFields) setUserHash(hash string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.userHash = hash
+}
+
+// attrs returns the extra slog attributes for the request, or nil.
+func (f *logFields) attrs() []any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.userHash == "" {
+		return nil
+	}
+
+	return []any{"user_hash", f.userHash}
+}
+
+// requestLogFields returns the current request's log holder, or nil.
+func requestLogFields(r *http.Request) *logFields {
+	f, _ := r.Context().Value(logFieldsKey{}).(*logFields)
+
+	return f
+}
+
+// userLogAttrs builds handler-error attributes that carry the authenticated
+// user's short key hash when the request has one, so post-auth errors can be
+// tied to a user without naming them (SPEC §16, P4).
+func userLogAttrs(r *http.Request, attrs ...any) []any {
+	f := requestLogFields(r)
+	if f == nil {
+		return attrs
+	}
+
+	f.mu.Lock()
+	hash := f.userHash
+	f.mu.Unlock()
+
+	if hash == "" {
+		return attrs
+	}
+
+	return append(attrs, "user_hash", hash)
+}
+
+// userHashPrefix shortens a user-key hash to the 12 hex characters the worker
+// logs, so the API and worker name the same user the same way (SPEC §16).
+func userHashPrefix(hash string) string {
+	if len(hash) > 12 {
+		return hash[:12]
+	}
+
+	return hash
 }
 
 // senderPathPrefix is the route family whose {addr} segment carries a

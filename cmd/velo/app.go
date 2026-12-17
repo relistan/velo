@@ -328,6 +328,7 @@ func (a *app) edgeDeps(clock api.Clock, logger *slog.Logger) api.Deps {
 		UploadMaxBytes:     int64(a.cfg.Limits.AttachmentMB) << 20,
 		Rand:               random.Reader(),
 		DefaultSMTP:        a.defaultSMTP(),
+		Limiter:            a.limiter,
 	}
 }
 

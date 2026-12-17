@@ -633,7 +633,7 @@ func (s *server) writeDraftError(w http.ResponseWriter, r *http.Request, err err
 			Message: "This draft is too large to save (" + sizePair(limit, actual) + ").",
 		})
 	default:
-		s.apiLogger().Error("api: draft save failed", "path", logPath(r.URL.Path), "error", err)
+		s.apiLogger().Error("api: draft save failed", userLogAttrs(r, "path", logPath(r.URL.Path), "error", err)...)
 		writeFailure(w, s.apiLogger(), Failure{
 			Status: http.StatusBadGateway, Code: "mail_server_error",
 			Message: "The mail server couldn't save that draft. Please try again.",

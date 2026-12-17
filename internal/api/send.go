@@ -412,7 +412,7 @@ func (s *server) writeSendError(w http.ResponseWriter, r *http.Request, err erro
 			Message: "This message is too large to send (" + sizePair(limit, actual) + ").",
 		})
 	default:
-		s.apiLogger().Error("api: send failed", "path", logPath(r.URL.Path), "error", err)
+		s.apiLogger().Error("api: send failed", userLogAttrs(r, "path", logPath(r.URL.Path), "error", err)...)
 		writeFailure(w, s.apiLogger(), Failure{
 			Status: http.StatusBadGateway, Code: "mail_server_error",
 			Message: "The mail server couldn't send this message. It's still in Drafts.",

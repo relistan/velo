@@ -81,6 +81,10 @@ func errUnavailable() htmlError {
 	return htmlError{http.StatusInternalServerError, "unavailable", "Something went wrong on Velo's side."}
 }
 
+func errRateLimited() htmlError {
+	return htmlError{http.StatusTooManyRequests, "rate-limited", "You're loading messages too quickly. Please slow down and try again."}
+}
+
 func errMethodNotAllowed() htmlError {
 	return htmlError{http.StatusMethodNotAllowed, "unavailable", "That method isn't allowed here."}
 }
@@ -369,12 +373,23 @@ func (s *server) htmlAuthenticate(
 		setSessionCookie(w, *authed.NewCookie)
 	}
 
+	// The iframe path carries the §16 per-session limit too, answered as an HTML
+	// document rather than JSON (the frame cannot read JSON). It runs before the
+	// user load and worker Ensure, so a refused request touches neither.
+	if s.deps.Limiter != nil && !s.deps.Limiter.AdmitSession(authed.SessionHash) {
+		s.writeHTMLDocument(w, r, errRateLimited())
+
+		return store.User{}, auth.Authenticated{}, false
+	}
+
 	user, err := s.deps.Accounts.UserByID(r.Context(), authed.UserID)
 	if err != nil {
 		s.writeHTMLDocument(w, r, errUnavailable())
 
 		return store.User{}, auth.Authenticated{}, false
 	}
+
+	s.setLogUserHash(r, user)
 
 	if err := s.deps.Workers.Ensure(r.Context(), s.startParams(user, authed)); err != nil &&
 		!errors.Is(err, worker.ErrClosed) {

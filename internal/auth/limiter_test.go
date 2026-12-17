@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/sha256"
 	"net/netip"
 	"sync"
 	"testing"
@@ -344,6 +345,159 @@ func TestAdmitRequestDisabled(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		if d := l.AdmitRequest(client); d != Allow {
 			t.Fatalf("request %d = %v, want Allow (disabled window)", i+1, d)
+		}
+	}
+}
+
+// sessionKey builds a deterministic session key for the per-session limiter.
+func sessionKey(b byte) [sha256.Size]byte {
+	var k [sha256.Size]byte
+	for i := range k {
+		k[i] = b
+	}
+
+	return k
+}
+
+// sessionLimits is the SPEC §16 per-session allowance: 50 requests/s, bursts of
+// 100.
+func sessionLimits() Limits {
+	l := testLimits()
+	l.SessionRate = 50
+	l.SessionBurst = 100
+
+	return l
+}
+
+// TestSessionLimiterAllowsBurstThenRefuses proves the first burst of 100 is
+// allowed and the next request in the same instant is refused.
+func TestSessionLimiterAllowsBurstThenRefuses(t *testing.T) {
+	t.Parallel()
+
+	clock := testsupport.NewClock(t)
+	l := NewLimiter(clock, sessionLimits())
+	key := sessionKey(0x01)
+
+	for i := 0; i < 100; i++ {
+		if !l.AdmitSession(key) {
+			t.Fatalf("request %d = refused, want allowed within the burst", i+1)
+		}
+	}
+
+	if l.AdmitSession(key) {
+		t.Error("101st request in the same instant = allowed, want refused")
+	}
+}
+
+// TestSessionLimiterRefills proves a drained bucket stays drained until the
+// clock advances, then refills exactly at the sustained rate.
+func TestSessionLimiterRefills(t *testing.T) {
+	t.Parallel()
+
+	clock := testsupport.NewClock(t)
+	l := NewLimiter(clock, sessionLimits())
+	key := sessionKey(0x02)
+
+	for i := 0; i < 100; i++ {
+		l.AdmitSession(key)
+	}
+
+	if l.AdmitSession(key) {
+		t.Fatal("drained bucket allowed a request with no time passing")
+	}
+
+	// 200 ms at 50/s refills exactly 10 tokens.
+	clock.Advance(200 * time.Millisecond)
+
+	for i := 0; i < 10; i++ {
+		if !l.AdmitSession(key) {
+			t.Fatalf("refilled request %d = refused, want allowed", i+1)
+		}
+	}
+
+	if l.AdmitSession(key) {
+		t.Error("11th refilled request = allowed, want refused (only 10 refilled)")
+	}
+
+	// The bucket never refills beyond its burst.
+	clock.Advance(time.Hour)
+
+	for i := 0; i < 100; i++ {
+		if !l.AdmitSession(key) {
+			t.Fatalf("post-hour request %d = refused, want allowed up to the burst", i+1)
+		}
+	}
+
+	if l.AdmitSession(key) {
+		t.Error("post-hour 101st request = allowed, want refused (burst is the cap)")
+	}
+}
+
+// TestSessionLimiterPerSessionIsolation proves one session's exhaustion never
+// refuses another session, including a second session of the same user.
+func TestSessionLimiterPerSessionIsolation(t *testing.T) {
+	t.Parallel()
+
+	clock := testsupport.NewClock(t)
+	l := NewLimiter(clock, sessionLimits())
+	exhausted := sessionKey(0x03)
+	other := sessionKey(0x04)
+
+	for i := 0; i < 101; i++ {
+		l.AdmitSession(exhausted)
+	}
+
+	if l.AdmitSession(exhausted) {
+		t.Fatal("exhausted session = allowed, want refused")
+	}
+
+	if !l.AdmitSession(other) {
+		t.Error("a different session = refused, want allowed (independent buckets)")
+	}
+}
+
+// TestSessionLimiterSweep proves Sweep drops a bucket that has had long enough to
+// refill to full, and keeps a recently used one.
+func TestSessionLimiterSweep(t *testing.T) {
+	t.Parallel()
+
+	clock := testsupport.NewClock(t)
+	l := NewLimiter(clock, sessionLimits())
+	stale := sessionKey(0x05)
+	fresh := sessionKey(0x06)
+
+	l.AdmitSession(stale)
+
+	// Two seconds fully refills a 100/50 bucket; keep the fresh one recent.
+	clock.Advance(2 * time.Second)
+	l.AdmitSession(fresh)
+
+	l.Sweep(clock.Now())
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if _, ok := l.sessions[stale]; ok {
+		t.Error("Sweep kept a fully refilled session bucket")
+	}
+
+	if _, ok := l.sessions[fresh]; !ok {
+		t.Error("Sweep dropped a just-used session bucket")
+	}
+}
+
+// TestSessionLimiterDisabled proves a zero rate disables the allowance, so the
+// sign-in-only limits stay usable without a bucket.
+func TestSessionLimiterDisabled(t *testing.T) {
+	t.Parallel()
+
+	clock := testsupport.NewClock(t)
+	l := NewLimiter(clock, testLimits())
+	key := sessionKey(0x07)
+
+	for i := 0; i < 1000; i++ {
+		if !l.AdmitSession(key) {
+			t.Fatalf("request %d = refused with a disabled session allowance", i+1)
 		}
 	}
 }

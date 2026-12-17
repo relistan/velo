@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,7 +28,9 @@ type fakeAuth struct {
 	userID int64
 	// newCookie, when set, is re-minted on the next Authenticate.
 	newCookie *auth.Cookie
-	calls     int
+	// sessionHash is the fixed-size session key the edge rate-limits with (035).
+	sessionHash [sha256.Size]byte
+	calls       int
 	// smtpSet scripts whether the session reports a separate SMTP password; the
 	// credentials pair records its change here (025).
 	smtpSet          bool
@@ -48,6 +51,7 @@ func (f *fakeAuth) Authenticate(_ context.Context, raw string) (auth.Authenticat
 	sess := auth.Authenticated{
 		UserID:             f.userID,
 		Remember:           f.newCookie != nil,
+		SessionHash:        f.sessionHash,
 		IMAPPassword:       func() (string, error) { return "canary-password", nil },
 		SMTPPassword:       func() (string, error) { return "", nil },
 		SMTPCredentialsSet: f.smtpSet,

@@ -806,3 +806,84 @@ type MessageCopy struct {
 	Role     string
 	UID      uint32
 }
+
+// RebaseRowIDs shifts every folder, thread and message row id by delta (a
+// positive offset) and rewrites the foreign keys that point at them: a folder's
+// parent, a message's folder and thread, a thread ref's thread, and a body's or
+// part's message row. It exists for the integration isolation sweep: two caches
+// seeded identically both mint row id 1, so a replayed "foreign" id would
+// silently be the caller's own row. Rebasing one user's cache into a disjoint
+// range makes a replayed id genuinely absent from the caller's cache (SPEC §19,
+// P4). It is a test seam, not part of normal use.
+func (c *Cache) RebaseRowIDs(ctx context.Context, delta int64) error {
+	if delta <= 0 {
+		return nil
+	}
+
+	// Foreign keys are enforced per statement, and no single shift order keeps
+	// every reference valid mid-way. defer_foreign_keys postpones the checks to
+	// COMMIT, by which point every column is consistent again; the pragma is
+	// per-connection and transaction-scoped, so it runs on a dedicated conn.
+	conn, err := c.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("store: rebase ids: %w", err)
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	if _, err := conn.ExecContext(ctx, "PRAGMA defer_foreign_keys = ON"); err != nil {
+		return fmt.Errorf("store: rebase ids: defer foreign keys: %w", err)
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: rebase ids: begin: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	steps := []struct {
+		sql  string
+		args []any
+	}{
+		{"UPDATE parts SET message_rowid = message_rowid + ?", []any{delta}},
+		{"UPDATE bodies SET message_rowid = message_rowid + ?", []any{delta}},
+		{"UPDATE thread_refs SET thread_id = thread_id + ?", []any{delta}},
+		{"UPDATE messages SET folder_id = folder_id + ?, thread_id = thread_id + ? WHERE thread_id IS NOT NULL", []any{delta, delta}},
+		{"UPDATE messages SET folder_id = folder_id + ? WHERE thread_id IS NULL", []any{delta}},
+		{"UPDATE folders SET parent_id = parent_id + ? WHERE parent_id IS NOT NULL", []any{delta}},
+		{"UPDATE messages SET id = id + ?", []any{delta}},
+		{"UPDATE threads SET id = id + ?", []any{delta}},
+		{"UPDATE folders SET id = id + ?", []any{delta}},
+		// messages.id is message_fts's rowid but not one of the columns the
+		// messages_au trigger watches, so the shift above re-indexes nothing:
+		// the old rowids would survive and the new ones would be missing. Rebuild
+		// the contentless index in the same transaction so every match still
+		// resolves to the shifted id (SPEC §9.2, plan 035 B1). Body text comes
+		// from bodies for the same reason the triggers read it.
+		{"DELETE FROM message_fts", nil},
+		{`
+			INSERT INTO message_fts(rowid, subject, from_text, to_text, body)
+			SELECT m.id,
+				COALESCE(m.subject, ''),
+				COALESCE(m.from_name, '') || ' ' || COALESCE(m.from_addr, ''),
+				COALESCE((SELECT group_concat(
+					COALESCE(json_extract(j.value, '$.name'), '') || ' ' ||
+					COALESCE(json_extract(j.value, '$.addr'), ''), ' ')
+					FROM json_each(CASE WHEN json_valid(m.to_json) THEN m.to_json ELSE '[]' END) AS j), ''),
+				COALESCE((SELECT text FROM bodies WHERE message_rowid = m.id), '')
+			FROM messages m`, nil},
+	}
+
+	for _, step := range steps {
+		if _, err := tx.ExecContext(ctx, step.sql, step.args...); err != nil {
+			return fmt.Errorf("store: rebase ids: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit rebase ids: %w", err)
+	}
+
+	return nil
+}

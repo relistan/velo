@@ -107,6 +107,13 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request) (*http.Req
 		setSessionCookie(w, *authed.NewCookie)
 	}
 
+	// The §16 per-session allowance is checked after the session resolves and
+	// before the user row loads, so a refused request starts no worker and reads
+	// no cache. It is counted once per request; SSE is one request, not a frame.
+	if !s.admitSession(w, r, authed) {
+		return nil, false
+	}
+
 	user, err := s.deps.Accounts.UserByID(r.Context(), authed.UserID)
 	if err != nil {
 		s.deps.Logger.Error("api: load user for session", "error", err)
@@ -117,6 +124,8 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request) (*http.Req
 
 		return nil, false
 	}
+
+	s.setLogUserHash(r, user)
 
 	params := s.startParams(user, authed)
 
@@ -182,6 +191,32 @@ func (s *server) writeSignedOut(w http.ResponseWriter, r *http.Request) {
 		Status: http.StatusUnauthorized, Code: "signed_out",
 		Message: "You're signed out. Please sign in again.",
 	})
+}
+
+// setLogUserHash records the resolved user's short key hash on the request log
+// holder, so the request line and any post-auth error log name the user without
+// revealing who they are (SPEC §16, P4).
+func (s *server) setLogUserHash(r *http.Request, user store.User) {
+	if fields := requestLogFields(r); fields != nil {
+		fields.setUserHash(userHashPrefix(user.Key.Hash().String()))
+	}
+}
+
+// admitSession enforces the §16 per-session rate limit for one authenticated
+// request, writing the 429 envelope on refusal and reporting whether the request
+// may proceed. It runs before the user row is read, so a refused request starts
+// no worker and touches no cache.
+func (s *server) admitSession(w http.ResponseWriter, r *http.Request, authed auth.Authenticated) bool {
+	if s.deps.Limiter != nil && !s.deps.Limiter.AdmitSession(authed.SessionHash) {
+		writeFailure(w, s.deps.Logger, Failure{
+			Status: http.StatusTooManyRequests, Code: "rate_limited",
+			Message: "You're sending requests too quickly. Please slow down and try again.",
+		})
+
+		return false
+	}
+
+	return true
 }
 
 // openReadCache opens the user's cache read-only for one request (013, plan

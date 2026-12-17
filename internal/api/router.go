@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -81,6 +82,17 @@ type Deps struct {
 	// DefaultSMTP is the operator's submission endpoint, used when a user row
 	// carries none (025, SPEC §5.6, §12.3). The API never reads config.
 	DefaultSMTP smtpc.Config
+	// Limiter enforces the §16 per-session API rate limit (50 req/s, burst 100)
+	// on every authenticated request. nil refuses no request, so unit tests that
+	// do not care about limits need not build one; cmd/velo always injects it.
+	Limiter SessionLimiter
+}
+
+// SessionLimiter is the slice of *auth.Limiter the edge needs: one allowance
+// check keyed by a fixed-size session hash (SPEC §16). It is an interface so a
+// test can build one with a small burst and a fake clock.
+type SessionLimiter interface {
+	AdmitSession(key [sha256.Size]byte) bool
 }
 
 // server is the assembled HTTP edge.

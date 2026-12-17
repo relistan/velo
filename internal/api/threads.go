@@ -413,7 +413,7 @@ func (s *server) writeSyncing(w http.ResponseWriter, r *http.Request) {
 
 // writeInternal logs and writes the 500 internal envelope.
 func (s *server) writeInternal(w http.ResponseWriter, r *http.Request, err error) {
-	s.apiLogger().Error("api: request failed", "path", logPath(r.URL.Path), "error", err)
+	s.apiLogger().Error("api: request failed", userLogAttrs(r, "path", logPath(r.URL.Path), "error", err)...)
 	writeFailure(w, s.apiLogger(), Failure{
 		Status: http.StatusInternalServerError, Code: "internal",
 		Message: "Something went wrong on Velo's side.",
