@@ -61,6 +61,8 @@
   --color-text: var(--neutral-900);
   --color-text-muted: var(--neutral-700);
   --color-border: var(--neutral-500);
+  /* Decorative hairlines between rows and panes; not a control boundary. */
+  --color-divider: var(--neutral-200);
   --color-accent: #0b57d0;
   --color-accent-text: var(--neutral-0);
   --color-accent-muted: #dbe7fb;
@@ -122,6 +124,7 @@
   --color-text: var(--neutral-900);
   --color-text-muted: var(--neutral-700);
   --color-border: var(--neutral-500);
+  --color-divider: var(--neutral-200);
   --color-accent: #8ab4ff;
   --color-accent-text: #0b1b33;
   --color-accent-muted: #23324a;

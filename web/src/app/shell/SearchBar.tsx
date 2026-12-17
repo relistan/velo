@@ -1,4 +1,5 @@
 import type { JSX } from "preact";
+import { Icon } from "../../design/IconSprite";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Clock } from "../clock";
 import { formatRoute } from "../router/routes";
@@ -79,7 +80,7 @@ export function SearchBar({ store, clock }: { readonly store: ShellStore; readon
         aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}
       >
-        <span aria-hidden="true">▾</span>
+        <Icon name="caret" />
       </button>
       {expanded ? (
         <SearchForm

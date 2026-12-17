@@ -1,4 +1,5 @@
 import type { JSX } from "preact";
+import { Icon } from "../../design/IconSprite";
 import { useState } from "preact/hooks";
 import type { SessionResponse } from "../api/types";
 import type { Clock } from "../clock";
@@ -36,7 +37,7 @@ export function TopBar({
         aria-controls="velo-nav"
         onClick={() => store.toggleNav()}
       >
-        <span aria-hidden="true">≡</span>
+        <Icon name="menu" />
       </button>
       <span class="topbar__wordmark">{strings.appName}</span>
       <SearchBar store={store} clock={clock} />
@@ -48,7 +49,7 @@ export function TopBar({
         title={shortcutTooltip(strings.keyboard.helpButton, "help")}
         onClick={() => store.openHelp()}
       >
-        <span aria-hidden="true">?</span>
+        <Icon name="help" />
       </button>
       <button
         type="button"
@@ -56,7 +57,7 @@ export function TopBar({
         aria-label={strings.settings.title}
         onClick={() => void store.showRoute({ view: "settings", tab: "general", page: 1 })}
       >
-        <span aria-hidden="true">⚙</span>
+        <Icon name="settings" />
       </button>
       <div class="topbar__account">
         <button

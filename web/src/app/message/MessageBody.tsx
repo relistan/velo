@@ -26,6 +26,33 @@ export interface MessageBodyProps {
   readonly onSignedOut?: () => void;
 }
 
+/**
+ * fitFrame sizes the iframe to its document so the message reads as part of the
+ * page instead of a scroll box inside it. The frame is same-origin, so the
+ * parent can measure the document and watch it grow as images load or a quote
+ * is unfolded; the observer dies with the frame's window on the next load.
+ */
+function fitFrame(frame: HTMLIFrameElement | null, doc: Document): void {
+  if (frame === null) {
+    return;
+  }
+
+  const fit = (): void => {
+    const height = Math.ceil(doc.documentElement.getBoundingClientRect().height);
+    if (height > 0) {
+      frame.style.height = `${height}px`;
+    }
+  };
+
+  fit();
+
+  const Observer = (frame.contentWindow as (Window & { ResizeObserver?: typeof ResizeObserver }) | null)
+    ?.ResizeObserver;
+  if (Observer !== undefined) {
+    new Observer(fit).observe(doc.documentElement);
+  }
+}
+
 /** MessageBody is the sandboxed body frame plus its consent banner. */
 export function MessageBody(props: MessageBodyProps): JSX.Element {
   const { api, imagesSetting, messageId, sender, onSignedOut } = props;
@@ -59,6 +86,7 @@ export function MessageBody(props: MessageBodyProps): JSX.Element {
     }
 
     setHidden(consent === "hidden" ? hiddenImageCount(doc) : 0);
+    fitFrame(frameRef.current, doc);
   }, [consent]);
 
   const onLoad = (): void => {
@@ -118,6 +146,7 @@ export function MessageBody(props: MessageBodyProps): JSX.Element {
         class="message-body__frame"
         title={strings.message.iframeTitle}
         sandbox={frameSandbox}
+        scrolling="no"
         referrerPolicy="no-referrer"
         src={src}
         onLoad={onLoad}

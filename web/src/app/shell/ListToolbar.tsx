@@ -4,6 +4,7 @@ import type { MessageSummary, ThreadSummary } from "../api/types";
 import { useDeps } from "../deps";
 import { formatCount } from "../format";
 import { strings } from "../strings";
+import { Icon, type IconName } from "../../design/IconSprite";
 import { rowKey } from "../keyboard/selection";
 import type { SelectFilter } from "../keyboard/commands";
 import type { ShellStore } from "./store";
@@ -72,78 +73,84 @@ export function ListToolbar({ store, items, locale }: ListToolbarProps): JSX.Ele
     }
   };
 
+  const allSelected = items.length > 0 && items.every((item) => selection.has(rowKey(item)));
+
+  /** iconButton is one toolbar action: icon only, named by aria-label and tooltip. */
+  const iconButton = (icon: IconName, label: string, onClick: () => void): JSX.Element => (
+    <button type="button" class="list-toolbar__icon" aria-label={label} title={label} onClick={onClick}>
+      <Icon name={icon} />
+    </button>
+  );
+
   return (
     <div class="list-toolbar" role="toolbar" aria-label={strings.shell.listLabel}>
+      <div class="list-toolbar__select">
+        <input
+          type="checkbox"
+          class="list-toolbar__check"
+          aria-label={strings.shell.selectAllCheckbox}
+          checked={allSelected}
+          ref={(el) => {
+            if (el !== null) {
+              el.indeterminate = count > 0 && !allSelected;
+            }
+          }}
+          onChange={() => store.selectFilter(count > 0 ? "none" : "all")}
+        />
+        <button
+          type="button"
+          class="list-toolbar__icon list-toolbar__select-toggle"
+          aria-label={strings.shell.selectLabel}
+          title={strings.shell.selectMenuLabel}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen(!menuOpen)}
+        >
+          <Icon name="caret" />
+        </button>
+        {menuOpen ? (
+          <ul class="list-toolbar__menu" role="menu" aria-label={strings.shell.selectMenuLabel}>
+            {selectFilters.map(({ filter, label }) => (
+              <li key={filter} role="none">
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="list-toolbar__menuitem"
+                  onClick={() => {
+                    store.selectFilter(filter);
+                    setMenuOpen(false);
+                  }}
+                >
+                  {label}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
       {count > 0 ? (
         <>
           <span class="list-toolbar__count" aria-live="polite">
             {strings.shell.selectionCount.replace("{count}", formatCount(count, locale))}
           </span>
-          <button type="button" class="list-toolbar__button" onClick={() => run("archive")}>
-            {strings.actions.archive}
-          </button>
-          <button type="button" class="list-toolbar__button" onClick={() => run("report_spam")}>
-            {strings.actions.reportSpamLabel}
-          </button>
-          <button type="button" class="list-toolbar__button" onClick={onDelete}>
-            {destructive ? strings.actions.deleteForever : strings.actions.delete}
-          </button>
-          <button type="button" class="list-toolbar__button" onClick={() => run(markOp)}>
-            {markLabel}
-          </button>
-          <button type="button" class="list-toolbar__button" onClick={() => store.openPicker("move")}>
-            {strings.actions.moveTo}
-          </button>
-          <button type="button" class="list-toolbar__button" onClick={() => store.clearSelection()}>
-            {strings.shell.clearSelection}
-          </button>
+          <span class="list-toolbar__divider" aria-hidden="true" />
+          {iconButton("archive", strings.actions.archive, () => run("archive"))}
+          {iconButton("spam", strings.actions.reportSpamLabel, () => run("report_spam"))}
+          {iconButton("delete", destructive ? strings.actions.deleteForever : strings.actions.delete, onDelete)}
+          <span class="list-toolbar__divider" aria-hidden="true" />
+          {iconButton(markOp === "mark_read" ? "mailOpen" : "mail", markLabel, () => run(markOp))}
+          {iconButton("move", strings.actions.moveTo, () => store.openPicker("move"))}
+          <span class="list-toolbar__spacer" />
+          {iconButton("close", strings.shell.clearSelection, () => store.clearSelection())}
         </>
       ) : (
         <>
-          <div class="list-toolbar__select">
-            <button
-              type="button"
-              class="list-toolbar__button list-toolbar__select-toggle"
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen(!menuOpen)}
-            >
-              {strings.shell.selectLabel}
-            </button>
-            {menuOpen ? (
-              <ul class="list-toolbar__menu" role="menu" aria-label={strings.shell.selectMenuLabel}>
-                {selectFilters.map(({ filter, label }) => (
-                  <li key={filter} role="none">
-                    <button
-                      type="button"
-                      role="menuitem"
-                      class="list-toolbar__menuitem"
-                      onClick={() => {
-                        store.selectFilter(filter);
-                        setMenuOpen(false);
-                      }}
-                    >
-                      {label}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </div>
-          <button type="button" class="list-toolbar__button" onClick={() => void store.refresh()}>
-            {strings.shell.refresh}
-          </button>
+          {iconButton("refresh", strings.shell.refresh, () => void store.refresh())}
           {narrow ? (
             <div class="list-toolbar__hover-actions" role="group" aria-label={strings.actions.toolbarLabel}>
-              <button type="button" class="list-toolbar__button" onClick={() => actOnHovered("archive")}>
-                {strings.actions.archive}
-              </button>
-              <button type="button" class="list-toolbar__button" onClick={onDelete}>
-                {destructive ? strings.actions.deleteForever : strings.actions.delete}
-              </button>
-              <button type="button" class="list-toolbar__button" onClick={() => actOnHovered(rowMarkOp)}>
-                {rowMarkLabel}
-              </button>
+              {iconButton("archive", strings.actions.archive, () => actOnHovered("archive"))}
+              {iconButton("delete", destructive ? strings.actions.deleteForever : strings.actions.delete, onDelete)}
+              {iconButton(rowMarkOp === "mark_read" ? "mailOpen" : "mail", rowMarkLabel, () => actOnHovered(rowMarkOp))}
             </div>
           ) : null}
         </>

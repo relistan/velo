@@ -1,4 +1,5 @@
 import type { JSX } from "preact";
+import { Icon, type IconName } from "../../design/IconSprite";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { FolderSummary } from "../api/types";
 import { strings } from "../strings";
@@ -13,15 +14,15 @@ import type { RoleView, Route } from "../router/routes";
 // and the rail's glyphs never stand alone (each link keeps `aria-label`).
 const roleViews: readonly RoleView[] = ["inbox", "starred", "sent", "drafts", "all", "spam", "trash"];
 
-/** monogram is the rail glyph for a view: a stable letter, no icon font (plan §3.4). */
-const monograms: Record<RoleView, string> = {
-  inbox: "I",
-  starred: "S",
-  sent: "T",
-  drafts: "D",
-  all: "A",
-  spam: "!",
-  trash: "X",
+/** viewIcons is the glyph for each role view, shown beside its label and alone on the rail. */
+const viewIcons: Record<RoleView, IconName> = {
+  inbox: "inbox",
+  starred: "starOutline",
+  sent: "send",
+  drafts: "draft",
+  all: "allMail",
+  spam: "spam",
+  trash: "delete",
 };
 
 export function Navigation({ store }: { readonly store: ShellStore }): JSX.Element {
@@ -91,7 +92,7 @@ export function Navigation({ store }: { readonly store: ShellStore }): JSX.Eleme
       >
         <button type="button" class="nav__compose" onClick={() => go(store, () => store.openCompose())}>
           <span class="nav__compose-glyph" aria-hidden="true">
-            ✎
+            <Icon name="edit" />
           </span>
           <span class="nav__compose-label">{strings.compose.title}</span>
         </button>
@@ -100,7 +101,7 @@ export function Navigation({ store }: { readonly store: ShellStore }): JSX.Eleme
             <li key={view}>
               <NavLink
                 label={strings.shell.views[view]}
-                glyph={monograms[view]}
+                glyph={viewIcons[view]}
                 route={{ view, page: 1 }}
                 current={store.route.value.view === view}
                 count={roleCount(view, store.folders.value?.folders ?? [])}
@@ -337,7 +338,7 @@ function FolderSection({ store }: { readonly store: ShellStore }): JSX.Element |
 /** NavLink is one role-view link with optional count and its rail glyph. */
 function NavLink(props: {
   readonly label: string;
-  readonly glyph?: string;
+  readonly glyph?: IconName;
   readonly route: Route;
   readonly current: boolean;
   readonly count: number;
@@ -357,7 +358,7 @@ function NavLink(props: {
     >
       {props.glyph !== undefined ? (
         <span class="nav__glyph" aria-hidden="true">
-          {props.glyph}
+          <Icon name={props.glyph} />
         </span>
       ) : null}
       <span class="nav__label">{props.label}</span>

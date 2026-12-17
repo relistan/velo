@@ -1,4 +1,5 @@
 import type { JSX } from "preact";
+import { Icon } from "../../design/IconSprite";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type {
   MessageSummary,
@@ -460,7 +461,7 @@ function RowShell(props: {
             void store.actOnRow(item, starOp);
           }}
         >
-          <span aria-hidden="true">{starred ? "★" : "☆"}</span>
+          <Icon name={starred ? "star" : "starOutline"} />
         </button>
       </td>
       <td role="gridcell" class="row__participants">
@@ -468,14 +469,14 @@ function RowShell(props: {
         {participants}
       </td>
       <td role="gridcell" class="row__subject">
+        {chips}
         <span class="row__subject-text">{subject}</span>
         <span class="row__snippet"> — {item.snippet}</span>
         {hasAttachment ? (
           <span class="row__attachment" aria-label={strings.shell.attachmentLabel} title={strings.shell.attachmentLabel}>
-            <span aria-hidden="true">@</span>
+            <Icon name="attach" size={16} />
           </span>
         ) : null}
-        {chips}
       </td>
       <td role="gridcell" class="row__date">
         <span class="row__date-text">{formatListDate(date, { now, locale, timeZone })}</span>
@@ -485,17 +486,19 @@ function RowShell(props: {
               type="button"
               class="row__hover-action"
               aria-label={strings.actions.archive}
+              title={strings.actions.archive}
               onClick={(ev) => {
                 ev.stopPropagation();
                 void store.actOnRow(item, "archive");
               }}
             >
-              <span aria-hidden="true">⇩</span>
+              <Icon name="archive" size={18} />
             </button>
             <button
               type="button"
               class="row__hover-action"
               aria-label={deleteLabel}
+              title={deleteLabel}
               onClick={(ev) => {
                 ev.stopPropagation();
                 if (destructive && !deps.confirm(strings.actions.confirmDelete)) {
@@ -505,18 +508,19 @@ function RowShell(props: {
                 void store.actOnRow(item, deleteOp);
               }}
             >
-              <span aria-hidden="true">✕</span>
+              <Icon name="delete" size={18} />
             </button>
             <button
               type="button"
               class="row__hover-action"
               aria-label={unread ? strings.actions.markRead : strings.actions.markUnread}
+              title={unread ? strings.actions.markRead : strings.actions.markUnread}
               onClick={(ev) => {
                 ev.stopPropagation();
                 void store.actOnRow(item, markOp);
               }}
             >
-              <span aria-hidden="true">{unread ? "✉" : "●"}</span>
+              <Icon name={unread ? "mailOpen" : "mail"} size={18} />
             </button>
           </span>
         ) : null}

@@ -1,9 +1,14 @@
 /* The signed-in shell's minimal layout (014, SPEC §15.1). Typography and colour
  * come from the design tokens; the full density/dark/responsive pass is 033. */
+/* The shell is exactly one viewport tall and never scrolls itself: the top bar
+ * stays put and the navigation and the main pane each scroll on their own, as in
+ * Gmail. */
 .shell {
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
 }
 
 .topbar {
@@ -11,49 +16,56 @@
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-2) var(--space-4);
-  border-bottom: 1px solid var(--color-border);
+  background: var(--color-bg);
 }
 
-.topbar__menu {
+.icon {
+  flex: none;
+  display: block;
+}
+
+.topbar__menu,
+.topbar__help,
+.topbar__settings,
+.searchbar__toggle {
   border: none;
   background: transparent;
-  font-size: 18px;
-  line-height: 1;
+  color: var(--color-text-muted);
   cursor: pointer;
-  padding: var(--space-1);
-  min-width: 24px;
-  min-height: 24px;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: var(--radius-pill);
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 
-.topbar__wordmark {
-  font-weight: 700;
-  font-size: 18px;
+.topbar__menu:hover,
+.topbar__help:hover,
+.topbar__settings:hover,
+.searchbar__toggle:hover {
+  background: var(--color-surface-muted);
   color: var(--color-text);
+}
+
+.topbar__wordmark {
+  font-weight: 600;
+  font-size: 22px;
+  letter-spacing: -0.01em;
+  color: var(--color-accent);
+  margin-right: var(--space-4);
 }
 
 .topbar__account {
   margin-left: auto;
+  font-size: var(--text-sm);
   color: var(--color-text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 40vw;
   position: relative;
-}
-
-.topbar__settings {
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  padding: var(--space-1);
-  min-width: 24px;
-  min-height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .topbar__account-button {
@@ -97,30 +109,25 @@
   display: flex;
   align-items: center;
   flex: 1;
-  max-width: 640px;
+  max-width: 720px;
   gap: var(--space-1);
 }
 
 .searchbar__input {
   flex: 1;
   min-width: 0;
-  padding: var(--space-1) var(--space-3);
-  border: 1px solid var(--color-border);
+  height: 44px;
+  padding: 0 var(--space-4);
+  border: 1px solid transparent;
   border-radius: var(--radius-pill);
-  background: var(--color-surface);
+  background: var(--color-surface-muted);
   color: var(--color-text);
 }
 
-.searchbar__toggle {
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  padding: var(--space-1);
-  min-width: 24px;
-  min-height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.searchbar__input:focus {
+  background: var(--color-surface);
+  border-color: var(--color-border);
+  box-shadow: var(--shadow-float);
 }
 
 .searchform {
@@ -204,19 +211,18 @@
 .nav {
   width: 208px;
   flex: 0 0 auto;
-  padding: var(--space-3) var(--space-2);
-  border-right: 1px solid var(--color-border);
+  padding: var(--space-2) var(--space-2) var(--space-3);
   background: var(--color-bg);
+  overflow-y: auto;
 }
 
 /* The rail glyphs sit beside a label; only the rail/collapsed shape hides the
  * label visually (033, SPEC §15.9), never from assistive technology. */
 .nav__glyph,
 .nav__compose-glyph {
-  display: none;
-  min-width: 1.5ch;
-  text-align: center;
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .nav__link {
@@ -229,11 +235,6 @@
   .nav:not(.nav--drawer) {
     width: 72px;
     padding: var(--space-2) var(--space-1);
-  }
-
-  .nav:not(.nav--drawer) .nav__glyph,
-  .nav:not(.nav--drawer) .nav__compose-glyph {
-    display: inline-block;
   }
 
   .nav:not(.nav--drawer) .nav__label,
@@ -270,11 +271,6 @@
 .nav--expanded:not(.nav--drawer) {
   width: 208px;
   padding: var(--space-3) var(--space-2);
-}
-
-.nav--expanded:not(.nav--drawer) .nav__glyph,
-.nav--expanded:not(.nav--drawer) .nav__compose-glyph {
-  display: none;
 }
 
 .nav--expanded:not(.nav--drawer) .nav__label,
@@ -355,15 +351,21 @@
 .nav__link {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
+  gap: var(--space-4);
+  height: 32px;
+  padding: 0 var(--space-3);
   border-radius: var(--radius-pill);
   color: var(--color-text);
   text-decoration: none;
 }
 
-.nav__link--current {
-  background: var(--color-danger-bg);
+.nav__link:hover {
+  background: var(--color-surface-muted);
+}
+
+.nav__link--current,
+.nav__link--current:hover {
+  background: var(--color-accent-muted);
   font-weight: 600;
 }
 
@@ -384,6 +386,7 @@
 .shell__main {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   overflow: auto;
 }
 
@@ -398,13 +401,53 @@
    * ignore `min-height`, so the real 40/48/32 px heights use `height` (033 B7). */
   padding: var(--row-padding-y) var(--row-padding-x);
   height: var(--row-height);
-  border-bottom: 1px solid var(--color-border);
-  vertical-align: top;
+  border-bottom: 1px solid var(--color-divider);
+  vertical-align: middle;
+  background: var(--color-bg);
+}
+
+/* Unread rows are bold on the white surface; read rows sit on the tinted page
+ * background, as Gmail distinguishes them (SPEC §15.3). */
+.row {
+  cursor: pointer;
 }
 
 .row--unread td {
   font-weight: 600;
   background: var(--color-surface);
+}
+
+.row:hover td {
+  box-shadow: inset 0 -1px 0 var(--color-divider), inset 0 1px 0 var(--color-divider);
+  filter: brightness(0.98);
+}
+
+.row__participants {
+  width: 200px;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row__subject {
+  width: 100%;
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row__snippet {
+  font-weight: var(--weight-normal);
+  color: var(--color-text-muted);
+}
+
+.row__attachment {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-left: var(--space-2);
+  color: var(--color-text-muted);
 }
 
 .row__date {
@@ -420,19 +463,36 @@
 .row__check,
 .row__star {
   width: 1px;
+  padding-left: var(--space-1);
   padding-right: 0;
+}
+
+.row__check input {
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: 0 var(--space-2);
+  cursor: pointer;
+  accent-color: var(--color-accent);
 }
 
 .row__star-button {
   border: none;
   background: transparent;
-  color: var(--color-text-muted);
+  color: var(--neutral-500);
   cursor: pointer;
-  padding: 0 var(--space-1);
+  display: flex;
+  padding: var(--space-1);
+  border-radius: var(--radius-pill);
 }
 
-.row__star-button--on {
-  color: var(--color-accent);
+.row__star-button:hover {
+  color: var(--color-text-muted);
+}
+
+.row__star-button--on,
+.row__star-button--on:hover {
+  color: #e8a500;
 }
 
 .row__date-text {
@@ -458,12 +518,23 @@
   display: inline-flex;
 }
 
+.row__hover-actions {
+  background: inherit;
+}
+
 .row__hover-action {
   border: none;
   background: transparent;
   color: var(--color-text-muted);
   cursor: pointer;
-  padding: 0 var(--space-1);
+  display: inline-flex;
+  padding: var(--space-1);
+  border-radius: var(--radius-pill);
+}
+
+.row__hover-action:hover {
+  background: var(--color-surface-muted);
+  color: var(--color-text);
 }
 
 /* Below 768 px the hover actions move into the toolbar (SPEC §15.9). */
@@ -489,35 +560,80 @@
   background: color-mix(in srgb, var(--color-accent) 18%, transparent);
 }
 
-/* The list toolbar (034, SPEC §15.2). */
+/* The list toolbar (034, SPEC §15.2): a select checkbox with its filter caret,
+ * then icon buttons. With a selection the bulk actions take over the bar. */
 .list-toolbar {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-4);
-  border-bottom: 1px solid var(--color-border);
-  font-size: 13px;
+  gap: var(--space-1);
+  min-height: 48px;
+  padding: var(--space-1) var(--space-4) var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--color-divider);
+  background: var(--color-surface);
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  font-size: var(--text-sm);
 }
 
 .list-toolbar__count {
   font-weight: 600;
+  margin-left: var(--space-2);
+}
+
+.list-toolbar__divider {
+  width: 1px;
+  height: 20px;
+  margin: 0 var(--space-1);
+  background: var(--color-divider);
+}
+
+.list-toolbar__spacer {
+  flex: 1;
 }
 
 .list-toolbar__select {
   position: relative;
+  display: flex;
+  align-items: center;
 }
 
+.list-toolbar__check {
+  width: 18px;
+  height: 18px;
+  margin: 0 0 0 var(--space-2);
+  cursor: pointer;
+  accent-color: var(--color-accent);
+}
+
+.list-toolbar__icon,
 .list-toolbar__button {
   border: none;
   background: transparent;
-  color: var(--color-text);
+  color: var(--color-text-muted);
   cursor: pointer;
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: var(--radius-pill);
 }
 
+.list-toolbar__select-toggle {
+  width: 28px;
+}
+
+.list-toolbar__icon:hover,
 .list-toolbar__button:hover {
-  background: var(--color-chip-bg);
+  background: var(--color-surface-muted);
+  color: var(--color-text);
+}
+
+.list-toolbar__hover-actions {
+  display: flex;
+  gap: var(--space-1);
 }
 
 .list-toolbar__menu {
@@ -526,12 +642,13 @@
   top: 100%;
   left: 0;
   margin: 0;
-  padding: var(--space-1);
+  padding: var(--space-2) 0;
   list-style: none;
   background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  min-width: 140px;
+  border: 1px solid var(--color-divider);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-float);
+  min-width: 160px;
 }
 
 .list-toolbar__menuitem {
@@ -542,19 +659,21 @@
   background: transparent;
   color: var(--color-text);
   cursor: pointer;
-  padding: var(--space-1) var(--space-2);
+  padding: var(--space-2) var(--space-4);
 }
 
 .list-toolbar__menuitem:hover,
 .list-toolbar__menuitem:focus-visible {
-  background: var(--color-chip-bg);
+  background: var(--color-surface-muted);
 }
 
 .row__folder {
   display: inline-block;
   margin-left: var(--space-1);
   padding: 0 var(--space-2);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
+  font-weight: var(--weight-normal);
+  vertical-align: middle;
   /* A dedicated AA pair, not `--color-border` (which failed 4.5:1 as chip text
    * inherited --color-text; 033 B1). Proven by tokens.test.ts in both themes. */
   background: var(--color-chip-bg);
@@ -591,17 +710,6 @@
 }
 
 /* Keyboard layer (032, SPEC §15.6/§15.8). */
-.topbar__help {
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  padding: var(--space-1);
-  min-width: 24px;
-  min-height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
 
 .shell__pending {
   margin: 0;
@@ -613,8 +721,9 @@
 
 /* The selected row and the keyboard focus ring must be perceptible, not colour
  * alone: a left border marks selection and :focus-visible draws the ring. */
-.row--selected > td {
-  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+.row--selected > td,
+.row--selected.row--unread > td {
+  background: var(--color-accent-muted);
 }
 
 .list tr:focus-visible {
@@ -853,4 +962,40 @@
   gap: 8px;
   justify-content: flex-end;
   margin-top: 10px;
+}
+
+/* Compose launcher: a tall rounded button that reads as the primary action. */
+.nav .nav__compose {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: auto;
+  margin: var(--space-2) 0 var(--space-3);
+  padding: 0 var(--space-5) 0 var(--space-4);
+  height: 48px;
+  border-radius: var(--radius-lg);
+  background: var(--color-accent-muted);
+  color: var(--color-text);
+  font-weight: var(--weight-strong);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 20%);
+}
+
+.nav .nav__compose:hover {
+  box-shadow: var(--shadow-float);
+}
+
+@media (max-width: 1279.98px) {
+  .nav:not(.nav--drawer):not(.nav--expanded) .nav__compose {
+    justify-content: center;
+    padding: 0;
+  }
+}
+
+.row__folders {
+  margin-right: var(--space-2);
+}
+
+.row__folders .row__folder {
+  margin-left: 0;
+  margin-right: var(--space-1);
 }

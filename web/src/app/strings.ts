@@ -112,6 +112,7 @@ export const strings = {
     selectedLabel: "Selected",
     // The list toolbar and row affordances (034, SPEC §15.2/§15.3).
     selectLabel: "Select",
+    selectAllCheckbox: "Select all conversations",
     selectAll: "All",
     selectNone: "None",
     selectRead: "Read",

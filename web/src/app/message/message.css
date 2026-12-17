@@ -44,7 +44,10 @@
 
 .message-body__frame {
   width: 100%;
-  min-height: 320px;
+  /* The height is set from the document's own (MessageBody fitFrame); this is
+   * only the size before the first measure. */
+  min-height: 120px;
+  display: block;
   border: 0;
   background: #ffffff;
 }
