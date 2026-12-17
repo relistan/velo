@@ -17,9 +17,9 @@
 //   .silkroad/config.md defines the caravan and codex agent profiles
 //   implement-velo.config.md holds the supervisor's standing rules
 //
-// Agents: stage nodes run on Caravan with Deepseek V4.1 Flash 1017
-// (agent="caravan", model="architect/deepseek-v4.1-flash-1017"), except the
-// roadmap stage, which still uses GLM-5.3 (model="architect/glm-5.3"). The
+// Agents: stage nodes run on Codex with Deepseek V4.1 Flash 1017
+// (agent="codex", model="deepseek-v4.1-flash-1017"), except the roadmap
+// stage, which runs on Caravan with GLM-5.3 (model="architect/glm-5.3"). The
 // supervisor runs on Codex with DeepSeek (supervisor.agent/supervisor.model
 // below), matching the Cathedral setup.
 //
@@ -44,7 +44,7 @@
 digraph ImplementVelo {
     graph [
         goal="Implement Velo from INTENT.md, SPEC.md, and TESTING.md, in larger roadmap batches, one coherent work item per pass",
-        default_max_visits=6,
+        default_max_visits=30,
         require_verified_gates=false,
         unhandled_failure="escalate",
         budget.run_time="24h",
@@ -96,7 +96,7 @@ digraph ImplementVelo {
         shape=parallelogram,
         label="Router",
         tool_command="sh .roadmap/router.sh",
-        max_visits=6
+        max_visits=30
     ]
 
     // Decide next from state the router published. This is a conditional node,
@@ -104,37 +104,37 @@ digraph ImplementVelo {
     route [
         shape=diamond,
         label="Route",
-        max_visits=6
+        max_visits=30
     ]
 
     // Plan the current work item. A larger item still gets one concrete plan.
     plan [
-        agent="caravan",
-        model="architect/deepseek-v4.1-flash-1017",
+        agent="codex",
+        model="deepseek-v4.1-flash-1017",
         label="Plan",
         prompt="You are a stage of the implement-velo pipeline. You are responsible only for this stage's role. Do not take on work that belongs to other stages, and do not look for or start work beyond the current roadmap work item. Make only the changes necessary to fulfill this stage. Identify the current item first: <id> is the `current` field of .roadmap/state.json, read fresh at the start of this stage. The 'Key context' block above is carried across work items and is routinely stale (for example `changes_md`, `review.*`, `implement.*` keys left over from earlier items), so never take the item id, file paths, or task from it; when it disagrees with state.json, state.json wins. Only touch .roadmap/items/<id>/ for that id.\n\nAlways bound tool calls that can hang: the bash tool has no default timeout, so a wedged command blocks this stage forever. Run Go tests as `go test -timeout 60s ...` (and `-timeout 300s` for the -race tier), and wrap anything that touches the network, a server, or a build in a wall-clock clamp, e.g. `timeout 90 <cmd>`. Never pipe a test run into `tail` without a timeout: the pipeline then waits on the reader, not the test. A test that hangs is a defect in the code under test, so prefer fixing the deadlock; a timeout only stops it masking the real failure.\n\nPlan the current work item. Read .roadmap/state.json for the current item id, INTENT.md, SPEC.md, and TESTING.md for requirements, and the existing .roadmap/items/<id>/ if present. The item is deliberately sized as a coherent slice, not a micro-step: plan the whole slice end to end, including the design of the tests that prove it. It should be about 30-45 minutes of implementation work; if the plan would take much less, note that the item may be too small; if much more, say so and recommend a split in the plan-review terms. Write a HIGH-LEVEL plan ONLY to .roadmap/items/<id>/plan.md, at most 120 lines (aim for 60-100). It is a design note, not an implementation blueprint: the packages and files to touch, the behavior to add or change, the key interfaces and the decisions that are genuinely open, the notable error cases, and the test strategy (which tier from TESTING.md, and a list of the test names or behaviors to cover). Do NOT specify algorithms rule by rule, exact output bytes, golden strings, or code; the implementer reads the code and the authority documents and decides those details, and the tests are what prove them. If you catch yourself writing exact rules or examples, stop and replace them with one sentence naming the behavior. Call out any dependency order inside the item so implementation can proceed in one pass.\n\nIf you find the workspace in a partial state, where some of the work has already been done or files have already been written, do not start over blindly. Inspect what exists, keep what is correct, and continue from there, redoing only what is missing or wrong. If plan.md already exists, treat it as a draft: reconcile it with the current spec and item, and keep the parts that are still correct. If .roadmap/items/<id>/plan-review.md lists blocking findings, make the smallest edit that resolves each blocking finding and change nothing else; never expand the plan, and keep it within the line limit (shrink it if it is over). Do not implement the plan at this stage. Do not shrink the item into smaller pieces; if the item is truly too large to plan concretely, say so in the plan and recommend the split in 'plan-review' terms. Call report_outcome(status='success', context_updates={'roadmap.item': '<id>'}).",
         retry_workspace="keep",
-        max_visits=6
+        max_visits=30
     ]
 
     // Verify the plan covers the spec and is sane.
     plan_verify [
         label="Plan verify",
-        agent="caravan",
-        model="architect/deepseek-v4.1-flash-1017",
+        agent="codex",
+        model="deepseek-v4.1-flash-1017",
         prompt="You are a stage of the implement-velo pipeline. You are responsible only for this stage's role. Do not take on work that belongs to other stages, and do not look for or start work beyond the current roadmap work item. Make only the changes necessary to fulfill this stage. Identify the current item first: <id> is the `current` field of .roadmap/state.json, read fresh at the start of this stage. The 'Key context' block above is carried across work items and is routinely stale (for example `changes_md`, `review.*`, `implement.*` keys left over from earlier items), so never take the item id, file paths, or task from it; when it disagrees with state.json, state.json wins. Only touch .roadmap/items/<id>/ for that id.\n\nAlways bound tool calls that can hang: the bash tool has no default timeout, so a wedged command blocks this stage forever. Run Go tests as `go test -timeout 60s ...` (and `-timeout 300s` for the -race tier), and wrap anything that touches the network, a server, or a build in a wall-clock clamp, e.g. `timeout 90 <cmd>`. Never pipe a test run into `tail` without a timeout: the pipeline then waits on the reader, not the test. A test that hangs is a defect in the code under test, so prefer fixing the deadlock; a timeout only stops it masking the real failure.\n\nVerify the plan for the current work item. Read .roadmap/items/<id>/plan.md, INTENT.md, SPEC.md, and TESTING.md. Check that the plan covers the item end to end, is internally consistent, stays within scope, respects the intent over the spec, and has a test strategy that follows TESTING.md (correct tier, deterministic, no slow tiers in the main suite). Confirm the plan treats the item as one coherent slice rather than silently narrowing it to a fragment. Write findings to .roadmap/items/<id>/plan-review.md.
 
 The plan is a high-level design note; judge it as one. A finding is BLOCKING only if implementing the plan as written would build the wrong thing, violate INTENT.md or TESTING.md, or be unsafe or impossible. Wording, ambiguity of detail the implementer can settle by reading the code, missing examples, and anything a test will catch anyway are NON-BLOCKING: list them under 'Non-blocking notes' and still pass. Do not fail a plan for not being byte-exact.
 
 RE-REVIEWS ARE DELTA-ONLY. If a prior plan-review.md exists, this is a re-review: read its blocking findings, check ONLY whether each is now resolved in the current plan, and look at only the parts of plan.md that changed since that review (`git diff` or compare against the review's quotes) to confirm the edits did not break something. Do NOT re-audit the rest of the plan and do NOT go looking for new issues in unchanged text; anything you could have raised last time but did not is not blocking now. Pass the plan when every prior blocking finding is resolved and the changed text introduced no new blocking defect. Start plan-review.md with 'iteration N' (N = prior iteration + 1). From iteration 3 on, pass unless a defect would make the implementation wrong, unsafe, or violate INTENT.md or TESTING.md; record everything else as non-blocking.\n\nIf you find the workspace in a partial state, where some of the work has already been done or files have already been written, do not start over blindly. Inspect what exists, keep what is correct, and continue from there, redoing only what is missing or wrong. If the plan is sound, call report_outcome(status='success'); otherwise call report_outcome(status='fail', failure_reason='<what to fix>') so the plan is redone. Do not implement or fix the plan yourself.",
         retry_workspace="keep",
-        max_visits=6
+        max_visits=30
     ]
 
     // Implement the whole item, then run the affected tests.
     implement [
-        agent="caravan",
-        model="architect/deepseek-v4.1-flash-1017",
+        agent="codex",
+        model="deepseek-v4.1-flash-1017",
         label="Implement",
         // A 30-45 minute item should finish far inside this; the cap only stops
         // a wandering attempt, it is not a target.
@@ -142,18 +142,18 @@ RE-REVIEWS ARE DELTA-ONLY. If a prior plan-review.md exists, this is a re-review
         prompt="You are a stage of the implement-velo pipeline. You are responsible only for this stage's role. Do not take on work that belongs to other stages, and do not look for or start work beyond the current roadmap work item. Make only the changes necessary to fulfill this stage. Identify the current item first: <id> is the `current` field of .roadmap/state.json, read fresh at the start of this stage. The 'Key context' block above is carried across work items and is routinely stale (for example `changes_md`, `review.*`, `implement.*` keys left over from earlier items), so never take the item id, file paths, or task from it; when it disagrees with state.json, state.json wins. Only touch .roadmap/items/<id>/ for that id. If .roadmap/items/<id>/review.md exists and records blockers (B1, B2, ...), this visit is a fix pass: read it before anything else, and fix every listed blocker in the code or tests it names. Do not choose other work, and do not report success for a pass that leaves a listed blocker open; list each blocker and how you fixed it in changes.md. A verify failure caused only by the per-test speed gate (a 'test over 1s' line with no failing test) is host load, not a defect: verify.sh already retries it, so do not edit tests to make them faster unless the test is genuinely slow when the machine is idle.\n\nAlways bound tool calls that can hang: the bash tool has no default timeout, so a wedged command blocks this stage forever. Run Go tests as `go test -timeout 60s ...` (and `-timeout 300s` for the -race tier), and wrap anything that touches the network, a server, or a build in a wall-clock clamp, e.g. `timeout 90 <cmd>`. Never pipe a test run into `tail` without a timeout: the pipeline then waits on the reader, not the test. A test that hangs is a defect in the code under test, so prefer fixing the deadlock; a timeout only stops it masking the real failure.\n\nImplement the plan for the current work item. Read .roadmap/items/<id>/plan.md, then make the changes across all files and packages the plan calls for. Treat the plan as the definition of done: finish the whole slice in this visit instead of landing one fragment and leaving the rest for later. Follow TESTING.md: add the tests the plan specifies in the correct tier, keep them deterministic and fast, and do not enable slow tiers in the main suite. Run the tests that are new or affected by your changes (for example `go test` on the packages you touched, or the focused `vitest`/`npm test` subset); fix failures before finishing. Do not run e2e, interop, perf, or the full browser suite unless the item explicitly requires it.\n\nWrite a short summary of files changed and tests run to .roadmap/items/<id>/changes.md. If you find the workspace in a partial state, where some of the work has already been done or files have already been written, do not start over blindly. Inspect what exists, keep what is correct, and continue from there, redoing only what is missing or wrong. If changes.md exists or the tree already has partial edits, inspect the current diff and continue from that state: keep working, correct changes, and only redo what is wrong or missing. Do not refactor or fix unrelated code. Do not split the item into artificial micro-steps. Call report_outcome(status='success') when the affected tests pass, or report_outcome(status='fail', failure_reason='...') when they do not.",
         verify="sh .roadmap/verify.sh",
         retry_workspace="keep",
-        max_visits=6
+        max_visits=30
     ]
 
     // Review to a high standard and run the full unit tier.
     review [
         label="Review",
-        agent="caravan",
-        model="architect/deepseek-v4.1-flash-1017",
+        agent="codex",
+        model="deepseek-v4.1-flash-1017",
         prompt="You are a stage of the implement-velo pipeline. You are responsible only for this stage's role. Do not take on work that belongs to other stages, and do not look for or start work beyond the current roadmap work item. Make only the changes necessary to fulfill this stage. Identify the current item first: <id> is the `current` field of .roadmap/state.json, read fresh at the start of this stage. The 'Key context' block above is carried across work items and is routinely stale (for example `changes_md`, `review.*`, `implement.*` keys left over from earlier items), so never take the item id, file paths, or task from it; when it disagrees with state.json, state.json wins. Only touch .roadmap/items/<id>/ for that id. If a prior review.md lists blockers, check each one against the current tree by id and say in review.md whether it is fixed; a blocker that is still open is a fail regardless of whether verify is green.\n\nAlways bound tool calls that can hang: the bash tool has no default timeout, so a wedged command blocks this stage forever. Run Go tests as `go test -timeout 60s ...` (and `-timeout 300s` for the -race tier), and wrap anything that touches the network, a server, or a build in a wall-clock clamp, e.g. `timeout 90 <cmd>`. Never pipe a test run into `tail` without a timeout: the pipeline then waits on the reader, not the test. A test that hangs is a defect in the code under test, so prefer fixing the deadlock; a timeout only stops it masking the real failure.\n\nReview the current work item for correctness, clarity, security, and regressions. Read .roadmap/items/<id>/changes.md, the plan, INTENT.md, SPEC.md, and TESTING.md, and the diff. Run the full unit-tier suite with `sh .roadmap/verify.sh`. Check that the item is actually complete end to end, that the tests follow TESTING.md (tier, determinism, speed, no disabled tests), and that the work matches the intention without unrelated changes. Write findings to .roadmap/items/<id>/review.md.\n\nIf you find the workspace in a partial state, where some of the work has already been done or files have already been written, do not start over blindly. Inspect what exists, keep what is correct, and continue from there, redoing only what is missing or wrong. If a prior review.md exists, re-review the current diff and update the findings instead of trusting the old review. If it passes, write review.md and call report_outcome(status='success'). Otherwise call report_outcome(status='fail', failure_reason='<what must change>') so implementation is redone. Do not make the fixes yourself and do not commit; a separate commit stage handles that only after the review and its tests pass.",
         verify="sh .roadmap/verify.sh",
         retry_workspace="keep",
-        max_visits=6
+        max_visits=30
     ]
 
     // Commit only after review passes and its verify is green. The script reads
@@ -164,7 +164,7 @@ RE-REVIEWS ARE DELTA-ONLY. If a prior plan-review.md exists, this is a re-review
         label="Commit",
         tool_command="sh .roadmap/commit.sh",
         timeout="2m",
-        max_visits=6
+        max_visits=30
     ]
 
     start -> pre_flight -> roadmap -> router -> route

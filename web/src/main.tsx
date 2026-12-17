@@ -7,6 +7,8 @@ import { browserNavigation } from "./app/router/navigation";
 import { HttpApiClient } from "./app/api/http";
 import { browserRandom } from "./app/random";
 import { browserConfirm } from "./app/confirm";
+import { browserSystemTheme } from "./app/systemTheme";
+import { browserViewport } from "./app/viewport";
 import "./design/base.css";
 
 // The SPA entry point (SPEC.md §15.1, §21.1). It wires the real dependencies and
@@ -33,6 +35,11 @@ if (root !== null) {
         eventSource: browserEventSource,
         random: browserRandom,
         confirm: browserConfirm,
+        // The OS light/dark preference is read here, at the root, and nowhere
+        // below (TESTING §4.5, plan §3.2).
+        systemTheme: browserSystemTheme(),
+        // The 768 px breakpoint is read here too, and only here (TESTING §4.5).
+        viewport: browserViewport(),
       }}
       // After a successful sign-in the app fetches the session itself; the page
       // need not reload.

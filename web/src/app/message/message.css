@@ -13,9 +13,9 @@
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
-  background: var(--color-surface, #f5f5f5);
+  background: var(--color-surface-muted);
   border: 1px solid var(--color-border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   font-size: 14px;
 }
 
@@ -23,7 +23,7 @@
 .message-body__always {
   border: none;
   background: transparent;
-  color: var(--color-link, #1a53ff);
+  color: var(--color-link);
   font: inherit;
   cursor: pointer;
   padding: 0;
@@ -38,8 +38,8 @@
 .message-body__error {
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--color-border);
-  border-radius: 6px;
-  background: var(--color-surface, #f5f5f5);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
 }
 
 .message-body__frame {
@@ -96,7 +96,7 @@
   top: var(--space-3);
   right: var(--space-3);
   border: 1px solid rgba(255, 255, 255, 0.5);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: #ffffff;
   font: inherit;
@@ -140,7 +140,7 @@
 .attachments__action {
   border: none;
   background: transparent;
-  color: var(--color-link, #1a53ff);
+  color: var(--color-link);
   font: inherit;
   cursor: pointer;
   padding: 0;

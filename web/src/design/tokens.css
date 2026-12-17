@@ -1,13 +1,35 @@
-/* Design tokens (SPEC.md §15.7). This is the foundation the sign-in page and
- * every later screen build on; the full dark-mode, density and responsive pass
- * is 033. Kept as CSS custom properties so a theme swap is one attribute. */
+/* Design tokens (SPEC.md §15.7, item 033). The whole visual system lives here:
+ * a neutral ramp, one calm accent, semantic danger/warning/link, type, space,
+ * radius and motion scales, and the density row tokens. Every colour has a
+ * light and a dark value, so a theme swap is one attribute.
+ *
+ * Theme: the resolver in `theme.ts` writes `data-theme="light|dark"` and
+ * `color-scheme` onto the document root, so page background, the sign-in screen
+ * and native controls follow the theme (not just the shell). The shell keeps its
+ * own `data-theme` attribute for the scope 031's tests assert, and both selectors
+ * resolve to the same palette below.
+ *
+ * Density: `data-density` is a shell attribute. Density changes row height and
+ * padding only (§15.7) — never the global space scale.
+ *
+ * Deferred (§15.7, traceability note): self-hosted Inter and the Material
+ * Symbols sprite are a separate asset task (039-ship); the type stack and the
+ * labelled glyphs here are the system-font stand-ins. */
 
-:root {
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
   /* Typography: system stack, no third-party fonts (SPEC.md §15.1, P4). */
   --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --text-xs: 12px;
+  --text-sm: 13px;
   --text-body: 14px;
+  --text-lg: 16px;
   --text-title: 22px;
   --line-height: 1.4;
+  --weight-normal: 400;
+  --weight-strong: 600;
 
   /* Space: a 4 px grid (SPEC.md §15.7). */
   --space-1: 4px;
@@ -17,27 +39,127 @@
   --space-5: 24px;
   --space-6: 32px;
 
-  /* Surfaces and colour. Neutral, flat, AA-contrast placeholder values. */
-  --color-bg: #ffffff;
-  --color-surface: #ffffff;
-  --color-text: #1f2328;
-  --color-text-muted: #57606a;
-  --color-border: #d0d7de;
+  /* Neutrals in ten steps (SPEC.md §15.7), lightest to darkest. The semantic
+   * colours below map onto this ramp, so one block per theme is the whole
+   * palette. */
+  --neutral-0: #ffffff;
+  --neutral-50: #f6f7f9;
+  --neutral-100: #eef0f3;
+  --neutral-200: #e2e5e9;
+  --neutral-300: #cfd4da;
+  --neutral-400: #a8afb7;
+  --neutral-500: #808a94;
+  --neutral-600: #6e7781;
+  --neutral-700: #57606a;
+  --neutral-900: #1f2328;
+
+  /* Semantic colour, all AA-checked against the surfaces they sit on by
+   * `tokens.test.ts`. */
+  --color-bg: var(--neutral-50);
+  --color-surface: var(--neutral-0);
+  --color-surface-muted: var(--neutral-100);
+  --color-text: var(--neutral-900);
+  --color-text-muted: var(--neutral-700);
+  --color-border: var(--neutral-500);
   --color-accent: #0b57d0;
-  --color-accent-text: #ffffff;
+  --color-accent-text: var(--neutral-0);
+  --color-accent-muted: #dbe7fb;
   --color-danger: #b3261e;
   --color-danger-bg: #fce8e6;
+  --color-warning: #7a5200;
+  --color-warning-bg: #fff4d6;
+  --color-link: #0b57d0;
+  /* Folder chips: an AA pair proven by `tokens.test.ts` (033 B1). */
+  --color-chip-bg: var(--color-surface-muted);
+  --color-chip-text: var(--color-text-muted);
 
   /* Shape: 8 px radius; the Compose button and search field are fully rounded. */
-  --radius: 8px;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius: var(--radius-md);
+  --radius-lg: 12px;
   --radius-pill: 9999px;
 
+  /* Floating surfaces (compose, menus, toasts, dialogs) get a shadow; nothing
+   * else does (SPEC.md §15.7). */
+  --shadow-float: 0 8px 24px rgb(0 0 0 / 18%);
+
   /* Motion: only floating things move, 150 ms ease-out. */
-  --motion: 150ms ease-out;
+  --motion-duration: 150ms;
+  --motion-easing: ease-out;
+  --motion: var(--motion-duration) var(--motion-easing);
+
+  /* Visible focus, consistently (SPEC.md §15.8). */
+  --focus-ring: 2px solid var(--color-accent);
+  --focus-offset: 2px;
+
+  /* Density row geometry (SPEC.md §15.7): Default 40 px, Comfortable 48 px,
+   * Compact 32 px. Consumed by the list, conversation and settings rows. */
+  --row-height: 40px;
+  --row-padding-y: 8px;
+  --row-padding-x: 12px;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* The same ramp, darkest to lightest, so the semantic mapping below is
+   * identical in both themes. */
+  --neutral-0: #131518;
+  --neutral-50: #1b1f24;
+  --neutral-100: #242a31;
+  --neutral-200: #2c333b;
+  --neutral-300: #3a424b;
+  --neutral-400: #565f69;
+  --neutral-500: #727c87;
+  --neutral-600: #8d97a2;
+  --neutral-700: #a3adb8;
+  --neutral-900: #e6edf3;
+
+  --color-bg: var(--neutral-0);
+  --color-surface: var(--neutral-50);
+  --color-surface-muted: var(--neutral-100);
+  --color-text: var(--neutral-900);
+  --color-text-muted: var(--neutral-700);
+  --color-border: var(--neutral-500);
+  --color-accent: #8ab4ff;
+  --color-accent-text: #0b1b33;
+  --color-accent-muted: #23324a;
+  --color-danger: #ffb4ab;
+  --color-danger-bg: #3f1d1a;
+  --color-warning: #f2c46b;
+  --color-warning-bg: #382c10;
+  --color-link: #8ab4ff;
+  /* Folder chips: the same AA pairing as light, resolved in the dark ramp. */
+  --color-chip-bg: var(--color-surface-muted);
+  --color-chip-text: var(--color-text-muted);
+
+  --shadow-float: 0 8px 24px rgb(0 0 0 / 55%);
+}
+
+/* Density (SPEC.md §15.7): row height and padding only. */
+:root,
+[data-density="default"] {
+  --row-height: 40px;
+  --row-padding-y: 8px;
+  --row-padding-x: 12px;
+}
+
+[data-density="comfortable"] {
+  --row-height: 48px;
+  --row-padding-y: 12px;
+  --row-padding-x: 12px;
+}
+
+[data-density="compact"] {
+  --row-height: 32px;
+  --row-padding-y: 4px;
+  --row-padding-x: 8px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root {
+    --motion-duration: 0ms;
     --motion: 0ms;
   }
 }

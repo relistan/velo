@@ -6,6 +6,8 @@ import type { ConfirmFn } from "./confirm";
 import type { EventSourceFactory } from "./events";
 import type { Navigation } from "./router/navigation";
 import type { RandomSource } from "./random";
+import type { SystemTheme } from "../design/theme";
+import type { Viewport } from "./viewport";
 
 // The dependency bundle every component reads through context (TESTING.md §4.5,
 // plan §2.2): the API client, the clock, the browser-history seam, and the
@@ -49,6 +51,19 @@ export interface Deps {
    * a fake and never mutate the global (TESTING §12.5).
    */
   readonly confirm: ConfirmFn;
+  /**
+   * systemTheme is the OS light/dark preference seam (033, SPEC §15.7, TESTING
+   * §4.5). It is the one seam that owns `matchMedia`, so tests inject a fake and
+   * never touch the global. Only `system` follows it; explicit light/dark ignore
+   * it.
+   */
+  readonly systemTheme: SystemTheme;
+  /**
+   * viewport is the 768 px breakpoint seam (033, SPEC §15.9, TESTING §4.5). It
+   * tells the menu button whether a press opens a drawer; breakpoint layout is
+   * CSS-first, this only drives the interaction and its ARIA.
+   */
+  readonly viewport: Viewport;
 }
 
 export const DepsContext = createContext<Deps | null>(null);

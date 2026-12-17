@@ -82,7 +82,7 @@
 .settings__input {
   padding: var(--space-2);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius, 6px);
+  border-radius: var(--radius-md);
   background: var(--color-surface);
   color: var(--color-text);
   font: inherit;
@@ -125,26 +125,15 @@
   color: var(--color-text-muted);
 }
 
-/* Minimal theme/density overrides so the controls take visible effect now; 033
- * owns the full palette, density and responsive system (031, plan §3.5). */
-.shell[data-theme="dark"] {
-  --color-bg: #16181c;
-  --color-surface: #1f2328;
-  --color-text: #e6edf3;
-  --color-text-muted: #9aa4af;
-  --color-border: #30363d;
-  --color-accent: #6ea8fe;
-  --color-accent-text: #0d1117;
+/* Theme and density live in the token system (design/tokens.css, 033): the
+ * palette resolves from `[data-theme]`, and density changes row height and
+ * padding only (§15.7), never the global space scale. Density-driven rows in
+ * this screen consume the shared row tokens. */
+.settings__field,
+.settings__section {
+  --settings-row-gap: var(--row-padding-y);
 }
 
-.shell[data-density="compact"] {
-  --space-1: 2px;
-  --space-2: 4px;
-  --space-3: 8px;
-}
-
-.shell[data-density="comfortable"] {
-  --space-1: 6px;
-  --space-2: 12px;
-  --space-3: 16px;
+.settings__section {
+  gap: var(--settings-row-gap);
 }

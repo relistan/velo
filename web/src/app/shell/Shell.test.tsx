@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { renderApp } from "../../testing/renderApp";
 import { FakeApi } from "../../testing/FakeApi";
 import { FakeClock } from "../../testing/FakeClock";
+import { FakeViewport } from "../../testing/FakeViewport";
 import { strings } from "../strings";
 import type { SessionResponse, ThreadSummary, ThreadsResponse } from "../api/types";
 
@@ -94,10 +95,15 @@ describe("Shell chrome", () => {
   });
 
   it("nests the folder tree from parentId", async () => {
+    const user = userEvent.setup({ delay: null });
     const api = new FakeApi().onSession(session).onFolders(folders).onThreads("inbox", inboxPage([]));
-    signedInApp(api);
+    // happy-dom is 1024 px wide, so the CSS applies the icon-rail media query and
+    // hides the folder tree (033 B2). Model that band and expand the rail so the
+    // tree becomes reachable, then assert the nesting.
+    renderApp({ api, signedIn: true, path: "/inbox", viewport: new FakeViewport(false, true) });
 
     const nav = await screen.findByRole("navigation", { name: strings.shell.navLabel });
+    await user.click(screen.getByRole("button", { name: strings.shell.menuButton }));
     await waitFor(() => expect(within(nav).queryByRole("link", { name: /Velo/ })).not.toBeNull());
     const velo = within(nav).getByRole("link", { name: /Velo/ });
     // Velo is a child of Projects: its link sits inside the outer list item.
@@ -144,11 +150,18 @@ describe("Shell chrome", () => {
     const api = new FakeApi().onSession(session).onFolders(folders).onThreads("inbox", inboxPage([]));
     signedInApp(api);
 
-    await screen.findByRole("navigation", { name: strings.shell.navLabel });
-    await user.click(screen.getByRole("button", { name: strings.shell.menuButton }));
+    const nav = await screen.findByRole("navigation", { name: strings.shell.navLabel });
+    const menu = screen.getByRole("button", { name: strings.shell.menuButton });
+    expect(menu.getAttribute("aria-expanded")).toBe("true");
 
-    // Collapsed: no role-view links remain.
-    expect(screen.queryByRole("link", { name: /Inbox/ })).toBeNull();
+    await user.click(menu);
+
+    // Collapsed: the nav is inert/hidden, so it leaves both the tab order and
+    // the accessibility tree rather than leaving invisible links focusable
+    // (033 B2). It is not removed from the DOM, only from reach.
+    expect(menu.getAttribute("aria-expanded")).toBe("false");
+    expect(nav.hasAttribute("inert")).toBe(true);
+    expect(screen.queryByRole("navigation", { name: strings.shell.navLabel })).toBeNull();
   });
 });
 

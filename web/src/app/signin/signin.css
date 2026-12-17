@@ -76,8 +76,13 @@
   min-height: 0;
 }
 
+/* The error region stays mounted and in the accessibility tree even when empty,
+ * so its `aria-live="assertive"` announcement fires the moment text arrives
+ * (033, SPEC §15.8). `display: none` would remove it from the tree and silence
+ * the announcement, so an empty region just collapses its colours instead. */
 .signin__error:empty {
-  display: none;
+  background: none;
+  padding: 0;
 }
 
 .signin__advanced {

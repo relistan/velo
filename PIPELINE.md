@@ -8,10 +8,9 @@ used in `../cathedral`, with three deliberate differences:
 1. **Batches sized for 30–45 minutes.** Items are coherent slices (a package or
    feature end to end, with its tests), targeted at roughly 30–45 minutes of
    agent work each — not single functions, not test-only follow-ups.
-2. **Caravan + DeepSeek V4.1 Flash stage agents.** Every stage node except
-   `roadmap` runs `agent="caravan"`,
-   `model="architect/deepseek-v4.1-flash-1017"`; `roadmap` keeps
-   `architect/glm-5.3`.
+2. **Codex + DeepSeek V4.1 Flash stage agents.** Every stage node except
+   `roadmap` runs `agent="codex"`, `model="deepseek-v4.1-flash-1017"`;
+   `roadmap` runs on Caravan with `architect/glm-5.3`.
 3. **A Codex/DeepSeek supervisor that keeps the run alive.** It may retry,
    rewind, patch the graph, pause, and resume, but is instructed never to start
    a new pipeline or a second run. See
@@ -21,7 +20,7 @@ used in `../cathedral`, with three deliberate differences:
 
 | Role | Agent | Model | Configured in |
 |------|-------|-------|---------------|
-| Stage nodes (`plan`, `plan_verify`, `implement`, `review`) | Caravan | `architect/deepseek-v4.1-flash-1017` | node attributes + `.silkroad/config.md` |
+| Stage nodes (`plan`, `plan_verify`, `implement`, `review`) | Codex (`codex-acp`) | `deepseek-v4.1-flash-1017` | node attributes + global Silkroad config |
 | Stage node (`roadmap`) | Caravan | `architect/glm-5.3` | node attributes + `.silkroad/config.md` |
 | Supervisor | Codex (`codex-acp`) | `deepseek-v4.1-flash-1017` | graph attributes + global Silkroad config |
 

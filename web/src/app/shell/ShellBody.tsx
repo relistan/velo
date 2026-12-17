@@ -28,9 +28,11 @@ export interface ShellBodyProps {
   readonly clock: Clock;
   readonly locale: string;
   readonly timeZone: string;
+  /** onThemeChange reports a live settings theme change to the app root (033). */
+  readonly onThemeChange?: (theme: "system" | "light" | "dark") => void;
 }
 
-export function ShellBody({ store, session, api, clock, locale, timeZone }: ShellBodyProps): JSX.Element {
+export function ShellBody({ store, session, api, clock, locale, timeZone, onThemeChange }: ShellBodyProps): JSX.Element {
   useEffect(() => {
     void store.start();
     return () => store.dispose();
@@ -44,18 +46,43 @@ export function ShellBody({ store, session, api, clock, locale, timeZone }: Shel
   const currentSession = store.session.value ?? session;
   const settings = currentSession.settings;
   const pending = store.pendingPrefix.value;
+  const announce = store.announce.value;
+  const narrow = store.narrow.value;
+
+  // The app root is the single document-theme owner (033 B3). A Settings save
+  // changes the live session theme, so report it up rather than applying a
+  // second, racing root owner here (033, SPEC §15.7, plan §3.1).
+  useEffect(() => {
+    onThemeChange?.(settings.theme);
+  }, [onThemeChange, settings.theme]);
 
   return (
-    <div class="shell" data-theme={settings.theme} data-density={settings.density}>
+    <div class="shell" data-theme={settings.theme} data-density={settings.density} data-narrow={narrow ? "true" : undefined}>
+      <a class="skip-link" href="#velo-main">
+        {strings.shell.skipToContent}
+      </a>
       <TopBar store={store} session={currentSession} clock={clock} />
       {pending !== null ? (
         <p class="shell__pending" role="status" aria-live="polite">
           {strings.keyboard.pendingPrefix}
         </p>
       ) : null}
+      {/* A view change is announced politely, so a screen-reader user follows
+          navigation without the title or a toast (033, SPEC §15.8). It is a bare
+          `aria-live` region (not `role="status"`) so it never competes with the
+          list's own status notices for the single status role. Kept mounted so
+          the announcement fires on change. */}
+      <p class="visually-hidden" aria-live="polite" aria-atomic="true" data-announce="view">
+        {announce ?? ""}
+      </p>
       <div class="shell__body">
         <Navigation store={store} />
-        <main class="shell__main" aria-label={route.view === "settings" ? strings.settings.title : strings.shell.listLabel}>
+        <main
+          id="velo-main"
+          class="shell__main"
+          tabIndex={-1}
+          aria-label={route.view === "settings" ? strings.settings.title : strings.shell.listLabel}
+        >
           {route.view === "settings" ? (
             <SettingsScreen store={store} session={currentSession} api={api} />
           ) : (

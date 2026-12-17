@@ -120,6 +120,8 @@ export const strings = {
     },
     foldersHeading: "Folders",
     syncingProgress: "Syncing mail… {done} of {total}",
+    skipToContent: "Skip to content",
+    drawerClose: "Close navigation",
   },
 
   keyboard: {

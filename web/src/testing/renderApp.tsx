@@ -7,6 +7,8 @@ import { FakeEventSourceFactory } from "./FakeEventSource";
 import { FakeNavigation } from "./FakeNavigation";
 import { FakeRandom } from "./FakeRandom";
 import { FakeConfirm } from "./FakeConfirm";
+import { FakeSystemTheme } from "./FakeSystemTheme";
+import { FakeViewport } from "./FakeViewport";
 import type { RandomSource } from "../app/random";
 
 // renderApp wires a fresh app around the fakes for one test (TESTING.md §12.1,
@@ -41,6 +43,10 @@ export interface RenderAppOptions {
   readonly random?: RandomSource;
   /** The confirmation seam; a fresh FakeConfirm (answering yes) when omitted (031). */
   readonly confirm?: FakeConfirm;
+  /** The OS theme seam; a fresh FakeSystemTheme (light) when omitted (033). */
+  readonly systemTheme?: FakeSystemTheme;
+  /** The viewport seam; a fresh wide FakeViewport when omitted (033). */
+  readonly viewport?: FakeViewport;
 }
 
 export interface RenderedApp {
@@ -50,6 +56,8 @@ export interface RenderedApp {
   readonly eventSource: FakeEventSourceFactory;
   readonly random: RandomSource;
   readonly confirm: FakeConfirm;
+  readonly systemTheme: FakeSystemTheme;
+  readonly viewport: FakeViewport;
   readonly deps: Deps;
   readonly onSignedIn: () => void;
   readonly unmount: () => void;
@@ -63,6 +71,8 @@ export function renderApp(options: RenderAppOptions = {}): RenderedApp {
   const eventSource = options.eventSource ?? new FakeEventSourceFactory();
   const random = options.random ?? new FakeRandom();
   const confirm = options.confirm ?? new FakeConfirm();
+  const systemTheme = options.systemTheme ?? new FakeSystemTheme(false);
+  const viewport = options.viewport ?? new FakeViewport(false);
   const onSignedIn = options.onSignedIn ?? (() => undefined);
   const deps: Deps = {
     api,
@@ -75,9 +85,11 @@ export function renderApp(options: RenderAppOptions = {}): RenderedApp {
     eventSource: eventSource.open,
     random,
     confirm: confirm.fn,
+    systemTheme,
+    viewport,
   };
 
   const { unmount } = render(<App deps={deps} onSignedIn={onSignedIn} />);
 
-  return { api, clock, navigation, eventSource, random, confirm, deps, onSignedIn, unmount };
+  return { api, clock, navigation, eventSource, random, confirm, systemTheme, viewport, deps, onSignedIn, unmount };
 }

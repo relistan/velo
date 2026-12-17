@@ -16,6 +16,9 @@ export default defineConfig({
     globals: true,
     setupFiles: ["./src/testing/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}", "tools/**/*.test.ts"],
+    // CSS is processed so a `?raw` import returns the stylesheet text: the token
+    // tests compute WCAG contrast from the real palette (033, plan §6).
+    css: true,
     sequence: { shuffle: true },
     retry: 0,
     testTimeout: 1000,

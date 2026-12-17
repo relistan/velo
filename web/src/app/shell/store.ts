@@ -24,6 +24,7 @@ import type {
 } from "../api/types";
 import type { Clock } from "../clock";
 import type { RandomSource } from "../random";
+import type { Viewport } from "../viewport";
 import { createComposeStore, type ComposeSeed, type ComposeStore } from "../../compose/state";
 import { seedForward, seedReply } from "../../compose/seed";
 import type { DetailMessage } from "../api/types";
@@ -78,6 +79,13 @@ export interface FocusRequest {
   readonly target: FocusTarget;
 }
 
+/**
+ * NavOverride is the navigation's explicit user choice (033, SPEC §15.9):
+ * `null` follows the breakpoint (a rail wide, a drawer below 768 px),
+ * `expanded`/`collapsed` win until the person changes them again.
+ */
+export type NavOverride = "expanded" | "collapsed" | null;
+
 /** ShellDeps are the injected dependencies the store needs. */
 export interface ShellDeps {
   readonly api: ApiClient;
@@ -98,6 +106,12 @@ export interface ShellDeps {
    * cannot open a compose window; older tests never do.
    */
   readonly random?: RandomSource;
+  /**
+   * viewport tells the menu button whether a press opens a drawer (below
+   * 768 px) or widens/collapses the rail (033, SPEC §15.9). When omitted the
+   * shell behaves as a wide screen, which keeps older tests unchanged.
+   */
+  readonly viewport?: Viewport;
 }
 
 /** The page cache is bounded so a long session does not grow without limit. */
@@ -118,10 +132,41 @@ export interface ShellStore {
   readonly detailState: Signal<DetailState>;
   /** title is the document title the shell shows (e.g. "Inbox (12) – Velo"). */
   readonly title: Signal<string>;
-  /** navCollapsed is the menu button's state (nav hidden when true). */
-  readonly navCollapsed: Signal<boolean>;
+  /**
+   * nav is the navigation's explicit user override (033, SPEC §15.9). `null`
+   * means "follow the breakpoint": a rail on a wide screen, a drawer below
+   * 768 px. `expanded`/`collapsed` are a person's explicit choice and win until
+   * they change again.
+   */
+  readonly nav: Signal<NavOverride>;
+  /** narrow is true below the 768 px drawer breakpoint (033, SPEC §15.9). */
+  readonly narrow: Signal<boolean>;
+  /**
+   * drawerOpen is true below 768 px while the person has the navigation drawer
+   * open; it drives the backdrop, `aria-modal`/`aria-expanded` and focus. Always
+   * false on a wide screen (the rail is always present there).
+   */
+  readonly drawerOpen: Signal<boolean>;
+  /** navOpen is the resolved visibility the chrome renders (rail or drawer). */
+  readonly navOpen: Signal<boolean>;
+  /**
+   * navExpanded is what the menu button's `aria-expanded` reports: the fuller
+   * shape (labels and folders) is shown. In the rail band that is only true once
+   * the person expands it, even though the icon rail itself is visible (033).
+   */
+  readonly navExpanded: Signal<boolean>;
+  /**
+   * rail is true in the 768–1279 px band, where the nav is an icon rail by
+   * default and the menu button's first press expands it (033, SPEC §15.9).
+   */
+  readonly rail: Signal<boolean>;
   /** syncProgress is the first-sync footer indicator, or null when idle. */
   readonly syncProgress: Signal<SyncProgress | null>;
+  /**
+   * announce is the last view-change message for the polite live region (033,
+   * SPEC §15.8), or null before the first change.
+   */
+  readonly announce: Signal<string | null>;
   /** toasts are the bottom-left notifications (SPEC §15.2). */
   readonly toasts: Signal<Toast[]>;
   /**
@@ -194,8 +239,13 @@ export interface ShellStore {
   showToast(message: string, options?: { tone?: "info" | "error"; undo?: () => void; action?: ToastAction }): number;
   /** dismissToast removes a toast (never throws on an unknown id). */
   dismissToast(id: number): void;
-  /** toggleNav flips the navigation's visibility (033 refines it to a rail). */
+  /**
+   * toggleNav is the menu button (033, SPEC §15.9). On a wide screen it widens
+   * or collapses the rail; below 768 px it closes or opens the drawer.
+   */
   toggleNav(): void;
+  /** closeNav closes the drawer (a link, the backdrop or Esc); a no-op wide. */
+  closeNav(): void;
   /** setSession records the loaded session (settings drive the list shape). */
   setSession(s: SessionResponse): void;
   /** start subscribes to navigation and loads the first page; call once. */
@@ -248,6 +298,16 @@ function stripLocation(path: string): string {
   return path.split("?")[0]?.split("#")[0] ?? "";
 }
 
+/**
+ * viewIdentity is the part of a route that a live region announcement names: the
+ * view, its folder or search query, and an open conversation. A page step keeps
+ * the same identity, so paging is not announced (033, SPEC §15.8).
+ */
+function viewIdentity(route: Route): string {
+  const view = route.view === "folder" ? `folder:${route.folderName ?? ""}` : route.view === "search" ? `search:${route.query ?? ""}` : route.view;
+  return route.threadKey === undefined ? view : `${view}/${route.threadKey}`;
+}
+
 /** createShellStore builds a store per shell mount. */
 export function createShellStore(deps: ShellDeps): ShellStore {
   const session = signal<SessionResponse | null>(null);
@@ -255,7 +315,33 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   const route = signal<Route>(parseRoute(deps.navigation.path()));
   const listState = signal<ListState>({ kind: "loading" });
   const detailState = signal<DetailState>({ kind: "loading" });
-  const navCollapsed = signal(false);
+  // The navigation override and the resolved drawer/rail state (033). The
+  // breakpoint itself is a CSS matter; this signal is only the person's choice
+  // plus enough state to drive the drawer's aria-modal/backdrop and focus.
+  const nav = signal<NavOverride>(null);
+  const initialViewport = deps.viewport;
+  const narrow = signal(initialViewport?.narrow() ?? false);
+  // The 768–1279 px band: an icon rail by default whose menu press expands it
+  // (033, SPEC §15.9). CSS owns the actual width; this only steers the toggle.
+  const rail = signal(initialViewport?.rail() ?? false);
+  // Below 768 px the navigation is a drawer: closed until the menu button opens
+  // it, unlike the wide rail which is present by default (SPEC §15.9).
+  const drawerOpen = signal(false);
+  // The resolved visibility the chrome renders. Wide: the rail follows the
+  // override (expanded unless collapsed). Narrow: only an open drawer shows.
+  // navOpen is whole-nav visibility: a narrow screen shows it only while the
+  // drawer is open; a wide/rail screen shows it unless explicitly collapsed to
+  // zero width. The *rail* band is still "open" — its folders are hidden by CSS,
+  // not made inert, because the role views stay reachable as glyph links.
+  const navOpen = computed(() => (narrow.value ? drawerOpen.value : nav.value !== "collapsed"));
+  const navExpanded = computed(() => {
+    if (narrow.value) {
+      return drawerOpen.value;
+    }
+
+    return rail.value ? nav.value === "expanded" : nav.value !== "collapsed";
+  });
+  const announce = signal<string | null>(null);
   const syncProgress = signal<SyncProgress | null>(null);
   // searching is the "Searching older mail…" notice (030). It is true only for a
   // search route whose latest answer said a server pass is running, and it is
@@ -907,6 +993,18 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     route.value = next;
     syncTitle();
 
+    // Navigating from the drawer closes it (below 768 px); the wide rail is not
+    // affected. A person picked a destination, so the overlay has done its job
+    // (033, SPEC §15.9).
+    drawerOpen.value = false;
+
+    // Announce a *view* change (not a page step) in the polite live region, so a
+    // screen reader follows the navigation without the title or a toast
+    // (033, SPEC §15.8). A page step within one view is silent.
+    if (viewIdentity(previous) !== viewIdentity(next)) {
+      announce.value = viewLabel(next);
+    }
+
     // A route change to another page clears a transient selection (it belonged
     // to the page we left); the open/back paths re-set a specific index after
     // (032 plan §1, §4).
@@ -962,6 +1060,20 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
   const start = async (): Promise<void> => {
     unsubscribe = deps.navigation.subscribe(onPathChange);
+
+    // Follow both breakpoints so the menu button and drawer stay in step when
+    // the window is resized across either crossing (033, SPEC §15.9). The
+    // subscription lives with the store and is removed on dispose, so no
+    // listener outlives the mount.
+    unsubscribeViewport = deps.viewport?.subscribe((next) => {
+      narrow.value = next.narrow;
+      rail.value = next.rail;
+      // Leaving the narrow breakpoint closes any open drawer; the wide rail
+      // takes over from the override.
+      if (!next.narrow) {
+        drawerOpen.value = false;
+      }
+    });
 
     // Open the §14.3 stream before the first load so an early `changed` is not
     // missed; a missing factory (older tests) simply runs without events.
@@ -1137,6 +1249,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   };
 
   let unsubscribe: (() => void) | undefined;
+  let unsubscribeViewport: (() => void) | undefined;
   let eventSource: EventSourceLike | undefined;
 
   // --- Keyboard-driven list state (032, SPEC §15.6/§15.8) -------------------
@@ -1331,8 +1444,14 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     searching,
     detailState,
     title,
-    navCollapsed,
+    nav,
+    narrow,
+    drawerOpen,
+    navOpen,
+    navExpanded,
+    rail,
     syncProgress,
+    announce,
     toasts,
     compose,
     selection,
@@ -1378,7 +1497,29 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     showToast,
     dismissToast,
     toggleNav: () => {
-      navCollapsed.value = !navCollapsed.value;
+      if (narrow.value) {
+        // Below 768 px the menu button opens or closes the drawer, regardless of
+        // any earlier desktop rail choice (SPEC §15.9).
+        drawerOpen.value = !drawerOpen.value;
+        return;
+      }
+
+      // In the 768–1279 px rail band the nav starts as a visible icon rail, so
+      // the first press expands it to reveal labels and folders and a second
+      // returns to the icon rail (not zero width — the rail stays reachable).
+      // At full width the nav is already expanded, so the first press collapses
+      // it away entirely (SPEC §15.9).
+      if (rail.value) {
+        nav.value = nav.value === "expanded" ? null : "expanded";
+        return;
+      }
+
+      nav.value = nav.value === "collapsed" ? "expanded" : "collapsed";
+    },
+    closeNav: () => {
+      if (narrow.value) {
+        drawerOpen.value = false;
+      }
     },
     setSession: (s) => {
       session.value = s;
@@ -1393,6 +1534,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     dispose: () => {
       unsubscribe?.();
       unsubscribe = undefined;
+      unsubscribeViewport?.();
+      unsubscribeViewport = undefined;
       eventSource?.close();
       eventSource = undefined;
       clearSearchNotice();

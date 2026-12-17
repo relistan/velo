@@ -3,6 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { ApiError, SessionResponse } from "./api/types";
 import { DepsContext, type Deps } from "./deps";
 import { IconSprite } from "../design/IconSprite";
+import { useThemeRoot } from "../design/theme";
 import { SignInPage } from "./signin/SignInPage";
 import { strings } from "./strings";
 import { Shell } from "./shell/Shell";
@@ -31,6 +32,21 @@ export function App({
   const [state, setState] = useState<AppState>(() =>
     deps.signedIn ? { kind: "probing" } : { kind: "signedOut" },
   );
+  // The shell reports the live session theme here after a Settings save, so the
+  // app root stays the single theme owner (no handoff race, 033 B3).
+  const [liveTheme, setLiveTheme] = useState<"system" | "light" | "dark" | null>(null);
+
+  // Theme on the document root (033, SPEC §15.7): the page background, the
+  // sign-in screen and native controls follow light/dark, not just the shell.
+  // Every pre-shell state — probing (the normal signed-in first load and the
+  // window after sign-in), signedOut and error — defaults to `system`, so the
+  // first paint is never theme-less (033 B3). In the shell it applies the
+  // resolved session setting. App is the single owner: a second owner in
+  // ShellBody would run its cleanup after this effect's apply on the mount
+  // commit, flashing the pre-shell value (033 B3). ShellBody reports changes.
+  const themeSetting =
+    state.kind === "shell" ? (liveTheme ?? state.session.settings.theme) : "system";
+  useThemeRoot(themeSetting, deps.systemTheme);
 
   const goSignedOut = (): void => setState({ kind: "signedOut" });
 
@@ -88,7 +104,13 @@ export function App({
   return (
     <DepsContext.Provider value={deps}>
       <IconSprite />
-      <AppBody state={state} deps={deps} onSignedIn={signedIn} onSignedOut={goSignedOut} />
+      <AppBody
+        state={state}
+        deps={deps}
+        onSignedIn={signedIn}
+        onSignedOut={goSignedOut}
+        onThemeChange={setLiveTheme}
+      />
     </DepsContext.Provider>
   );
 }
@@ -98,11 +120,13 @@ function AppBody({
   deps,
   onSignedIn,
   onSignedOut,
+  onThemeChange,
 }: {
   readonly state: AppState;
   readonly deps: Deps;
   readonly onSignedIn: () => void;
   readonly onSignedOut: () => void;
+  readonly onThemeChange: (theme: "system" | "light" | "dark") => void;
 }): JSX.Element {
   switch (state.kind) {
     case "signedOut":
@@ -126,7 +150,9 @@ function AppBody({
           timeZone={deps.timeZone}
           eventSource={deps.eventSource}
           random={deps.random}
+          viewport={deps.viewport}
           onSignedOut={onSignedOut}
+          onThemeChange={onThemeChange}
         />
       );
   }

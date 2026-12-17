@@ -11,10 +11,10 @@
   max-height: 80vh;
   display: flex;
   flex-direction: column;
-  background: var(--surface, #ffffff);
-  color: var(--text, #111111);
-  border: 1px solid var(--border, #d0d4da);
-  border-radius: 8px 8px 0 0;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   z-index: 50;
   animation: compose-in 140ms ease-out;
@@ -57,9 +57,9 @@
   align-items: center;
   justify-content: space-between;
   padding: 8px 12px;
-  background: var(--surface-muted, #f2f4f7);
-  border-bottom: 1px solid var(--border, #d0d4da);
-  border-radius: 8px 8px 0 0;
+  background: var(--color-surface-muted);
+  border-bottom: 1px solid var(--color-border);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
   cursor: default;
 }
 
@@ -99,14 +99,14 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  border-bottom: 1px solid var(--border, #e3e6ea);
+  border-bottom: 1px solid var(--color-border);
   padding: 4px 0;
 }
 
 .recipient-row__label {
   min-width: 28px;
   font-size: 13px;
-  color: var(--text-muted, #5b6270);
+  color: var(--color-text-muted);
   padding-top: 4px;
 }
 
@@ -123,8 +123,8 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  background: var(--surface-muted, #eef1f5);
-  border-radius: 12px;
+  background: var(--color-surface-muted);
+  border-radius: var(--radius-pill);
   padding: 2px 8px;
   font-size: 13px;
 }
@@ -157,9 +157,9 @@
   margin: 2px 0 0;
   padding: 4px 0;
   list-style: none;
-  background: var(--surface, #ffffff);
-  border: 1px solid var(--border, #d0d4da);
-  border-radius: 6px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
   z-index: 60;
   max-height: 240px;
@@ -174,14 +174,14 @@
 
 .recipient-row__option--active,
 .recipient-row__option:hover {
-  background: var(--surface-muted, #eef1f5);
+  background: var(--color-surface-muted);
 }
 
 .compose__reveal {
   align-self: flex-start;
   border: none;
   background: transparent;
-  color: var(--accent, #2563eb);
+  color: var(--color-accent);
   font-size: 12px;
   cursor: pointer;
   padding: 0;
@@ -191,14 +191,14 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  border-bottom: 1px solid var(--border, #e3e6ea);
+  border-bottom: 1px solid var(--color-border);
   padding: 4px 0;
 }
 
 .compose__subject-caption {
   min-width: 28px;
   font-size: 13px;
-  color: var(--text-muted, #5b6270);
+  color: var(--color-text-muted);
 }
 
 .compose__subject {
@@ -219,9 +219,9 @@
 }
 
 .compose__format {
-  border: 1px solid var(--border, #d0d4da);
+  border: 1px solid var(--color-border);
   background: transparent;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
   padding: 2px 6px;
   cursor: pointer;
@@ -235,8 +235,8 @@
 
 .compose-editor {
   min-height: 160px;
-  border: 1px solid var(--border, #e3e6ea);
-  border-radius: 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
   padding: 8px;
   overflow-y: auto;
 }
@@ -252,10 +252,10 @@
 }
 
 .compose-editor__rich blockquote {
-  border-left: 2px solid var(--border, #d0d4da);
+  border-left: 2px solid var(--color-border);
   margin-left: 0;
   padding-left: 10px;
-  color: var(--text-muted, #5b6270);
+  color: var(--color-text-muted);
 }
 
 .compose-editor__plain {
@@ -270,7 +270,7 @@
 }
 
 .compose-editor__loading {
-  color: var(--text-muted, #5b6270);
+  color: var(--color-text-muted);
   font-size: 13px;
 }
 
@@ -287,8 +287,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: var(--surface-muted, #eef1f5);
-  border-radius: 6px;
+  background: var(--color-surface-muted);
+  border-radius: var(--radius-md);
   padding: 2px 8px;
   font-size: 13px;
 }
@@ -302,20 +302,20 @@
 
 .compose__error {
   margin: 4px 0 0;
-  color: var(--danger, #b42318);
+  color: var(--color-danger);
   font-size: 13px;
 }
 
 .compose__invalid {
   margin: 2px 0 0;
-  color: var(--danger, #b42318);
+  color: var(--color-danger);
   font-size: 12px;
 }
 
 .compose__status {
   margin: 0;
   font-size: 12px;
-  color: var(--text-muted, #5b6270);
+  color: var(--color-text-muted);
 }
 
 .compose__bottombar {
@@ -323,14 +323,14 @@
   align-items: center;
   gap: 8px;
   padding-top: 6px;
-  border-top: 1px solid var(--border, #e3e6ea);
+  border-top: 1px solid var(--color-border);
 }
 
 .compose__send {
-  background: var(--accent, #2563eb);
-  color: #ffffff;
+  background: var(--color-accent);
+  color: var(--color-accent-text);
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   padding: 6px 18px;
   font-size: 14px;
   cursor: pointer;
@@ -344,9 +344,9 @@
 .compose__attach,
 .compose__plain,
 .compose__discard {
-  border: 1px solid var(--border, #d0d4da);
+  border: 1px solid var(--color-border);
   background: transparent;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   padding: 4px 10px;
   font-size: 13px;
   cursor: pointer;
@@ -356,7 +356,7 @@
 .compose__discard {
   margin-left: auto;
   border-color: transparent;
-  color: var(--danger, #b42318);
+  color: var(--color-danger);
 }
 
 /* The launcher button in the navigation. */
@@ -366,9 +366,9 @@
   margin: 8px 0;
   padding: 8px 12px;
   border: none;
-  border-radius: 6px;
-  background: var(--accent, #2563eb);
-  color: #ffffff;
+  border-radius: var(--radius-md);
+  background: var(--color-accent);
+  color: var(--color-accent-text);
   font-size: 14px;
   cursor: pointer;
 }
@@ -380,12 +380,27 @@
   font-size: 12px;
   padding: 1px 8px;
   border-radius: 10px;
-  background: var(--surface-muted, #eef1f5);
-  color: var(--text-muted, #5b6270);
+  background: var(--color-surface-muted);
+  color: var(--color-text-muted);
 }
 
 .compose__notice {
   margin: 2px 0 0;
   font-size: 12px;
-  color: var(--text-muted, #5b6270);
+  color: var(--color-text-muted);
+}
+
+/* Below 768 px compose opens full screen (033, SPEC §15.9): the docked window's
+ * right/bottom offset and rounded top would otherwise waste the small canvas. */
+@media (max-width: 767.98px) {
+  .compose {
+    top: 0;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    width: auto;
+    max-width: none;
+    max-height: none;
+    border-radius: 0;
+  }
 }

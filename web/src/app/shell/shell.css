@@ -67,9 +67,9 @@
   min-width: 180px;
   padding: var(--space-1);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius, 6px);
+  border-radius: var(--radius-md);
   background: var(--color-surface);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  box-shadow: var(--shadow-float);
 }
 
 .topbar__menu-item {
@@ -120,9 +120,9 @@
   margin: 0;
   padding: var(--space-3);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md, 6px);
+  border-radius: var(--radius-md);
   background: var(--color-surface);
-  box-shadow: 0 4px 16px rgb(0 0 0 / 12%);
+  box-shadow: var(--shadow-float);
 }
 
 .searchform__row {
@@ -191,12 +191,139 @@
   flex: 0 0 auto;
   padding: var(--space-3) var(--space-2);
   border-right: 1px solid var(--color-border);
+  background: var(--color-bg);
 }
 
-.nav--collapsed {
+/* The rail glyphs sit beside a label; only the rail/collapsed shape hides the
+ * label visually (033, SPEC §15.9), never from assistive technology. */
+.nav__glyph,
+.nav__compose-glyph {
+  display: none;
+  min-width: 1.5ch;
+  text-align: center;
+  font-weight: 600;
+}
+
+.nav__link {
+  justify-content: flex-start;
+}
+
+/* Below 1280 px the navigation collapses to the icon rail, but every view keeps
+ * its accessible name: the label is clipped, the glyph stands in (SPEC §15.9). */
+@media (max-width: 1279.98px) {
+  .nav:not(.nav--drawer) {
+    width: 72px;
+    padding: var(--space-2) var(--space-1);
+  }
+
+  .nav:not(.nav--drawer) .nav__glyph,
+  .nav:not(.nav--drawer) .nav__compose-glyph {
+    display: inline-block;
+  }
+
+  .nav:not(.nav--drawer) .nav__label,
+  .nav:not(.nav--drawer) .nav__compose-label,
+  .nav:not(.nav--drawer) .nav__count,
+  .nav:not(.nav--drawer) .nav__heading {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* The folder tree is not part of the icon rail: it is display:none so its
+   * links leave the tab order entirely rather than sitting invisibly focusable
+   * (033 B2). Widening the nav to `.nav--expanded` reveals it again. */
+  .nav:not(.nav--drawer) .nav__folders {
+    display: none;
+  }
+
+  .nav:not(.nav--drawer) .nav__link {
+    justify-content: center;
+  }
+}
+
+/* The explicit expand (the menu button between 768 and 1279 px) overrides the
+ * rail so labels and folders are revealed; at 1280 px and up the nav is already
+ * full width, so this is a harmless no-op there (033 B2, SPEC §15.9). It is
+ * ordered after the rail media query so it wins at equal specificity. */
+.nav--expanded:not(.nav--drawer) {
+  width: 208px;
+  padding: var(--space-3) var(--space-2);
+}
+
+.nav--expanded:not(.nav--drawer) .nav__glyph,
+.nav--expanded:not(.nav--drawer) .nav__compose-glyph {
+  display: none;
+}
+
+.nav--expanded:not(.nav--drawer) .nav__label,
+.nav--expanded:not(.nav--drawer) .nav__compose-label,
+.nav--expanded:not(.nav--drawer) .nav__count,
+.nav--expanded:not(.nav--drawer) .nav__heading {
+  position: static;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  clip: auto;
+  white-space: normal;
+}
+
+.nav--expanded:not(.nav--drawer) .nav__folders {
+  display: block;
+}
+
+.nav--expanded:not(.nav--drawer) .nav__link {
+  justify-content: flex-start;
+}
+
+/* The explicit collapse (the menu button on a wide screen) hides labels and
+ * narrows to the rail without relying on the breakpoint. */
+.nav--collapsed:not(.nav--drawer) {
   width: 0;
   padding: 0;
   border-right: none;
+  overflow: hidden;
+}
+
+/* Below 768 px the navigation is a drawer over the list: hidden until the menu
+ * button opens it, then a modal overlay with a backdrop (SPEC §15.9). */
+.nav--drawer {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 60;
+  width: 264px;
+  max-width: 80vw;
+  padding: var(--space-3) var(--space-2);
+  background: var(--color-surface);
+  border-right: 1px solid var(--color-border);
+  box-shadow: var(--shadow-float);
+  overflow-y: auto;
+  transform: translateX(-100%);
+  transition: transform var(--motion);
+}
+
+.nav--drawer.nav--open {
+  transform: translateX(0);
+}
+
+.nav__backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  border: 0;
+  padding: 0;
+  background: rgb(0 0 0 / 40%);
+  cursor: pointer;
 }
 
 .nav__list,
@@ -251,7 +378,11 @@
 }
 
 .row td {
-  padding: var(--space-2) var(--space-3);
+  /* Density changes row height and padding only (033, SPEC §15.7); the tokens
+   * are set per `data-density` on the shell root in tokens.css. Table cells
+   * ignore `min-height`, so the real 40/48/32 px heights use `height` (033 B7). */
+  padding: var(--row-padding-y) var(--row-padding-x);
+  height: var(--row-height);
   border-bottom: 1px solid var(--color-border);
   vertical-align: top;
 }
@@ -273,7 +404,10 @@
   margin-left: var(--space-1);
   padding: 0 var(--space-2);
   border-radius: var(--radius-pill);
-  background: var(--color-border);
+  /* A dedicated AA pair, not `--color-border` (which failed 4.5:1 as chip text
+   * inherited --color-text; 033 B1). Proven by tokens.test.ts in both themes. */
+  background: var(--color-chip-bg);
+  color: var(--color-chip-text);
   font-size: 12px;
 }
 
@@ -328,7 +462,7 @@
 }
 
 .list tr:focus-visible {
-  outline: 2px solid var(--color-accent, #0060df);
+  outline: 2px solid var(--color-accent);
   outline-offset: -2px;
 }
 
@@ -340,7 +474,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.4);
+  background: rgb(0 0 0 / 40%);
 }
 
 .dialog {
@@ -349,9 +483,9 @@
   overflow: auto;
   background: var(--color-surface);
   color: var(--color-text);
-  border-radius: var(--radius, 8px);
+  border-radius: var(--radius-md);
   border: 1px solid var(--color-border);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--shadow-float);
 }
 
 .dialog__header {
@@ -403,7 +537,7 @@
   font-size: 12px;
   padding: 1px 6px;
   border: 1px solid var(--color-border);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 
 .shortcut-row__label {
@@ -423,11 +557,44 @@
   background: transparent;
   color: var(--color-text);
   padding: var(--space-2) var(--space-3);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
 }
 
 .folder-picker__item:focus-visible {
-  outline: 2px solid var(--color-accent, #0060df);
+  outline: 2px solid var(--color-accent);
   outline-offset: -2px;
+}
+
+/* Small screens (033, SPEC §15.9). Below 768 px Velo is single-column: the list
+ * and conversation take the full width and the navigation becomes the drawer
+ * rendered above (never an inline column). Breakpoint layout is CSS-first; the
+ * drawer's open/close and focus live in the store and the component. */
+@media (max-width: 767.98px) {
+  .shell__body {
+    flex-direction: column;
+  }
+
+  .shell__main {
+    width: 100%;
+  }
+
+  .topbar {
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-2);
+  }
+
+  /* The search field is the one flexible element; the wordmark and account name
+   * give way so the menu, search and help controls stay reachable. */
+  .topbar__wordmark,
+  .topbar__account {
+    max-width: 30vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .topbar__account {
+    margin-left: 0;
+  }
 }

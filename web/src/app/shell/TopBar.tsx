@@ -21,6 +21,10 @@ export function TopBar({
   readonly clock: Clock;
 }): JSX.Element {
   const [menuOpen, setMenuOpen] = useState(false);
+  // The menu button reports whether the fuller navigation shape (labels and
+  // folders) is shown: in the rail band that is only true once expanded, and
+  // below 768 px it follows the drawer (033, SPEC §15.9).
+  const navExpanded = store.navExpanded.value;
 
   return (
     <header class="topbar">
@@ -28,7 +32,7 @@ export function TopBar({
         type="button"
         class="topbar__menu"
         aria-label={strings.shell.menuButton}
-        aria-expanded={!store.navCollapsed.value}
+        aria-expanded={navExpanded}
         aria-controls="velo-nav"
         onClick={() => store.toggleNav()}
       >

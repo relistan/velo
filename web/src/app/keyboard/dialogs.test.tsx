@@ -105,6 +105,52 @@ describe("folder picker (032)", () => {
   });
 });
 
+describe("dialog focus trap (033, SPEC §15.8)", () => {
+  it("keeps Tab and Shift+Tab inside the help dialog", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = new FakeApi().onSession(session).onFolders(folders).onThreads("inbox", emptyInbox);
+    renderApp({ api, signedIn: true, path: "/inbox" });
+
+    await screen.findByText(strings.shell.empty);
+    await user.keyboard("?");
+    const dialog = await screen.findByRole("dialog", { name: strings.keyboard.helpTitle });
+
+    // Tab many times: focus never leaves the dialog (032 restored, but 033 traps).
+    for (let i = 0; i < 6; i++) {
+      await user.tab();
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    }
+
+    // Shift+Tab wraps backwards, still inside.
+    await user.tab({ shift: true });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+
+  it("restores the previous focus when the picker closes", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", emptyInbox)
+      .onThreads("archive", emptyInbox);
+    renderApp({ api, signedIn: true, path: "/inbox" });
+
+    await screen.findByText(strings.shell.empty);
+    // Focus a control we can prove focus returns to: the menu button.
+    const menu = screen.getByRole("button", { name: strings.shell.menuButton });
+    menu.focus();
+
+    await user.keyboard("gl");
+    const dialog = await screen.findByRole("dialog", { name: strings.keyboard.folderPickerTitle });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    // Esc closes the dialog through the dispatcher; the trap restores focus.
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: strings.keyboard.folderPickerTitle })).toBeNull());
+    expect(document.activeElement).toBe(menu);
+  });
+});
+
 describe("action toolbar aria-keyshortcuts (032)", () => {
   it("labels the action buttons with their shortcuts", async () => {
     const api = new FakeApi()

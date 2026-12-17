@@ -5,6 +5,8 @@ import { render } from "@testing-library/preact";
 import { FakeApi } from "../testing/FakeApi";
 import { FakeClock } from "../testing/FakeClock";
 import { FakeRandom } from "../testing/FakeRandom";
+import { FakeSystemTheme } from "../testing/FakeSystemTheme";
+import { FakeViewport } from "../testing/FakeViewport";
 import { DepsContext, type Deps } from "../app/deps";
 import { ComposeWindow } from "./ComposeWindow";
 import { createComposeStore, type ComposeSeed } from "./state";
@@ -41,6 +43,8 @@ function deps(api: FakeApi, clock: FakeClock): Deps {
     }),
     random: new FakeRandom(),
     confirm: () => true,
+    systemTheme: new FakeSystemTheme(false),
+    viewport: new FakeViewport(false),
   };
 }
 

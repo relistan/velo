@@ -73,10 +73,15 @@ export function useShortcuts(store: ShellStore): void {
 
     document.addEventListener("pointerdown", clearPending, true);
     document.addEventListener("focusin", clearPending, true);
+    // A blur of the whole window (switching apps, a native dialog) must also
+    // cancel a prefix, so the "waiting for the next key" cue never survives the
+    // window (032 note 8, closed by 033).
+    window.addEventListener("blur", clearPending);
     return () => {
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("pointerdown", clearPending, true);
       document.removeEventListener("focusin", clearPending, true);
+      window.removeEventListener("blur", clearPending);
     };
   }, [store, deps]);
 }

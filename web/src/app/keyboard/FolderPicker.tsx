@@ -1,9 +1,10 @@
 import type { JSX } from "preact";
-import { useEffect, useRef } from "preact/hooks";
+import { useRef } from "preact/hooks";
 import type { FolderSummary } from "../api/types";
 import { strings } from "../strings";
 import type { ShellStore } from "../shell/store";
 import { displayFolderName } from "../shell/Navigation";
+import { useFocusTrap } from "./focusTrap";
 
 // The go-to / move-to folder picker (032, SPEC §15.6, plan §3.5). `v`/`l` open
 // it in move mode (move the open conversation to a folder) and `g l` opens it in
@@ -19,15 +20,12 @@ export function FolderPicker({ store, onClose }: FolderPickerProps): JSX.Element
   const folders = store.folders.value;
   const delim = folders?.delim ?? "/";
   const list = folders?.folders ?? [];
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const firstRef = useRef<HTMLButtonElement | null>(null);
 
-  // Focus the first folder on open; restore the previous focus on close, so
-  // Esc never strands focus on <body> (SPEC §15.8, plan §4).
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    firstRef.current?.focus();
-    return () => previous?.focus?.();
-  }, []);
+  // Focus the first folder on open, keep Tab inside, and restore the previous
+  // focus on close (033, SPEC §15.8, plan §4).
+  useFocusTrap(dialogRef, firstRef);
 
   const choose = (folder: FolderSummary): void => {
     if (store.pickerMode.value === "move") {
@@ -41,7 +39,7 @@ export function FolderPicker({ store, onClose }: FolderPickerProps): JSX.Element
 
   return (
     <div class="dialog-backdrop">
-      <div class="dialog" role="dialog" aria-modal="true" aria-label={strings.keyboard.folderPickerTitle}>
+      <div ref={dialogRef} class="dialog" role="dialog" aria-modal="true" aria-label={strings.keyboard.folderPickerTitle}>
         <header class="dialog__header">
           <h2 class="dialog__title">{strings.keyboard.folderPickerTitle}</h2>
           <button
