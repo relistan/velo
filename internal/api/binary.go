@@ -250,27 +250,33 @@ func (s *server) serveImageProxy(w http.ResponseWriter, r *http.Request) {
 
 	if rawURL == "" || sig == "" || s.deps.ImageProxy == nil ||
 		!s.deps.ImageProxy.Verify(user.ID, rawURL, sig) {
-		s.writeImageRefused(w, r)
+		s.writeImageRefused(w, r, "missing or invalid signature")
 
 		return
 	}
 
 	if s.deps.ImageFetch == nil {
-		s.writeImageRefused(w, r)
+		s.writeImageRefused(w, r, "image fetching is not configured")
 
 		return
 	}
 
 	body, contentType, err := s.deps.ImageFetch(r.Context(), rawURL)
-	if err != nil || len(body) == 0 || len(body) > imageFetchMaxBytes {
-		s.writeImageRefused(w, r)
+	if err != nil {
+		s.writeImageRefused(w, r, err.Error())
+
+		return
+	}
+
+	if len(body) == 0 || len(body) > imageFetchMaxBytes {
+		s.writeImageRefused(w, r, "empty body or over the size cap")
 
 		return
 	}
 
 	sniffed := http.DetectContentType(body)
 	if !strings.HasPrefix(sniffed, "image/") {
-		s.writeImageRefused(w, r)
+		s.writeImageRefused(w, r, "response is not an image")
 
 		return
 	}
@@ -349,8 +355,12 @@ func (s *server) writeBinaryNotFound(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// writeImageRefused writes the one opaque proxy refusal.
-func (s *server) writeImageRefused(w http.ResponseWriter, r *http.Request) {
+// writeImageRefused writes the one opaque proxy refusal. The client never learns
+// why; the reason goes to the operator's log, without the image URL (the URL is
+// the sender's and may identify the recipient).
+func (s *server) writeImageRefused(w http.ResponseWriter, r *http.Request, reason string) {
+	s.apiLogger().Info("api: image refused", userLogAttrs(r, "reason", reason)...)
+
 	writeFailure(w, s.apiLogger(), Failure{
 		Status: http.StatusBadGateway, Code: "image_refused", Message: "That image couldn't be loaded.",
 	})

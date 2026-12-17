@@ -42,6 +42,31 @@ type Clock interface {
 // cannot use the proxy to probe internal hosts.
 var ErrRefused = errors.New("imgfetch: refused")
 
+// refuse is ErrRefused carrying the reason class. The reason is for the
+// operator's log only: it names no host or URL, and a caller that tests
+// errors.Is(err, ErrRefused) sees the same one outcome as before.
+func refuse(reason string) error {
+	return fmt.Errorf("%w: %s", ErrRefused, reason)
+}
+
+// requestReason classifies a failed request without echoing the host.
+func requestReason(err error) string {
+	switch {
+	case errors.Is(err, netguard.ErrRefused):
+		return "blocked by network policy"
+	case errors.Is(err, netguard.ErrCertificate):
+		return "certificate not trusted"
+	case errors.Is(err, netguard.ErrHandshake):
+		return "tls handshake failed"
+	case errors.Is(err, netguard.ErrDial):
+		return "could not connect"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "timed out"
+	default:
+		return "request failed"
+	}
+}
+
 // Fetcher fetches guarded remote images through one netguard connector.
 type Fetcher struct {
 	conn  *netguard.Connector
@@ -54,20 +79,21 @@ func New(conn *netguard.Connector, clock Clock) *Fetcher {
 }
 
 // Fetch retrieves rawURL and returns its bytes and sniffed content type. Every
-// failure is ErrRefused; a non-image response is refused.
+// failure is ErrRefused, with the reason class wrapped for the log; a non-image
+// response is refused.
 func (f *Fetcher) Fetch(ctx context.Context, rawURL string) ([]byte, string, error) {
 	if f.conn == nil || f.clock == nil {
-		return nil, "", ErrRefused
+		return nil, "", refuse("fetcher not configured")
 	}
 
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Hostname() == "" {
-		return nil, "", ErrRefused
+		return nil, "", refuse("bad url")
 	}
 
 	port, secure, ok := endpointPort(u)
 	if !ok {
-		return nil, "", ErrRefused
+		return nil, "", refuse("unsupported scheme or port")
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -86,7 +112,7 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string) ([]byte, string, err
 
 	body, contentType, err := f.do(ctx, u, port, secure)
 	if err != nil {
-		return nil, "", ErrRefused
+		return nil, "", err
 	}
 
 	return body, contentType, nil
@@ -145,7 +171,7 @@ func (f *Fetcher) do(ctx context.Context, u *url.URL, port int, secure bool) ([]
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, "", ErrRefused
+		return nil, "", refuse("bad url")
 	}
 
 	req.Header.Set("User-Agent", "")
@@ -154,25 +180,35 @@ func (f *Fetcher) do(ctx context.Context, u *url.URL, port int, secure bool) ([]
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, "", ErrRefused
+		return nil, "", refuse(requestReason(err))
 	}
 
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		// Redirects are never followed (SPEC §13.3), so a CDN that redirects its
+		// images is refused; say so, because that is the common surprise.
+		return nil, "", refuse(fmt.Sprintf("redirect not followed (status %d)", resp.StatusCode))
+	}
+
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", ErrRefused
+		return nil, "", refuse(fmt.Sprintf("upstream status %d", resp.StatusCode))
 	}
 
 	limited := io.LimitReader(resp.Body, MaxBytes+1)
 
 	body, err := io.ReadAll(limited)
-	if err != nil || len(body) > MaxBytes {
-		return nil, "", ErrRefused
+	if err != nil {
+		return nil, "", refuse("body read failed")
+	}
+
+	if len(body) > MaxBytes {
+		return nil, "", refuse("body over size cap")
 	}
 
 	contentType := http.DetectContentType(body)
 	if len(contentType) < len("image/") || contentType[:len("image/")] != "image/" {
-		return nil, "", ErrRefused
+		return nil, "", refuse("response is not an image")
 	}
 
 	return body, contentType, nil

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"velo/internal/netguard"
@@ -133,8 +134,14 @@ func TestFetchRefusesRedirect(t *testing.T) {
 		})
 	})
 
-	if _, _, err := newFetcher(t, dialer).Fetch(context.Background(), "http://img.example.test/a.png"); !errors.Is(err, ErrRefused) {
-		t.Errorf("Fetch(redirect) = %v, want ErrRefused", err)
+	_, _, err := newFetcher(t, dialer).Fetch(context.Background(), "http://img.example.test/a.png")
+	if !errors.Is(err, ErrRefused) {
+		t.Fatalf("Fetch(redirect) = %v, want ErrRefused", err)
+	}
+
+	// The reason names the redirect for the operator's log, and never the host.
+	if got := err.Error(); !strings.Contains(got, "redirect not followed (status 302)") || strings.Contains(got, "example.test") {
+		t.Errorf("Fetch(redirect) reason = %q", got)
 	}
 }
 
