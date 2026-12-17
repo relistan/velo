@@ -35,13 +35,13 @@ type ContractServer interface {
 // written before trust is established; the unit tier's fake replaces the whole
 // boundary, so it asserts what it can: the Dial command was recorded and no
 // LOGIN preceded a failed STARTTLS dial.
-func RunContract(t *testing.T, newServer func() ContractServer) {
+func RunContract(t *testing.T, newServer func(*testing.T) ContractServer) {
 	t.Helper()
 
 	t.Run("right credentials succeed", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		conn := mustDial(t, srv)
 
 		user, pass := srv.Credentials()
@@ -57,7 +57,7 @@ func RunContract(t *testing.T, newServer func() ContractServer) {
 	t.Run("wrong password is ErrAuthFailed", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		conn := mustDial(t, srv)
 
 		user, _ := srv.Credentials()
@@ -73,7 +73,7 @@ func RunContract(t *testing.T, newServer func() ContractServer) {
 	t.Run("unknown user is ErrAuthFailed", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		conn := mustDial(t, srv)
 
 		_, pass := srv.Credentials()
@@ -89,7 +89,7 @@ func RunContract(t *testing.T, newServer func() ContractServer) {
 	t.Run("capabilities gate matches CheckRequired", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		conn := mustDial(t, srv)
 
 		user, pass := srv.Credentials()
@@ -110,7 +110,7 @@ func RunContract(t *testing.T, newServer func() ContractServer) {
 	t.Run("dial honours the configured security", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		ep := srv.Endpoint()
 
 		conn, err := srv.Factory().Dial(context.Background(), ep)
@@ -136,7 +136,7 @@ func RunContract(t *testing.T, newServer func() ContractServer) {
 	t.Run("close is idempotent", func(t *testing.T) {
 		t.Parallel()
 
-		conn := mustDial(t, newServer())
+		conn := mustDial(t, newServer(t))
 
 		if err := conn.Close(); err != nil {
 			t.Fatalf("first Close = %v", err)

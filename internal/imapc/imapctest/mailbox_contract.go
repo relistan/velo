@@ -66,7 +66,7 @@ func contractCapsFor(srv MailboxServer) ContractCaps {
 // IDLE view. It runs against FakeMailServer in the unit tier and the go-imap
 // memory server in test/integration; capability-gated rows skip where the
 // server cannot prove them.
-func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
+func RunMailboxContract(t *testing.T, newServer func(*testing.T) MailboxServer) {
 	t.Helper()
 
 	const folder = "INBOX"
@@ -94,7 +94,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("list reports folders with delimiter and attributes", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 		srv.SeedFolder(archive, "\\Archive")
 		sess := open(t, srv)
@@ -124,7 +124,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("select reports uidvalidity, uidnext and exists", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 		srv.Append(folder, testMessage("<m1@test>", "first"))
 		sess := open(t, srv)
@@ -150,7 +150,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("status reports counts without selecting", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 		srv.Append(folder, testMessage("<st1@test>", "one"))
 		srv.Append(folder, testMessage("<st2@test>", "two"), "\\Seen")
@@ -177,7 +177,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("uidvalidity changes when a folder is deleted and recreated", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		first := srv.SeedFolder("Temp")
 		sess := open(t, srv)
 
@@ -211,7 +211,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("fetch returns headers, flags and modseq", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 		uid := srv.Append(folder, testMessage("<m2@test>", "hello body"), "\\Seen")
 		sess := open(t, srv)
@@ -265,7 +265,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("fetch part returns exactly that part", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 		raw := []byte("From: Sender <[REDACTED_EMAIL]>\r\n" +
 			"To: Reader <[REDACTED_EMAIL]>\r\n" +
@@ -319,7 +319,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("fetch body returns raw bytes", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 		raw := testMessage("<m3@test>", "the raw body")
 		uid := srv.Append(folder, raw)
@@ -342,7 +342,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("fetch returns the references header", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 		raw := []byte("From: Sender <[REDACTED_EMAIL]>\r\n" +
 			"To: Reader <[REDACTED_EMAIL]>\r\n" +
@@ -378,7 +378,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("fetch tolerates an absent references header", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 		uid := srv.Append(folder, testMessage("<noref@test>", "no references"))
 		sess := open(t, srv)
@@ -404,7 +404,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("store sets and removes flags", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 		uid := srv.Append(folder, testMessage("<m4@test>", "body"))
 		sess := open(t, srv)
@@ -433,7 +433,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("move leaves unrelated deleted mail untouched", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 		srv.SeedFolder(archive)
 
@@ -486,7 +486,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("uid expunge affects exactly the given uids", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 
 		first := srv.Append(folder, testMessage("<e1@test>", "one"), "\\Deleted")
@@ -518,7 +518,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("search finds messages by flag", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 
 		seen := srv.Append(folder, testMessage("<s1@test>", "seen"), "\\Seen")
@@ -542,7 +542,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("search distinguishes TEXT from BODY", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 
 		// subjectword appears in the Subject header and in the body; bodyword
@@ -601,7 +601,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("append returns a uid", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 		sess := open(t, srv)
 
@@ -618,7 +618,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("scripted NO becomes ErrServerRefused", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 
 		scripted, ok := srv.(interface{ ScriptServerRefused() })
@@ -638,7 +638,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("mid-command disconnect is a transport error", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 
 		scripted, ok := srv.(interface{ ScriptDisconnect() })
@@ -662,7 +662,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("idle reports a message appended by another client", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder(folder)
 		sess := open(t, srv)
 
@@ -706,7 +706,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("changedsince returns exactly the changed flags", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		if !contractCapsFor(srv).MODSEQ {
 			t.Skip("server does not support CONDSTORE/MODSEQ; row is interop-only (036)")
 		}
@@ -750,7 +750,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("create then list shows the new mailbox", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		sess := open(t, srv)
 
 		if err := sess.Create(context.Background(), "Projects", nil); err != nil {
@@ -770,7 +770,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("duplicate create is ErrFolderExists", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder("Projects")
 		sess := open(t, srv)
 
@@ -783,7 +783,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("rename succeeds and moves the name", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder("Old")
 		sess := open(t, srv)
 
@@ -808,7 +808,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("rename of a missing source is ErrFolderNotFound", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		sess := open(t, srv)
 
 		err := sess.Rename(context.Background(), "Ghost", "Other")
@@ -820,7 +820,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("delete removes the mailbox", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		srv.SeedFolder("Gone")
 		sess := open(t, srv)
 
@@ -841,7 +841,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("delete of a missing mailbox is ErrFolderNotFound", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		sess := open(t, srv)
 
 		err := sess.Delete(context.Background(), "Ghost")
@@ -853,7 +853,7 @@ func RunMailboxContract(t *testing.T, newServer func() MailboxServer) {
 	t.Run("noop succeeds", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		sess := open(t, srv)
 
 		if err := sess.Noop(context.Background()); err != nil {

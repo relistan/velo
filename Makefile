@@ -19,8 +19,8 @@ help: ## Show this help.
 	@echo "  test-go           Go unit tests through the budget checker"
 	@echo "  test-web          web unit tests (vitest), skipped until web/ exists"
 	@echo "  test-integration  integration tier (-tags integration)"
-	@echo "  test-interop      interop tier (-tags interop), skipped until present"
-	@echo "  test-perf         perf tier (-tags perf), skipped until present"
+	@echo "  test-interop      interop tier (-tags interop) against deploy/ containers"
+	@echo "  test-perf         perf tier (-tags perf) over the generated 100k mailbox"
 	@echo "  test-all          every tier, in order"
 	@echo "  lint              go vet + golangci-lint (unit and slow-tier tags)"
 	@echo "  fmt               gofmt + golangci-lint --fix"
@@ -62,15 +62,45 @@ test-integration:
 		echo "make test-integration: skipped, test/integration/ has no Go files yet" >&2; \
 	fi
 
-## test-interop runs the interop tier, or skips until it exists.
-test-interop:
-	@if compgen -G "test/interop/*.go" > /dev/null; then \
-		$(GO) test -race -shuffle=on -tags interop ./test/interop/...; \
-	else \
-		echo "make test-interop: skipped, test/interop/ has no Go files yet" >&2; \
-	fi
+## test-interop starts deploy/ (Dovecot full+minimal, SMTP sink), mints the
+## shared harness CA and the per-row account passwd-file, runs the interop
+## contract/P1 suites, then tears everything down. It fails fast with diagnostics if the containers never become healthy
+## (TESTING §2.3, §11.1, plan §3).
+COMPOSE ?= docker compose
+COMPOSE_FILE ?= deploy/docker-compose.yml
+INTEROP_ENV = INTEROP=1 \
+	INTEROP_CA_FILE=$(CURDIR)/deploy/.certs/ca.pem \
+	INTEROP_ACCOUNTS_FILE=$(CURDIR)/deploy/.accounts/accounts.txt \
+	INTEROP_SINK_DIR=$(CURDIR)/deploy/.sink \
+	INTEROP_FULL_HOST=localhost INTEROP_FULL_IMAPS=1993 INTEROP_FULL_STARTTLS=1143 \
+	INTEROP_MIN_HOST=localhost INTEROP_MIN_IMAPS=2993 INTEROP_MIN_STARTTLS=2143 \
+	INTEROP_SMTP_STARTTLS=2587 INTEROP_SMTP_TLS=2465
 
-## test-perf runs the perf tier, or skips until it exists.
+test-interop:
+	@if ! compgen -G "test/interop/*.go" > /dev/null; then \
+		echo "make test-interop: skipped, test/interop/ has no Go files yet" >&2; exit 0; \
+	fi
+	@mkdir -p deploy/.sink
+	@rm -f deploy/.sink/*.eml
+	@echo "==> minting interop CA into deploy/.certs"
+	@$(GO) run ./tools/interopcerts deploy/.certs
+	@echo "==> writing per-row interop accounts into deploy/.accounts"
+	@$(GO) run ./tools/interopaccts deploy/.accounts
+	@echo "==> starting deploy/ containers"
+	@$(COMPOSE) -f $(COMPOSE_FILE) up -d --wait --wait-timeout 120 || \
+		{ echo "interop containers failed to become healthy" >&2; \
+		  $(COMPOSE) -f $(COMPOSE_FILE) ps >&2 || true; \
+		  $(COMPOSE) -f $(COMPOSE_FILE) logs --no-color >&2 || true; \
+		  $(COMPOSE) -f $(COMPOSE_FILE) down -v >&2 || true; exit 1; }
+	@set -o pipefail; rc=0; \
+		$(INTEROP_ENV) $(GO) test -race -shuffle=on -tags interop ./test/interop/... || rc=$$?; \
+		$(COMPOSE) -f $(COMPOSE_FILE) down -v; \
+		exit $$rc
+
+## test-perf measures the SPEC §15.10 budgets against the generated 100k
+## mailbox (TESTING §2.5, §6.3). VELO_PERF_DIR caches the fixture across runs;
+## VELO_PERF_ENFORCE=1 (the dedicated runner) turns budget breaches into
+## failures, while a developer run records the figures and passes.
 test-perf:
 	@if compgen -G "test/perf/*.go" > /dev/null; then \
 		$(GO) test -tags perf -timeout 15m ./test/perf/...; \

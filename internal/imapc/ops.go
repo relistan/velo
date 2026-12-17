@@ -134,6 +134,7 @@ func (c *conn) Fetch(ctx context.Context, uids UIDSet, opts *FetchOptions) ([]Me
 	var (
 		bodySection   *imap.FetchItemBodySection
 		partSection   *imap.FetchItemBodySection
+		partMIME      *imap.FetchItemBodySection
 		refsSection   *imap.FetchItemBodySection
 		headerSection *imap.FetchItemBodySection
 	)
@@ -153,12 +154,20 @@ func (c *conn) Fetch(ctx context.Context, uids UIDSet, opts *FetchOptions) ([]Me
 		}
 
 		if len(opts.Part) > 0 {
+			// BODY[part] carries the part's body (a multipart part's section
+			// includes that part's headers), while BODY[part.MIME] always
+			// carries the part's MIME headers. A non-multipart message's part 1
+			// body omits its headers, so keep both and rebuild the entity.
 			partSection = &imap.FetchItemBodySection{
+				Part: append([]int(nil), opts.Part...),
+				Peek: true,
+			}
+			partMIME = &imap.FetchItemBodySection{
 				Part:      append([]int(nil), opts.Part...),
 				Specifier: imap.PartSpecifierMIME,
 				Peek:      true,
 			}
-			fetchOpts.BodySection = append(fetchOpts.BodySection, partSection)
+			fetchOpts.BodySection = append(fetchOpts.BodySection, partSection, partMIME)
 		}
 
 		if opts.Header {
@@ -179,7 +188,7 @@ func (c *conn) Fetch(ctx context.Context, uids UIDSet, opts *FetchOptions) ([]Me
 
 	msgs := make([]Message, 0, len(bufs))
 	for _, buf := range bufs {
-		msgs = append(msgs, toMessage(buf, bodySection, partSection, refsSection, headerSection))
+		msgs = append(msgs, toMessage(buf, bodySection, partSection, partMIME, refsSection, headerSection))
 	}
 
 	return msgs, nil

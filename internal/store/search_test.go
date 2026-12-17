@@ -204,6 +204,76 @@ func TestSearchViewGroupsConversations(t *testing.T) {
 	}
 }
 
+// TestSearchViewFTSSubqueryCountsEachConversationOnce proves the real search
+// predicate shape — a text leaf compiles to `m.id IN (SELECT rowid FROM
+// message_fts WHERE message_fts MATCH ?)` — still counts and pages one
+// conversation once when several of its messages match. 036 rewrote the list
+// membership from a per-thread correlated EXISTS to a set join for performance;
+// this pins the result set at the unit tier.
+func TestSearchViewFTSSubqueryCountsEachConversationOnce(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	c := openTestCache(t)
+
+	inbox := seedIngestFolder(t, c, "INBOX", RoleInbox)
+
+	// Three messages in one conversation and one in another; every message in
+	// the first conversation matches, so a per-row join would over-count it.
+	firstID, threadID := seedViewMessage(t, c, inbox, 1, "thread-a@test", "Quokka plans", "[REDACTED_EMAIL]", 3, nil)
+
+	for i, uid := range []uint32{2, 3} {
+		id, _, err := c.IngestMessage(ctx, IngestMessage{
+			Message: CachedMessage{
+				FolderID: inbox.ID, UID: uid, MessageID: "thread-a-r" + strconv.Itoa(i) + "@test",
+				Subject: "Quokka plans", FromName: "Sender", FromAddr: "[REDACTED_EMAIL]",
+				InternalDate: testNow().Add(time.Duration(i+1) * time.Hour),
+				Date:         testNow().Add(time.Duration(i+1) * time.Hour),
+				BodyState:    "none",
+			},
+			Thread: Thread{ID: threadID},
+			Now:    testNow(),
+		})
+		if err != nil {
+			t.Fatalf("IngestMessage(thread reply %d): %v", i, err)
+		}
+
+		if err := c.PutSearchText(ctx, id, "the quokka report", "quokka"); err != nil {
+			t.Fatalf("PutSearchText(reply %d): %v", i, err)
+		}
+	}
+
+	if err := c.PutSearchText(ctx, firstID, "the quokka report", "quokka"); err != nil {
+		t.Fatalf("PutSearchText(first): %v", err)
+	}
+
+	otherID, _ := seedViewMessage(t, c, inbox, 9, "thread-b@test", "Wombat plans", "[REDACTED_EMAIL]", 2, nil)
+	if err := c.PutSearchText(ctx, otherID, "the wombat report", "wombat"); err != nil {
+		t.Fatalf("PutSearchText(other): %v", err)
+	}
+
+	// The exact predicate internal/search emits for a bare text term.
+	view := searchViewFor("m.id IN (SELECT rowid FROM message_fts WHERE message_fts MATCH ?)",
+		`"quokka"`)
+
+	page, err := c.ListThreads(ctx, view, 1, 50)
+	if err != nil {
+		t.Fatalf("ListThreads: %v", err)
+	}
+
+	if page.Total != 1 || len(page.Items) != 1 {
+		t.Fatalf("total/items = %d/%d, want 1/1 (one conversation, counted once)", page.Total, len(page.Items))
+	}
+
+	if page.Items[0].Key != "key-thread-a@test" {
+		t.Errorf("row key = %q, want the quokka conversation", page.Items[0].Key)
+	}
+
+	if page.Items[0].MessageCount != 3 {
+		t.Errorf("message count = %d, want 3", page.Items[0].MessageCount)
+	}
+}
+
 // TestSearchViewPaging proves paging orders and splits like a list. Rows are
 // written with the plain save calls rather than the ingest primitive, which pays
 // a per-message transaction the paging assertion does not need (TESTING §11.3).

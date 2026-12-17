@@ -114,7 +114,7 @@ func (s *wireServer) Factory() imapc.Factory { return s.factory }
 func TestImapContractIntegration(t *testing.T) {
 	t.Parallel()
 
-	imapctest.RunContract(t, func() imapctest.ContractServer {
+	imapctest.RunContract(t, func(*testing.T) imapctest.ContractServer {
 		return newWireServer(t, imapc.SecurityTLS, imap.CapSet{
 			imap.CapIMAP4rev1: {},
 			imap.CapIMAP4rev2: {},
@@ -137,7 +137,7 @@ func TestImapStartTLSContract(t *testing.T) {
 	})
 	// The memory server's STARTTLS story: it advertises STARTTLS when TLSConfig
 	// is set, which newWireServer always does.
-	imapctest.RunContract(t, func() imapctest.ContractServer { return srv })
+	imapctest.RunContract(t, func(*testing.T) imapctest.ContractServer { return srv })
 }
 
 // TestNoAuthBeforeTrust proves a STARTTLS-required endpoint that does not

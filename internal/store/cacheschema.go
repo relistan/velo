@@ -9,8 +9,11 @@ package store
 // NULL rather than the empty string, so 029's pass can tell a message whose body
 // it has never extracted text from one it searched and found nothing in. A
 // version-2 cache wrote the empty string on every open, so it cannot be read as
-// searched-or-not and is rebuilt.
-const cacheSchemaVersion = 3
+// searched-or-not and is rebuilt. Version 4 (036) adds the list-page indexes:
+// folders(role), messages(folder_id, pending, thread_id) and a covering
+// messages(thread_id, pending, folder_id, display date), so a 100k-mailbox page
+// no longer scans the whole messages table.
+const cacheSchemaVersion = 4
 
 // cacheSchema is the whole cache.db schema in one transaction: every table,
 // index, the FTS5 virtual table and the triggers that keep it in step with the
@@ -91,6 +94,14 @@ CREATE TABLE messages (
 CREATE INDEX messages_folder_date ON messages(folder_id, internal_date DESC);
 CREATE INDEX messages_thread ON messages(thread_id);
 CREATE INDEX messages_message_id ON messages(message_id);
+-- List-page support (036, SPEC §15.10): a view matches by folder role, and the
+-- display aggregate reads a matched thread's messages by (thread_id, pending)
+-- with the date columns covered. Without these a 50-row inbox page scanned all
+-- 100k messages and missed the 50 ms budget.
+CREATE INDEX folders_role ON folders(role);
+CREATE INDEX messages_folder_pending_thread ON messages(folder_id, pending, thread_id);
+CREATE INDEX messages_thread_pending_cover ON messages(thread_id, pending, folder_id,
+	COALESCE(NULLIF(date, 0), internal_date));
 
 CREATE TABLE bodies (
 	message_rowid INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
@@ -216,7 +227,8 @@ func cacheRequiredObjects() []string {
 		"meta", "folders", "threads", "thread_refs", "messages", "bodies", "parts", "addresses",
 		"message_fts",
 		"folders_name_parent", "threads_last_date", "messages_folder_date", "messages_thread",
-		"messages_message_id",
+		"messages_message_id", "folders_role", "messages_folder_pending_thread",
+		"messages_thread_pending_cover",
 		"messages_ai", "messages_au", "messages_ad",
 		"bodies_ai", "bodies_au", "bodies_ad",
 	}

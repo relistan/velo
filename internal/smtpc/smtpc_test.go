@@ -47,7 +47,7 @@ func open(t *testing.T, f smtpc.Dialer, cfg smtpc.Config) smtpc.Session {
 func TestFakeSMTPContract(t *testing.T) {
 	t.Parallel()
 
-	smtpctest.RunContract(t, func() smtpctest.ContractServer { return newFake() })
+	smtpctest.RunContract(t, func(*testing.T) smtpctest.ContractServer { return newFake() })
 }
 
 // TestEnvelopeWithoutBcc proves the wire body carries no Bcc header while the

@@ -29,13 +29,13 @@ type ContractServer interface {
 // envelope and body, a wrong password is ErrAuthFailed with nothing transmitted, a
 // SIZE refusal is ErrTooLarge, a per-recipient refusal is ErrRecipientRefused with
 // nothing transmitted, and the connection closes cleanly.
-func RunContract(t *testing.T, newServer func() ContractServer) {
+func RunContract(t *testing.T, newServer func(*testing.T) ContractServer) {
 	t.Helper()
 
 	t.Run("sends with envelope and body", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		sess := mustOpen(t, srv)
 
 		defer func() { _ = sess.Close() }()
@@ -64,7 +64,7 @@ func RunContract(t *testing.T, newServer func() ContractServer) {
 	t.Run("wrong password is ErrAuthFailed and sends nothing", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		sess := mustOpen(t, srv)
 
 		defer func() { _ = sess.Close() }()
@@ -88,7 +88,7 @@ func RunContract(t *testing.T, newServer func() ContractServer) {
 	t.Run("size refusal is ErrTooLarge and sends nothing", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		if srv.MaxSizeLimit() == 0 {
 			t.Skip("server advertises no SIZE limit")
 		}
@@ -118,7 +118,7 @@ func RunContract(t *testing.T, newServer func() ContractServer) {
 	t.Run("closes cleanly", func(t *testing.T) {
 		t.Parallel()
 
-		srv := newServer()
+		srv := newServer(t)
 		sess := mustOpen(t, srv)
 
 		if err := sess.Close(); err != nil {

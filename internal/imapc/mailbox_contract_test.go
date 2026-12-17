@@ -12,7 +12,7 @@ import (
 func TestFakeMailboxContract(t *testing.T) {
 	t.Parallel()
 
-	imapctest.RunMailboxContract(t, func() imapctest.MailboxServer {
+	imapctest.RunMailboxContract(t, func(*testing.T) imapctest.MailboxServer {
 		return imapctest.NewFakeMailServer().
 			SetCredentials("[REDACTED_EMAIL]", "canary-password").
 			SetCapabilities(imapctest.FullCapabilities()).
@@ -26,7 +26,7 @@ func TestFakeMailboxContract(t *testing.T) {
 func TestFakeMailboxContractUIDPLUSFallback(t *testing.T) {
 	t.Parallel()
 
-	imapctest.RunMailboxContract(t, func() imapctest.MailboxServer {
+	imapctest.RunMailboxContract(t, func(*testing.T) imapctest.MailboxServer {
 		return imapctest.NewFakeMailServer().
 			SetCredentials("[REDACTED_EMAIL]", "canary-password").
 			SetCapabilities(imapctest.MinimalCapabilities()).

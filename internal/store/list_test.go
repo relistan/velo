@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -462,6 +463,91 @@ func TestListThreadsPaginationOnDisplayDate(t *testing.T) {
 			t.Errorf("page2 still holds the raised conversation; pagination ignored the display date")
 		}
 	}
+}
+
+// TestThreadPagePlanIsIndexDriven guards the §15.10 list-page cost (036): the
+// page statement must reach the display messages through an index. A plain
+// "SCAN m" over messages re-reads the whole 100k-message mailbox for a 50-row
+// page, which is how the budget was missed before the query and indexes
+// changed; this asserts the plan shape directly so a future edit that drops an
+// index or reintroduces a full scan fails fast in the unit tier.
+func TestThreadPagePlanIsIndexDriven(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	c := openTestCache(t)
+
+	inbox := seedIngestFolder(t, c, "INBOX", RoleInbox)
+	seedViewMessage(t, c, inbox, 1, "a@test", "A", "[REDACTED_EMAIL]", 1, nil)
+
+	match, display, err := c.viewPredicates(ctx, View{Kind: ViewInbox})
+	if err != nil {
+		t.Fatalf("viewPredicates: %v", err)
+	}
+
+	query := "EXPLAIN QUERY PLAN " + threadPageSQL(match, display)
+	args := append(append([]any{}, match.args...), display.args...)
+	args = append(args, 50, 0)
+
+	rows, err := c.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		t.Fatalf("EXPLAIN QUERY PLAN: %v", err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	var steps []string
+
+	for rows.Next() {
+		var (
+			id, parent, notUsed int
+			detail              string
+		)
+
+		if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
+			t.Fatalf("scan plan row: %v", err)
+		}
+
+		steps = append(steps, detail)
+	}
+
+	if err := rows.Err(); err != nil {
+		t.Fatalf("plan rows: %v", err)
+	}
+
+	if len(steps) == 0 {
+		t.Fatal("empty query plan")
+	}
+
+	for _, step := range steps {
+		// Exact "SCAN m", not "SCAN mt": mt is the membership subquery, which is
+		// meant to materialize. "SCAN m" is a full messages-table scan.
+		if step == "SCAN m" || strings.HasPrefix(step, "SCAN m USING") {
+			t.Fatalf("page query scans the whole messages table (%q); plan=%v", step, steps)
+		}
+	}
+
+	// The display-message access must be the covering (thread_id, pending, …)
+	// index, and the membership set must use the folder/pending/thread index,
+	// so both halves stay index lookups at 100k messages.
+	if !planHasPrefix(steps, "SEARCH m USING COVERING INDEX messages_thread_pending_cover") {
+		t.Errorf("display messages are not read through the covering index; plan=%v", steps)
+	}
+
+	if !planHasPrefix(steps, "SEARCH m USING COVERING INDEX messages_folder_pending_thread") {
+		t.Errorf("membership set is not read through messages_folder_pending_thread; plan=%v", steps)
+	}
+}
+
+// planHasPrefix reports whether any step starts with prefix.
+func planHasPrefix(steps []string, prefix string) bool {
+	for _, s := range steps {
+		if strings.HasPrefix(s, prefix) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // keysOf returns the row keys, for a failure message.

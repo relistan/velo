@@ -244,15 +244,9 @@ func (c *Cache) ListThreads(ctx context.Context, v View, page, size int) (Thread
 		return ThreadPage{}, err
 	}
 
-	items := make([]ThreadRow, 0, len(rows))
-
-	for _, ref := range rows {
-		row, rerr := c.aggregateThread(ctx, ref.id, ref.key, display)
-		if rerr != nil {
-			return ThreadPage{}, rerr
-		}
-
-		items = append(items, row)
+	items, err := c.aggregateThreads(ctx, rows, display)
+	if err != nil {
+		return ThreadPage{}, err
 	}
 
 	return ThreadPage{Total: total, Items: items}, nil
@@ -265,12 +259,18 @@ type threadRef struct {
 }
 
 // countThreads counts conversations with at least one matching message.
+//
+// The match is evaluated once as a set of matching thread ids, then joined to
+// threads. A correlated `EXISTS (… m.thread_id = t.id AND <match>)` re-runs a
+// text-match subquery for every thread in the cache; on a 100k mailbox a broad
+// FTS term made a count take tens of seconds (036), while the set form is
+// millisecond-scale and returns the same count.
 func (c *Cache) countThreads(ctx context.Context, match predicate) (int, error) {
 	q := `
 		SELECT count(*) FROM threads t
-		WHERE EXISTS (
-			SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
-			WHERE m.thread_id = t.id AND ` + match.sql + `)`
+		WHERE t.id IN (
+			SELECT m.thread_id FROM messages m JOIN folders f ON f.id = m.folder_id
+			WHERE m.thread_id IS NOT NULL AND ` + match.sql + `)`
 
 	var n int
 	if err := c.db.QueryRowContext(ctx, q, match.args...).Scan(&n); err != nil {
@@ -286,30 +286,19 @@ func (c *Cache) countThreads(ctx context.Context, match predicate) (int, error) 
 // matching set's date) is what makes replying to a conversation bring it to the
 // top even when the reply lives in another folder (Inbox + Sent); pagination
 // follows the same order so a page boundary never splits the wrong way.
+//
+// Membership is a set of matched thread ids, evaluated once; the display date
+// is then aggregated only over those threads' messages. The earlier shape
+// aggregated every thread in the cache and joined afterwards, which on a 100k
+// mailbox scanned all 100k messages for a 50-row page (036).
 func (c *Cache) threadPage(
 	ctx context.Context, match, display predicate, page, size int,
 ) ([]threadRef, error) {
-	// The display subquery computes each thread's displayed newest date; the
-	// EXISTS clause keeps only threads with a message matching the view, so the
-	// page's membership is the matching set while its order is the display set.
-	q := `
-		SELECT t.id, t.key, d.newest
-		FROM threads t
-		JOIN (
-			SELECT m.thread_id AS tid, MAX(` + newestDateSQL + `) AS newest
-			FROM messages m JOIN folders f ON f.id = m.folder_id
-			WHERE ` + display.sql + `
-			GROUP BY m.thread_id
-		) d ON d.tid = t.id
-		WHERE EXISTS (
-			SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
-			WHERE m.thread_id = t.id AND ` + match.sql + `)
-		ORDER BY d.newest DESC, t.id DESC
-		LIMIT ? OFFSET ?`
+	q := threadPageSQL(match, display)
 
-	// Arg order follows the textual `?` order: display first, then match, then
-	// size/offset.
-	args := append(append([]any{}, display.args...), match.args...)
+	// Arg order follows the textual `?` order: the membership set, then the
+	// display predicate, then size/offset.
+	args := append(append([]any{}, match.args...), display.args...)
 	args = append(args, size, (page-1)*size)
 
 	rows, err := c.db.QueryContext(ctx, q, args...)
@@ -341,6 +330,25 @@ func (c *Cache) threadPage(
 	return out, nil
 }
 
+// threadPageSQL is the page statement: the matched thread ids as a set, each
+// joined to its display messages so the newest display date orders the page.
+func threadPageSQL(match, display predicate) string {
+	return `
+		SELECT t.id, t.key, MAX(` + newestDateSQL + `) AS newest
+		FROM threads t
+		JOIN (
+			SELECT DISTINCT m.thread_id AS tid
+			FROM messages m JOIN folders f ON f.id = m.folder_id
+			WHERE m.thread_id IS NOT NULL AND ` + match.sql + `
+		) mt ON mt.tid = t.id
+		JOIN messages m ON m.thread_id = t.id
+		JOIN folders f ON f.id = m.folder_id
+		WHERE ` + display.sql + `
+		GROUP BY t.id, t.key
+		ORDER BY newest DESC, t.id DESC
+		LIMIT ? OFFSET ?`
+}
+
 // displayMessage is one row of a conversation's display set, enough to build the
 // aggregated ThreadRow.
 type displayMessage struct {
@@ -355,21 +363,52 @@ type displayMessage struct {
 	date          time.Time
 }
 
-// aggregateThread builds one ThreadRow from the conversation's display set.
-func (c *Cache) aggregateThread(
-	ctx context.Context, threadID int64, key string, display predicate,
-) (ThreadRow, error) {
-	msgs, err := c.displaySet(ctx, threadID, display)
-	if err != nil {
-		return ThreadRow{}, err
+// aggregateThreads builds one ThreadRow per page ref from the conversations'
+// display sets. The page's whole display set loads in one query and its folder
+// chips in another: a per-row query made a 50-row page issue 50 display-set
+// statements plus one per folder chip, which is the §15.10 list-page cost (036).
+func (c *Cache) aggregateThreads(
+	ctx context.Context, refs []threadRef, display predicate,
+) ([]ThreadRow, error) {
+	items := make([]ThreadRow, 0, len(refs))
+	if len(refs) == 0 {
+		return items, nil
 	}
 
+	byThread, err := c.displaySets(ctx, refs, display)
+	if err != nil {
+		return nil, err
+	}
+
+	allFolders := make(map[int64]struct{})
+
+	for _, msgs := range byThread {
+		for _, m := range msgs {
+			allFolders[m.folderID] = struct{}{}
+		}
+	}
+
+	chips, err := c.foldersByID(ctx, allFolders)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, ref := range refs {
+		items = append(items, aggregateRow(ref.key, byThread[ref.id], chips))
+	}
+
+	return items, nil
+}
+
+// aggregateRow builds one ThreadRow from a conversation's display messages
+// (newest-first) and the page's folder chips.
+func aggregateRow(key string, msgs []displayMessage, chips map[int64]ThreadFolder) ThreadRow {
 	row := ThreadRow{Key: key}
 
 	if len(msgs) == 0 {
 		// A matched conversation always has at least one display message; guard
 		// anyway so a raced deletion cannot panic.
-		return row, nil
+		return row
 	}
 
 	// Messages arrive newest-first.
@@ -418,46 +457,63 @@ func (c *Cache) aggregateThread(
 
 	row.MessageCount = len(seenMessageID) + countedEmpty
 
-	row.Folders, err = c.folderChips(ctx, seenFolder)
-	if err != nil {
-		return ThreadRow{}, err
+	ordered := make([]int64, 0, len(seenFolder))
+	for id := range seenFolder {
+		ordered = append(ordered, id)
 	}
 
-	return row, nil
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i] < ordered[j] })
+
+	for _, id := range ordered {
+		if chip, ok := chips[id]; ok {
+			row.Folders = append(row.Folders, chip)
+		}
+	}
+
+	return row
 }
 
-// displaySet loads a conversation's display messages, newest-first.
-func (c *Cache) displaySet(
-	ctx context.Context, threadID int64, display predicate,
-) ([]displayMessage, error) {
-	q := `
-		SELECT m.folder_id, m.message_id, m.from_name, m.from_addr, m.subject, m.snippet,
-		       m.flags, m.has_attachment, ` + newestDateSQL + `, m.id
-		FROM messages m JOIN folders f ON f.id = m.folder_id
-		WHERE m.thread_id = ? AND ` + display.sql + `
-		ORDER BY ` + newestDateSQL + ` DESC, m.id DESC`
+// displaySets loads the display messages for every page ref in one query,
+// grouped by thread id, each conversation newest-first.
+func (c *Cache) displaySets(
+	ctx context.Context, refs []threadRef, display predicate,
+) (map[int64][]displayMessage, error) {
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(refs)), ",")
+	args := make([]any, 0, len(refs)+len(display.args))
 
-	args := append([]any{threadID}, display.args...)
+	for _, ref := range refs {
+		args = append(args, ref.id)
+	}
+
+	args = append(args, display.args...)
+
+	q := `
+		SELECT m.thread_id, m.folder_id, m.message_id, m.from_name, m.from_addr, m.subject,
+		       m.snippet, m.flags, m.has_attachment, ` + newestDateSQL + `, m.id
+		FROM messages m JOIN folders f ON f.id = m.folder_id
+		WHERE m.thread_id IN (` + placeholders + `) AND ` + display.sql + `
+		ORDER BY m.thread_id, ` + newestDateSQL + ` DESC, m.id DESC`
 
 	rows, err := c.db.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, fmt.Errorf("store: load display set: %w", err)
+		return nil, fmt.Errorf("store: load display sets: %w", err)
 	}
 
 	defer func() { _ = rows.Close() }()
 
-	var out []displayMessage
+	out := make(map[int64][]displayMessage, len(refs))
 
 	for rows.Next() {
 		var (
-			m     displayMessage
-			flags string
-			date  int64
-			id    int64
+			threadID int64
+			m        displayMessage
+			flags    string
+			date     int64
+			id       int64
 		)
 
-		if err := rows.Scan(&m.folderID, &m.messageID, &m.fromName, &m.fromAddr, &m.subject,
-			&m.snippet, &flags, &m.hasAttachment, &date, &id); err != nil {
+		if err := rows.Scan(&threadID, &m.folderID, &m.messageID, &m.fromName, &m.fromAddr,
+			&m.subject, &m.snippet, &flags, &m.hasAttachment, &date, &id); err != nil {
 			return nil, fmt.Errorf("store: scan display message: %w", err)
 		}
 
@@ -467,11 +523,11 @@ func (c *Cache) displaySet(
 			m.flags = nil
 		}
 
-		out = append(out, m)
+		out[threadID] = append(out[threadID], m)
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: load display set: %w", err)
+		return nil, fmt.Errorf("store: load display sets: %w", err)
 	}
 
 	return out, nil
@@ -480,6 +536,30 @@ func (c *Cache) displaySet(
 // folderChips reads the folders behind a set of folder ids, ordered by id so the
 // chips are deterministic.
 func (c *Cache) folderChips(ctx context.Context, ids map[int64]struct{}) ([]ThreadFolder, error) {
+	byID, err := c.foldersByID(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	ordered := make([]int64, 0, len(byID))
+	for id := range byID {
+		ordered = append(ordered, id)
+	}
+
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i] < ordered[j] })
+
+	chips := make([]ThreadFolder, 0, len(ordered))
+
+	for _, id := range ordered {
+		chips = append(chips, byID[id])
+	}
+
+	return chips, nil
+}
+
+// foldersByID reads a set of folder chips in one query. A folder that vanished
+// mid-read is simply absent from the map.
+func (c *Cache) foldersByID(ctx context.Context, ids map[int64]struct{}) (map[int64]ThreadFolder, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -489,21 +569,46 @@ func (c *Cache) folderChips(ctx context.Context, ids map[int64]struct{}) ([]Thre
 		ordered = append(ordered, id)
 	}
 
-	sort.Slice(ordered, func(i, j int) bool { return ordered[i] < ordered[j] })
-
-	chips := make([]ThreadFolder, 0, len(ordered))
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ordered)), ",")
+	args := make([]any, 0, len(ordered))
 
 	for _, id := range ordered {
-		f, err := c.Folder(ctx, id)
-		if err != nil {
-			// A folder vanished mid-read; skip its chip rather than fail the row.
-			continue
-		}
-
-		chips = append(chips, ThreadFolder{ID: f.ID, Name: f.Name, Role: f.Role})
+		args = append(args, id)
 	}
 
-	return chips, nil
+	rows, err := c.db.QueryContext(ctx,
+		`SELECT id, name, role FROM folders WHERE id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: read folder chips: %w", err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	out := make(map[int64]ThreadFolder, len(ordered))
+
+	for rows.Next() {
+		var (
+			chip ThreadFolder
+			role sql.NullString
+		)
+
+		if err := rows.Scan(&chip.ID, &chip.Name, &role); err != nil {
+			return nil, fmt.Errorf("store: scan folder chip: %w", err)
+		}
+
+		if role.Valid {
+			r := role.String
+			chip.Role = &r
+		}
+
+		out[chip.ID] = chip
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read folder chips: %w", err)
+	}
+
+	return out, nil
 }
 
 // messageHasFlag reports whether a stored flag list contains want

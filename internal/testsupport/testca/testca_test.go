@@ -90,3 +90,58 @@ func containsString(haystack []string, needle string) bool {
 
 	return false
 }
+
+// TestMintProducesUsableChain proves the build-time minter (used by the interop
+// container harness) emits a parseable CA and a leaf chain for every name.
+func TestMintProducesUsableChain(t *testing.T) {
+	t.Parallel()
+
+	names := []string{"imap.full.test", "smtp.test"}
+
+	m, err := Mint(names)
+	if err != nil {
+		t.Fatalf("Mint: %v", err)
+	}
+
+	caBlock, rest := pem.Decode(m.CAPEM)
+	if caBlock == nil || len(rest) != 0 {
+		t.Fatalf("CA PEM did not decode cleanly")
+	}
+
+	if _, err := x509.ParseCertificate(caBlock.Bytes); err != nil {
+		t.Fatalf("parse CA: %v", err)
+	}
+
+	leafBlock, rest := pem.Decode(m.CertPEM)
+	if leafBlock == nil || len(rest) == 0 {
+		t.Fatalf("leaf chain PEM did not decode into at least two blocks")
+	}
+
+	leaf, err := x509.ParseCertificate(leafBlock.Bytes)
+	if err != nil {
+		t.Fatalf("parse leaf: %v", err)
+	}
+
+	if len(leaf.DNSNames) != len(names) {
+		t.Fatalf("leaf DNS names = %v, want %v", leaf.DNSNames, names)
+	}
+
+	if _, err := x509.ParsePKCS8PrivateKey(mustDecodeBlock(t, m.KeyPEM).Bytes); err != nil {
+		t.Fatalf("parse leaf key: %v", err)
+	}
+
+	if _, err := Mint(nil); err == nil {
+		t.Fatal("Mint(nil) = nil error, want ErrMint")
+	}
+}
+
+func mustDecodeBlock(t *testing.T, pemBytes []byte) *pem.Block {
+	t.Helper()
+
+	block, _ := pem.Decode(pemBytes)
+	if block == nil {
+		t.Fatal("PEM did not decode")
+	}
+
+	return block
+}

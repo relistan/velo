@@ -1,6 +1,7 @@
 package imapc
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -205,7 +206,6 @@ func TestToBodyStructureContentID(t *testing.T) {
 	if bs == nil || len(bs.Parts) != 1 {
 		t.Fatalf("body structure = %+v, want one part", bs)
 	}
-
 	p := bs.Parts[0]
 	if p.ContentID != "cid@test" {
 		t.Errorf("content id = %q, want cid@test", p.ContentID)
@@ -217,5 +217,39 @@ func TestToBodyStructureContentID(t *testing.T) {
 
 	if p.Disposition != "inline" {
 		t.Errorf("disposition = %q, want inline", p.Disposition)
+	}
+}
+
+// TestPartEntityRebuildsSinglePart proves a non-multipart message's part 1, which
+// BODY[1] returns as a bare body, gets its BODY[1.MIME] headers prepended so the
+// entity can be decoded (036 B6).
+func TestPartEntityRebuildsSinglePart(t *testing.T) {
+	t.Parallel()
+
+	header := []byte("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n")
+	body := []byte("hello=20there")
+
+	entity := partEntity(header, body)
+	if got := decodePartBody(entity); string(got) != "hello there" {
+		t.Fatalf("decoded part = %q, want %q (entity %q)", got, "hello there", entity)
+	}
+}
+
+// TestPartEntityKeepsMultipartHeaders proves a multipart part's BODY[part], which
+// already carries the part's headers, is not double-headered when combined with
+// the separate BODY[part.MIME] block (036 B6).
+func TestPartEntityKeepsMultipartHeaders(t *testing.T) {
+	t.Parallel()
+
+	header := []byte("Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"a.bin\"\r\n")
+	body := append(append([]byte(nil), header...), []byte("\r\naGVsbG8=\r\n")...)
+
+	entity := partEntity(header, body)
+	if !bytes.Equal(entity, body) {
+		t.Fatalf("entity = %q, want the BODY[part] body unchanged", entity)
+	}
+
+	if got := decodePartBody(entity); string(got) != "hello" {
+		t.Fatalf("decoded part = %q, want hello", got)
 	}
 }

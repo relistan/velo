@@ -217,7 +217,7 @@ func toBodyStructure(bs imap.BodyStructure) *BodyStructure {
 // picked out of a buffer that may carry several sections.
 func toMessage(
 	buf *imapclient.FetchMessageBuffer,
-	bodySection, partSection, refsSection, headerSection *imap.FetchItemBodySection,
+	bodySection, partSection, partMIMESection, refsSection, headerSection *imap.FetchItemBodySection,
 ) Message {
 	msg := Message{
 		UID:          UID(buf.UID),
@@ -235,7 +235,13 @@ func toMessage(
 	}
 
 	if partSection != nil {
-		msg.PartMIME = append([]byte(nil), buf.FindBodySection(partSection)...)
+		partBody := buf.FindBodySection(partSection)
+		partHeader := []byte(nil)
+		if partMIMESection != nil {
+			partHeader = buf.FindBodySection(partMIMESection)
+		}
+
+		msg.PartMIME = partEntity(partHeader, partBody)
 		msg.PartBytes = decodePartBody(msg.PartMIME)
 	}
 
@@ -248,6 +254,44 @@ func toMessage(
 	}
 
 	return msg
+}
+
+// partEntity rebuilds a part's full MIME entity from the BODY[part] body and
+// the BODY[part.MIME] header block. Multipart parts already include their
+// headers in BODY[part]; a non-multipart message's part 1 does not, so the
+// separate header block is prepended there (036 B6).
+func partEntity(header, body []byte) []byte {
+	if len(body) == 0 {
+		return append([]byte(nil), header...)
+	}
+
+	if len(header) == 0 || bodyCarriesMIMEHeaders(body) {
+		return append([]byte(nil), body...)
+	}
+
+	entity := make([]byte, 0, len(header)+2+len(body))
+	entity = append(entity, bytes.TrimRight(header, "\r\n")...)
+	entity = append(entity, '\r', '\n', '\r', '\n')
+
+	return append(entity, body...)
+}
+
+// bodyCarriesMIMEHeaders reports whether BODY[part] already included the part's
+// headers, as it does for a part of a multipart message. A non-multipart
+// message's part 1 is only the body, so its headers must be prepended.
+func bodyCarriesMIMEHeaders(body []byte) bool {
+	msg, err := gomail.ReadMessage(bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+
+	for _, name := range []string{"Content-Type", "Content-Transfer-Encoding", "Content-Disposition", "Content-ID", "MIME-Version"} {
+		if msg.Header.Get(name) != "" {
+			return true
+		}
+	}
+
+	return false
 }
 
 // decodePartBody strips a MIME entity's header block and decodes its body from

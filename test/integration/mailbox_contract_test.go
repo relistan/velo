@@ -188,7 +188,7 @@ func (s *memMailboxServer) selectValidity(name string) (uint32, error) {
 func TestImapMailboxContract(t *testing.T) {
 	t.Parallel()
 
-	imapctest.RunMailboxContract(t, func() imapctest.MailboxServer {
+	imapctest.RunMailboxContract(t, func(*testing.T) imapctest.MailboxServer {
 		return newMemMailboxServer(t, imap.CapSet{
 			imap.CapIMAP4rev1: {},
 			imap.CapUIDPlus:   {},
@@ -204,7 +204,7 @@ func TestImapMailboxContract(t *testing.T) {
 func TestImapMailboxContractUIDPLUSFallback(t *testing.T) {
 	t.Parallel()
 
-	imapctest.RunMailboxContract(t, func() imapctest.MailboxServer {
+	imapctest.RunMailboxContract(t, func(*testing.T) imapctest.MailboxServer {
 		return newMemMailboxServer(t, imap.CapSet{
 			imap.CapIMAP4rev1: {},
 			imap.CapUIDPlus:   {},

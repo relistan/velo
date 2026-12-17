@@ -815,9 +815,9 @@ func messageBody(raw []byte) []byte {
 	return norm
 }
 
-// partEntity returns a MIME part's headers plus its raw body, mirroring
-// BODY[part.MIME] (017). A [1] path on a non-multipart message is the whole
-// message entity.
+// partEntity returns a MIME part's headers plus its raw body, mirroring what
+// BODY[part] plus BODY[part.MIME] reconstruct (017, 036 B6). A [1] path on a
+// non-multipart message is the whole message entity.
 func partEntity(raw []byte, path []int) []byte {
 	msg, err := netmail.ReadMessage(bytes.NewReader(raw))
 	if err != nil {

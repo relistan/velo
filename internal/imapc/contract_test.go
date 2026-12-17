@@ -11,7 +11,7 @@ import (
 func TestFakeMailServerContract(t *testing.T) {
 	t.Parallel()
 
-	imapctest.RunContract(t, func() imapctest.ContractServer {
+	imapctest.RunContract(t, func(*testing.T) imapctest.ContractServer {
 		return imapctest.NewFakeMailServer().
 			SetCredentials("ann@example.test", "canary-password").
 			SetCapabilities(imapctest.FullCapabilities()).

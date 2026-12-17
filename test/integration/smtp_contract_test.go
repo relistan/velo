@@ -205,7 +205,7 @@ func newWireSMTP(t *testing.T, security smtpc.Security, advertiseSTARTTLS bool) 
 func TestSMTPContractIntegration(t *testing.T) {
 	t.Parallel()
 
-	smtpctest.RunContract(t, func() smtpctest.ContractServer {
+	smtpctest.RunContract(t, func(*testing.T) smtpctest.ContractServer {
 		return newWireSMTP(t, smtpc.SecurityTLS, false)
 	})
 }
@@ -215,7 +215,7 @@ func TestSMTPContractIntegration(t *testing.T) {
 func TestSMTPSTARTTLSContract(t *testing.T) {
 	t.Parallel()
 
-	smtpctest.RunContract(t, func() smtpctest.ContractServer {
+	smtpctest.RunContract(t, func(*testing.T) smtpctest.ContractServer {
 		return newWireSMTP(t, smtpc.SecurityStartTLS, true)
 	})
 }
