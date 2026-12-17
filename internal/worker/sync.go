@@ -124,7 +124,7 @@ type counterData struct {
 func (w *worker) folderStatus(ctx context.Context, sess imapc.Session, name string) counterData {
 	st, err := sess.Status(ctx, name)
 	if err != nil {
-		w.log.Warn("worker: folder status failed", "user_hash", w.hash)
+		w.log.Warn("worker: folder status failed", "user_hash", w.hash, "folder", name, "error", err)
 
 		return counterData{}
 	}

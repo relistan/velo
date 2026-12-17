@@ -335,7 +335,7 @@ func (w *worker) selectFolder(ctx context.Context, sess imapc.Session, folder st
 	sel, err := sess.Select(ctx, folder.Name, nil)
 	if err != nil {
 		if errors.Is(err, imapc.ErrFolderNotFound) || errors.Is(err, imapc.ErrServerRefused) {
-			w.log.Warn("worker: folder select skipped", "user_hash", w.hash)
+			w.log.Warn("worker: folder select skipped", "user_hash", w.hash, "folder", folder.Name, "error", err)
 
 			return imapc.SelectData{}, false, nil
 		}
