@@ -102,7 +102,14 @@ func (h *SignInHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.svc.SignIn(r.Context(), req)
 	if err != nil {
-		writeFailure(w, h.log, Classify(err))
+		failure := Classify(err)
+		if failure.Status == http.StatusInternalServerError {
+			// An unrecognised failure is Velo's own fault; the response stays
+			// opaque, so the cause has to reach the operator through the log.
+			h.log.Error("api: sign-in failed", "error", err)
+		}
+
+		writeFailure(w, h.log, failure)
 
 		return
 	}
