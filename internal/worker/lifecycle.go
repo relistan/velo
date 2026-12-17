@@ -99,6 +99,12 @@ type worker struct {
 	synced      bool
 	passChanges *passTracker
 
+	// unselectable holds the folders the server lists but will not open: the
+	// \Noselect and \NonExistent containers (Gmail's "[Gmail]") and any folder a
+	// STATUS or SELECT found missing. syncFolders rebuilds it every pass, on the
+	// loop goroutine, so a folder that appears later is retried next pass.
+	unselectable map[string]struct{}
+
 	// undo is the per-worker, in-memory, single-use undo registry (021, SPEC
 	// §8.5), keyed by action id. It is written and read only on the loop
 	// goroutine, so it never races a sync write. actionSeq is the fallback id
@@ -377,7 +383,7 @@ func (w *worker) run() {
 				st.backoff = nextBackoff(st.backoff)
 				st.pendingSync = true
 
-				w.log.Warn("worker: sync failed", "user_hash", w.hash)
+				w.log.Warn("worker: sync failed", "user_hash", w.hash, "error", err)
 			}
 
 			continue

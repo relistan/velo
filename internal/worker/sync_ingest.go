@@ -332,9 +332,17 @@ func (w *worker) backfillWindow() int {
 // (plan §3). When a validity change slipped past the folder phase, the folder's
 // messages are dropped here and re-ingested from scratch.
 func (w *worker) selectFolder(ctx context.Context, sess imapc.Session, folder store.CachedFolder) (imapc.SelectData, bool, error) {
+	if _, skip := w.unselectable[folder.Name]; skip {
+		return imapc.SelectData{}, false, nil
+	}
+
 	sel, err := sess.Select(ctx, folder.Name, nil)
 	if err != nil {
 		if errors.Is(err, imapc.ErrFolderNotFound) || errors.Is(err, imapc.ErrServerRefused) {
+			if errors.Is(err, imapc.ErrFolderNotFound) {
+				w.markUnselectable(folder.Name)
+			}
+
 			w.log.Warn("worker: folder select skipped", "user_hash", w.hash, "folder", folder.Name, "error", err)
 
 			return imapc.SelectData{}, false, nil
@@ -663,4 +671,14 @@ func runCheckpoint(checkpoint func()) {
 	if checkpoint != nil {
 		checkpoint()
 	}
+}
+
+// markUnselectable records a folder the server will not open, so the rest of
+// this pass skips it instead of asking again.
+func (w *worker) markUnselectable(name string) {
+	if w.unselectable == nil {
+		w.unselectable = make(map[string]struct{})
+	}
+
+	w.unselectable[name] = struct{}{}
 }

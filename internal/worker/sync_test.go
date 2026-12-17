@@ -461,3 +461,92 @@ func TestSyncKeepsChildWhenParentVanishes(t *testing.T) {
 		t.Fatalf("surviving child parent_id = %v, want nil (promoted to top level)", *child.ParentID)
 	}
 }
+
+// TestCannotSelectRecognisesContainerFolders proves both LIST markers for a
+// folder the server will not open, so Gmail's "[Gmail]" container is skipped
+// whichever one the server sends (RFC 3501 \Noselect, RFC 5258 \NonExistent).
+func TestCannotSelectRecognisesContainerFolders(t *testing.T) {
+	t.Parallel()
+
+	for attr, want := range map[string]bool{
+		`\Noselect`:      true,
+		`\NoSelect`:      true,
+		`\NonExistent`:   true,
+		`\HasChildren`:   false,
+		`\HasNoChildren`: false,
+	} {
+		if got := cannotSelect(imapc.Folder{Name: "X", Attributes: []string{attr}}); got != want {
+			t.Errorf("cannotSelect(%s) = %v, want %v", attr, got, want)
+		}
+	}
+}
+
+// TestSyncDoesNotReselectAFolderThatIsMissing proves a folder whose STATUS says
+// it does not exist is not SELECTed again for the rest of the pass, so the three
+// per-folder steps (resync, ingest, backfill) cost no further round trips.
+func TestSyncDoesNotReselectAFolderThatIsMissing(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX")
+	h.mail.SeedFolder("Container")
+
+	sess, err := h.mail.Open(context.Background(), h.params().IMAP)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = sess.Close() })
+
+	if err := sess.Login(context.Background(), "[REDACTED_EMAIL]", "canary-password"); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+
+	missing := &missingFolderSession{Session: sess, name: "Container"}
+
+	w := mustWorker(t, h)
+	if err := w.syncFolders(context.Background(), missing); err != nil {
+		t.Fatalf("syncFolders: %v", err)
+	}
+
+	container, ok := folderByName(h.cacheFolders(), "Container")
+	if !ok {
+		t.Fatalf("Container not cached")
+	}
+
+	for range 3 {
+		if _, ok, err := w.selectFolder(context.Background(), missing, container); err != nil || ok {
+			t.Fatalf("selectFolder = (ok %v, err %v), want skipped without error", ok, err)
+		}
+	}
+
+	if missing.selects != 0 {
+		t.Errorf("SELECT issued %d times for a folder STATUS reported missing, want 0", missing.selects)
+	}
+}
+
+// missingFolderSession reports one folder as non-existent to STATUS and SELECT,
+// as Gmail does for "[Gmail]", and counts the SELECTs it is asked for.
+type missingFolderSession struct {
+	imapc.Session
+	name    string
+	selects int
+}
+
+func (s *missingFolderSession) Status(ctx context.Context, name string) (imapc.StatusData, error) {
+	if name == s.name {
+		return imapc.StatusData{}, imapc.ErrFolderNotFound
+	}
+
+	return s.Session.Status(ctx, name)
+}
+
+func (s *missingFolderSession) Select(ctx context.Context, name string, opts *imapc.SelectOptions) (imapc.SelectData, error) {
+	if name == s.name {
+		s.selects++
+
+		return imapc.SelectData{}, imapc.ErrFolderNotFound
+	}
+
+	return s.Session.Select(ctx, name, opts)
+}

@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"velo/internal/imapc"
@@ -32,6 +33,8 @@ func (w *worker) syncFolders(ctx context.Context, sess imapc.Session) error {
 
 	roles := assignRoles(list, overrides)
 
+	w.unselectable = make(map[string]struct{})
+
 	// The role table is role -> name; invert it so each folder can find its
 	// own role in O(1).
 	roleByName := make(map[string]string, len(roles))
@@ -57,7 +60,9 @@ func (w *worker) syncFolders(ctx context.Context, sess imapc.Session) error {
 
 	for _, f := range list {
 		var counters counterData
-		if !f.HasAttribute("\\Noselect") {
+		if cannotSelect(f) {
+			w.unselectable[f.Name] = struct{}{}
+		} else {
 			counters = w.folderStatus(ctx, sess, f.Name)
 		}
 
@@ -118,12 +123,25 @@ type counterData struct {
 	unread        int
 }
 
+// cannotSelect reports whether LIST marks a folder as one the server will not
+// open: \Noselect, or \NonExistent (RFC 5258), which is how a container such as
+// Gmail's "[Gmail]" can be listed.
+func cannotSelect(f imapc.Folder) bool {
+	return f.HasAttribute("\\Noselect") || f.HasAttribute("\\NonExistent")
+}
+
 // folderStatus reads one folder's STATUS. A refusal is tolerated (zeros) rather
 // than aborting the pass, because one unselectable or transiently-failing folder
 // must not block the rest (plan-review note 1).
 func (w *worker) folderStatus(ctx context.Context, sess imapc.Session, name string) counterData {
 	st, err := sess.Status(ctx, name)
 	if err != nil {
+		if errors.Is(err, imapc.ErrFolderNotFound) {
+			// The server listed it but cannot open it; do not SELECT it again
+			// this pass (resync, ingest and backfill each would).
+			w.markUnselectable(name)
+		}
+
 		w.log.Warn("worker: folder status failed", "user_hash", w.hash, "folder", name, "error", err)
 
 		return counterData{}
