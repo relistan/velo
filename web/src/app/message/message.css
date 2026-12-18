@@ -49,7 +49,7 @@
   min-height: 120px;
   display: block;
   border: 0;
-  background: #ffffff;
+  background: var(--color-paper);
 }
 
 /* Lightbox (017, SPEC §13.5): a full-screen image overlay. The image is the
@@ -66,7 +66,7 @@
   position: absolute;
   inset: 0;
   border: 0;
-  background: rgba(0, 0, 0, 0.72);
+  background: var(--color-scrim-strong);
   cursor: pointer;
 }
 
@@ -85,11 +85,11 @@
   max-width: 92vw;
   max-height: 80vh;
   object-fit: contain;
-  background: #ffffff;
+  background: var(--color-paper);
 }
 
 .lightbox__caption {
-  color: #ffffff;
+  color: var(--color-on-scrim);
   font-size: 14px;
   overflow-wrap: anywhere;
 }
@@ -98,10 +98,10 @@
   position: absolute;
   top: var(--space-3);
   right: var(--space-3);
-  border: 1px solid rgba(255, 255, 255, 0.5);
+  border: 1px solid color-mix(in srgb, var(--color-on-scrim) 50%, transparent);
   border-radius: var(--radius-md);
   background: transparent;
-  color: #ffffff;
+  color: var(--color-on-scrim);
   font: inherit;
   padding: var(--space-2) var(--space-3);
   cursor: pointer;
@@ -226,7 +226,7 @@
   position: absolute;
   inset: 0;
   border: 0;
-  background: rgba(0, 0, 0, 0.72);
+  background: var(--color-scrim-strong);
   cursor: pointer;
 }
 
@@ -239,7 +239,7 @@
   background: var(--color-surface);
   border-radius: var(--radius-md);
   overflow: hidden;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--shadow-float);
 }
 
 .pdf-preview__bar {
@@ -282,7 +282,7 @@
   flex: 1;
   width: 100%;
   border: 0;
-  background: #ffffff;
+  background: var(--color-paper);
 }
 
 @media (max-width: 767.98px) {

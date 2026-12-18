@@ -235,7 +235,7 @@
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+  box-shadow: var(--shadow-float);
   z-index: 60;
   max-height: 240px;
   overflow-y: auto;
@@ -361,12 +361,12 @@
 }
 
 .compose__format--color::-webkit-color-swatch {
-  border: none;
+  border: 1px solid var(--color-border);
   border-radius: 50%;
 }
 
 .compose__format--color::-moz-color-swatch {
-  border: none;
+  border: 1px solid var(--color-border);
   border-radius: 50%;
 }
 

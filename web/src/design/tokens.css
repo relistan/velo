@@ -69,6 +69,10 @@
   --color-accent-text: #ffffff;
   --color-accent-strong: #0f4f42;
   --color-accent-muted: #d3e9e0;
+  /* Filled accent surfaces (the selection toolbar) keep white text in both
+   * themes, so dark uses a deeper green fill than its light accent text. */
+  --color-accent-fill: #17705e;
+  --color-accent-fill-text: #ffffff;
   --color-sand: #efe2cb;
   --color-sand-text: #7a5320;
   --color-peach: #f6cfa4;
@@ -79,6 +83,12 @@
   --color-warning: #7a5200;
   --color-warning-bg: #fff4d6;
   --color-link: #17705e;
+  /* The message body and image/PDF frames are intentional white paper in both
+   * themes; overlays use a scrim with white text. */
+  --color-paper: #ffffff;
+  --color-scrim: rgb(0 0 0 / 40%);
+  --color-scrim-strong: rgb(0 0 0 / 72%);
+  --color-on-scrim: #ffffff;
   /* Folder chips: sand pills, with an AA pair proven by `tokens.test.ts`. */
   --color-chip-bg: var(--color-sand);
   --color-chip-text: var(--color-sand-text);
@@ -154,10 +164,16 @@
   --color-accent: #7ed3b7;
   --color-accent-text: #0c211a;
   --color-accent-strong: #b8efd9;
-  --color-accent-muted: #1e3b31;
-  --color-sand: #3d2f19;
+  --color-accent-muted: #234237;
+  /* The deep green selection fill stays readable with white text, matching
+   * light; the mint accent remains the text accent on dark surfaces. */
+  --color-accent-fill: #1b6b59;
+  --color-accent-fill-text: #ffffff;
+  /* Sand and peach lift off the green ink so unread rings and chips read as
+   * deliberate accents instead of disappearing into the sheet. */
+  --color-sand: #4b3821;
   --color-sand-text: #efe2cb;
-  --color-peach: #4a351d;
+  --color-peach: #7a5526;
   --color-orange: #f0a35a;
   --color-star: #f2c463;
   --color-danger: #ffb4ab;
@@ -165,6 +181,12 @@
   --color-warning: #f2c46b;
   --color-warning-bg: #382c10;
   --color-link: #7ed3b7;
+  /* The message paper stays white in dark mode; overlays darken with a scrim
+   * and keep white controls. */
+  --color-paper: #ffffff;
+  --color-scrim: rgb(0 0 0 / 55%);
+  --color-scrim-strong: rgb(0 0 0 / 78%);
+  --color-on-scrim: #ffffff;
   /* Folder chips: the sand pill pair, resolved in the dark palette. */
   --color-chip-bg: var(--color-sand);
   --color-chip-text: var(--color-sand-text);
