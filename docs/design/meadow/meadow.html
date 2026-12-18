@@ -1,0 +1,372 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Velo — Meadow</title>
+<style>
+.stage{width:1280px;height:var(--stage-h,720px);transform-origin:0 0;overflow:hidden;position:relative;line-height:1.4}
+.stage,.stage *{box-sizing:border-box}
+:where(.stage) :where(button,input){font:inherit;color:inherit}
+:where(.stage) :where(button){cursor:pointer;border:0;background:none;padding:0;text-align:inherit}
+:where(.stage) :where(a){color:inherit;text-decoration:none}
+:where(.stage) :where(.icon){display:block;flex:none}
+:where(.stage) :where(h1,h2,p){margin:0}
+:where(.stage) :where(ul){list-style:none;margin:0;padding:0}
+.shell{display:flex;flex-direction:column;height:100%}
+.shell__body{display:flex;flex:1;min-height:0}
+.shell__main{flex:1;min-width:0;min-height:0;overflow:hidden}
+.topbar{display:flex;align-items:center}
+.searchbar{display:flex;align-items:center;flex:1}
+.searchbar__input{flex:1;min-width:0;border:0;outline:0;background:transparent}
+.topbar__account{margin-left:auto}
+.nav__link{display:flex;align-items:center}
+.nav__count{margin-left:auto;font-variant-numeric:tabular-nums}
+.nav__heading{font-weight:600}
+.nav__link--folder{padding-left:calc(var(--depth,0) * 14px + 12px)}
+.list{width:100%;border-collapse:collapse}
+.row td{vertical-align:middle}
+.row__avatar{display:none}
+.row__subject{max-width:0;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row__participants{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row__date{position:relative;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+.row__hover-actions{display:none;position:absolute;right:12px;top:50%;transform:translateY(-50%);gap:2px}
+.row--hover .row__date-text{visibility:hidden}
+.row--hover .row__hover-actions{display:inline-flex}
+.row__star-button,.row__hover-action,.list-toolbar__icon,.pagination__btn{display:inline-flex;align-items:center;justify-content:center}
+.row__attachment{display:inline-flex;vertical-align:middle}
+.row__folders{display:inline-flex;vertical-align:middle}
+.list-toolbar{display:flex;align-items:center}
+.list-toolbar__select{display:flex;align-items:center}
+.list-toolbar__spacer{flex:1}
+.list-toolbar__divider{width:1px;height:20px}
+.pagination{display:flex;align-items:center;justify-content:flex-end}
+.conversation__header,.conversation__actions,.conversation__reply{display:flex;align-items:center;flex-wrap:wrap}
+.conversation__back,.conversation__action,.conversation__reply-button{display:inline-flex;align-items:center}
+.conversation-message__header{display:flex;align-items:center}
+.conversation-message__who{display:flex;flex-direction:column}
+.conversation-message__date{margin-left:auto}
+.conversation-message--collapsed .conversation-message__snippet{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.attachments__item{display:inline-flex;align-items:center}
+.view-msg{display:none}
+.vsw{position:absolute;opacity:0;pointer-events:none}
+.compose-dock,.reply-inline{display:none}
+#v-compose:checked ~ .stage-wrap .compose-dock{display:block}
+#v-reply:checked ~ .stage-wrap .view-list{display:none}
+#v-reply:checked ~ .stage-wrap .view-msg{display:flex}
+#v-reply:checked ~ .stage-wrap .reply-inline{display:block}
+#v-reply:checked ~ .stage-wrap .conversation__reply,#v-reply:checked ~ .stage-wrap .conversation__header,#v-reply:checked ~ .stage-wrap .conversation__actions,#v-reply:checked ~ .stage-wrap .conversation__divider,#v-reply:checked ~ .stage-wrap .conversation-message--collapsed{display:none}
+#v-msg:checked ~ .stage-wrap .view-list{display:none}
+#v-msg:checked ~ .stage-wrap .view-msg{display:flex}
+.vsw-bar{display:flex;gap:6px;margin:0 0 8px;font:13px/1 system-ui,sans-serif}
+.vsw-bar label{padding:7px 12px;border:1px solid var(--border,#c8ccd2);border-radius:999px;cursor:pointer;color:var(--foreground,#222)}
+#v-list:checked ~ .vsw-bar label[for=v-list],#v-msg:checked ~ .vsw-bar label[for=v-msg]{background:var(--foreground,#222);color:var(--background,#fff);border-color:transparent}
+#v-reply:checked ~ .stage-wrap .stage{--stage-h:830px}
+#v-reply:checked ~ .stage-wrap .conversation__messages{flex:none}
+.stage-wrap{position:relative;overflow:hidden;border-radius:10px}
+/* Meadow: sage mist, one big rounded sheet, two-line rows with initials avatars. */
+.stage {
+  --bg: #e9ece2;
+  --sheet: #fbfcfa;
+  --ink: #1a2a22;
+  --soft: #3d5247;
+  --mute: #6a7d72;
+  --line: #e3eae5;
+  --green: #17705e;
+  --green-deep: #0f4f42;
+  --green-wash: #d3e9e0;
+  --hover: #f6f2e8;
+  --sand: #efe2cb;
+  --sand-deep: #7a5320;
+  --peach: #f6cfa4;
+  --orange: #d9822b;
+  --star: #d89a14;
+  --nav-w: 236px;
+  --font: ui-rounded, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font: 14px/1.4 var(--font);
+  color: var(--ink);
+  background: var(--bg);
+}
+.av-1 { --av-bg: #cfe6da; --av-ink: #1c5240; }
+.av-2 { --av-bg: #e8dff3; --av-ink: #4b3470; }
+.av-3 { --av-bg: #d6e6f3; --av-ink: #234f73; }
+.av-4 { --av-bg: #f6e8c6; --av-ink: #6a4a0a; }
+.av-5 { --av-bg: #f3d9d4; --av-ink: #7a3328; }
+.avatar { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 50%; font-size: 14px; font-weight: 700; background: var(--av-bg); color: var(--av-ink); }
+
+.topbar { gap: 10px; height: 64px; padding: 0 20px 0 0; }
+.topbar__menu { margin-left: 14px; }
+.topbar__menu, .topbar__help, .topbar__settings, .searchbar__toggle {
+  width: 42px; height: 42px; border-radius: 50%; color: var(--soft); display: inline-flex; align-items: center; justify-content: center;
+}
+.topbar__menu:hover, .topbar__help:hover, .topbar__settings:hover, .searchbar__toggle:hover { background: rgb(23 112 94 / 10%); }
+/* Menu + wordmark together fill the nav column (14 + 42 + 10 + 160 + 10 = 236), so the search box starts on the sheet's left edge. */
+.topbar__wordmark { flex: none; width: calc(var(--nav-w) - 14px - 42px - 10px - 10px); font-size: 23px; font-weight: 800; letter-spacing: -0.03em; color: var(--green-deep); }
+.searchbar { max-width: 700px; height: 46px; padding-left: 18px; gap: 10px; border-radius: 23px; background: var(--sheet); color: var(--mute); box-shadow: 0 1px 2px rgb(15 79 66 / 10%); }
+.searchbar:focus-within { box-shadow: 0 0 0 2px var(--green); }
+.searchbar__input { color: var(--ink); font-size: 15px; }
+.topbar__account-button { color: var(--soft); font-size: 13px; }
+
+.nav { width: var(--nav-w); padding: 2px 12px 16px; overflow: hidden; }
+.nav__compose {
+  display: flex; align-items: center; gap: 12px; height: 54px; padding: 0 26px 0 18px; margin: 4px 0 16px;
+  border-radius: 16px; background: var(--green); color: #fff; font-weight: 700; font-size: 15px; box-shadow: 0 4px 12px rgb(15 79 66 / 28%);
+}
+.nav__compose:hover { background: var(--green-deep); }
+.nav__link { gap: 14px; height: 38px; padding: 0 16px; border-radius: 19px; color: var(--soft); }
+.nav__link:hover { background: rgb(23 112 94 / 8%); }
+.nav__link--current, .nav__link--current:hover { background: var(--green-wash); color: var(--green-deep); font-weight: 700; }
+.nav__glyph { display: inline-flex; }
+.nav__count { font-size: 12px; color: var(--mute); }
+.nav__count--unread { background: var(--peach); color: #6b3a08; font-weight: 700; padding: 1px 9px; border-radius: 999px; }
+.nav__heading { margin: 20px 16px 6px; font-size: 13px; font-weight: 700; color: var(--mute); }
+.nav__link--folder { height: 32px; font-size: 13px; }
+
+/* One big sheet. */
+.shell__main { margin: 0 14px 14px 0; border-radius: 24px; background: var(--sheet); box-shadow: 0 1px 3px rgb(15 79 66 / 10%); }
+
+.list-toolbar { gap: 4px; height: 56px; margin: 8px 12px 4px; padding: 0 12px; border-radius: 28px; }
+.list-toolbar--selected { background: var(--green); color: #fff; }
+.list-toolbar__check, .row__check input { width: 18px; height: 18px; margin: 0; accent-color: var(--green); cursor: pointer; }
+.list-toolbar--selected .list-toolbar__check { accent-color: #fff; }
+.list-toolbar__icon { width: 40px; height: 40px; border-radius: 50%; color: rgb(255 255 255 / 88%); }
+.list-toolbar__icon:hover { background: rgb(255 255 255 / 16%); color: #fff; }
+.list-toolbar__select-toggle { width: 28px; }
+.list-toolbar__count { margin-left: 10px; font-weight: 700; font-size: 15px; }
+.list-toolbar__divider { background: rgb(255 255 255 / 30%); margin: 0 8px; }
+
+/* Rows: two lines, avatar left, a grid laid over the table cells. */
+.list, .list tbody { display: block; }
+.list tbody { padding: 0 12px; }
+.row {
+  display: grid; position: relative; align-items: center; height: 66px; margin: 1px 0; padding: 0 16px 0 8px; border-radius: 16px;
+  grid-template-columns: 30px 34px 48px minmax(0, 1fr) auto; grid-template-rows: auto auto; column-gap: 4px;
+  grid-template-areas: "check star avatar who date" "check star avatar subj subj";
+}
+.row td { display: block; height: auto; padding: 0; border: 0; }
+.row__check { grid-area: check; align-self: center; }
+.row__check input { display: block; margin: 0 6px; }
+.row__star { grid-area: star; align-self: center; }
+.row__avatar { display: block; grid-area: avatar; align-self: center; }
+.row__participants { grid-area: who; align-self: end; width: auto; max-width: none; font-size: 14px; color: var(--soft); }
+.row__subject { grid-area: subj; align-self: start; width: auto; max-width: none; font-size: 14px; color: var(--mute); }
+.row__date { grid-area: date; align-self: end; width: auto; padding: 0; font-size: 12px; color: var(--mute); }
+.row:hover { background: var(--hover); }
+.row--unread .row__participants, .row--unread .row__subject-text { color: var(--ink); font-weight: 700; }
+.row__subject-text { font-weight: 500; color: var(--soft); }
+.row__snippet { font-weight: 400; color: var(--mute); }
+.row--unread .row__snippet { font-weight: 400; }
+.row--unread .row__date { color: var(--sand-deep); font-weight: 700; }
+.row--unread .avatar { box-shadow: 0 0 0 2px var(--sheet), 0 0 0 4px var(--peach); }
+.row__count { font-weight: 600; font-size: 12px; color: var(--sand-deep); background: var(--sand); padding: 0 7px; border-radius: 8px; margin-left: 6px; }
+.row__star-button { width: 30px; height: 30px; border-radius: 50%; color: #b4c2b9; }
+.row__star-button:hover { color: var(--soft); }
+.row__star-button--on, .row__star-button--on:hover { color: var(--star); }
+.row__attachment { margin-left: 8px; color: var(--orange); }
+.row__folders { margin-right: 8px; }
+.row__folder { padding: 1px 10px; border-radius: 999px; background: var(--sand); color: var(--sand-deep); font-size: 12px; font-weight: 600; }
+.row--selected, .row--selected:hover { background: var(--green-wash); }
+.row--hover { background: var(--hover); }
+.row__hover-actions { right: 0; top: auto; bottom: -2px; transform: none; padding: 2px; border-radius: 999px; background: var(--sheet); box-shadow: 0 1px 4px rgb(15 79 66 / 20%); }
+.row--hover .row__date-text { visibility: hidden; }
+.row__hover-action { width: 32px; height: 32px; border-radius: 50%; color: var(--soft); }
+.row__hover-action:hover { background: var(--green-wash); color: var(--green-deep); }
+.row__date { position: relative; }
+.row--hover .row__hover-actions { right: -4px; bottom: -6px; }
+.pagination { gap: 4px; height: 44px; padding: 0 20px; font-size: 13px; color: var(--mute); font-variant-numeric: tabular-nums; }
+.pagination__btn { width: 34px; height: 34px; border-radius: 50%; }
+.pagination__btn:hover { background: var(--hover); }
+.list-toolbar:not(.list-toolbar--selected) { background: var(--hover); }
+
+/* Message */
+.view-msg { flex-direction: column; height: 100%; overflow: hidden; padding: 20px 36px 0 28px; }
+.conversation__header { gap: 14px; margin-bottom: 6px; }
+.conversation__back { gap: 6px; height: 38px; padding: 0 16px 0 10px; border-radius: 19px; background: var(--hover); color: var(--soft); font-weight: 700; }
+.conversation__back:hover { background: var(--green-wash); color: var(--green-deep); }
+.conversation__subject { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; }
+.conversation__folder { padding: 2px 12px; border-radius: 999px; background: var(--sand); color: var(--sand-deep); font-size: 12px; font-weight: 600; }
+.conversation__actions { gap: 4px; padding: 10px 0 14px; }
+.conversation__action { gap: 8px; height: 38px; padding: 0 16px 0 12px; border-radius: 19px; background: var(--hover); color: var(--soft); font-weight: 600; font-size: 13px; }
+.conversation__action:hover { background: var(--green-wash); color: var(--green-deep); }
+.conversation__messages { flex: 1; min-height: 0; overflow: hidden; }
+.conversation__divider { margin: 4px 0 10px; text-align: center; font-size: 13px; color: var(--mute); }
+.conversation-message { margin-bottom: 10px; border-radius: 20px; }
+.conversation-message--collapsed { background: var(--hover); }
+.conversation-message--collapsed .conversation-message__header { padding: 8px 18px 8px 10px; }
+.conversation-message--collapsed .avatar { width: 32px; height: 32px; font-size: 12px; }
+.conversation-message--collapsed .conversation-message__from { min-width: 110px; font-weight: 700; }
+.conversation-message--collapsed .conversation-message__snippet { color: var(--mute); }
+.conversation-message--unread { background: var(--sheet); border: 1.5px solid var(--sand); }
+.conversation-message__header { gap: 14px; padding: 16px 20px 6px 16px; }
+.conversation-message--unread .avatar { width: 44px; height: 44px; }
+.conversation-message__from { font-weight: 800; font-size: 15px; }
+.conversation-message__addr, .conversation-message__to, .conversation-message__date { font-weight: 400; font-size: 13px; color: var(--mute); }
+.message-body__frame { max-width: 720px; padding: 4px 24px 8px 74px; font-size: 15px; line-height: 1.65; }
+.message-body__frame p { margin: 0 0 12px; }
+.attachments { padding: 0 24px 18px 74px; }
+.attachments__item { gap: 10px; padding: 8px 16px 8px 12px; border-radius: 14px; background: var(--sand); color: var(--sand-deep); font-size: 13px; font-weight: 600; }
+.attachments__item:hover { background: var(--peach); }
+.attachments__size { color: var(--mute); font-weight: 400; }
+.conversation__reply { gap: 8px; padding: 6px 0 0 6px; }
+.conversation__reply-button { gap: 8px; height: 42px; padding: 0 22px 0 16px; border-radius: 21px; border: 1.5px solid var(--peach); font-weight: 700; font-size: 14px; color: var(--green-deep); }
+.conversation__reply-button:hover { background: var(--sand); }
+
+/* Compose: a docked window (and the same window inline under a message). */
+.compose-dock { position: absolute; right: 28px; bottom: 0; width: 560px; z-index: 5; }
+.compose {
+  display: flex; flex-direction: column; background: var(--sheet); border-radius: 24px 24px 0 0;
+  box-shadow: 0 -2px 6px rgb(15 79 66 / 8%), 0 8px 40px rgb(15 79 66 / 28%);
+}
+.compose__titlebar { display: flex; align-items: center; height: 52px; padding: 0 10px 0 22px; border-radius: 24px 24px 0 0; background: var(--green-deep); color: #fff; }
+.compose__title { font-size: 14px; font-weight: 700; flex: 1; }
+.compose__window-controls { display: flex; gap: 2px; }
+.compose__control { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%; color: rgb(255 255 255 / 85%); }
+.compose__control:hover { background: rgb(255 255 255 / 16%); color: #fff; }
+.compose__body { display: flex; flex-direction: column; }
+
+.recipient-row { position: relative; display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 6px 12px 6px 22px; border-bottom: 1px solid var(--line); }
+.recipient-row__label { width: 58px; font-size: 13px; font-weight: 700; color: var(--mute); }
+.recipient-row__field { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.recipient-row__input { flex: 1; min-width: 80px; border: 0; outline: 0; background: transparent; font-size: 14px; }
+.recipient-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 6px 0 4px; border-radius: 15px; background: var(--green-wash); color: var(--green-deep); font-size: 13px; font-weight: 600; }
+.recipient-chip__remove { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; color: var(--green-deep); }
+.recipient-chip__remove:hover { background: rgb(15 79 66 / 14%); }
+.avatar--xs { width: 22px; height: 22px; font-size: 10px; }
+.compose__reveals { display: flex; gap: 2px; }
+.compose__reveal { height: 28px; padding: 0 10px; border-radius: 14px; font-size: 13px; font-weight: 600; color: var(--soft); }
+.compose__reveal:hover { background: var(--hover); color: var(--green-deep); }
+
+.compose__subject-label { display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 0 22px; border-bottom: 1px solid var(--line); }
+.compose__subject-caption { width: 58px; font-size: 13px; font-weight: 700; color: var(--mute); }
+.compose__subject { flex: 1; border: 0; outline: 0; background: transparent; font-size: 15px; font-weight: 700; }
+
+.compose__formatting { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--hover); }
+.compose__format { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; height: 32px; padding: 0 4px; border-radius: 8px; color: var(--soft); font-size: 14px; }
+.compose__format:hover { background: var(--sheet); color: var(--green-deep); }
+.compose__format--select { gap: 2px; padding: 0 6px 0 10px; font-size: 13px; font-weight: 600; }
+.compose__format--color { cursor: pointer; }
+.compose__swatch { width: 18px; height: 18px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 2px var(--sheet), 0 0 0 3px var(--line); }
+.compose__format-sep { width: 1px; height: 20px; margin: 0 6px; background: var(--line); }
+
+.compose-editor { padding: 16px 22px 4px; min-height: 170px; }
+.compose-editor__rich { font-size: 15px; line-height: 1.65; color: var(--ink); }
+.compose-editor__rich p { margin: 0 0 12px; }
+.compose__attachments { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 22px 8px; }
+.compose__attachment { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 6px 0 12px; border-radius: 18px; background: var(--sand); color: var(--sand-deep); font-size: 13px; font-weight: 600; }
+.compose__attachment-size { font-weight: 400; opacity: 0.85; }
+.compose__attachment-remove { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; }
+.compose__attachment-remove:hover { background: var(--peach); }
+.compose__status { padding: 0 22px 4px; font-size: 12px; color: var(--mute); }
+.compose__bottombar { display: flex; align-items: center; gap: 8px; padding: 10px 16px 16px 18px; }
+.compose__send { height: 42px; padding: 0 28px; border-radius: 21px; background: var(--green); color: #fff; font-size: 15px; font-weight: 700; box-shadow: 0 3px 10px rgb(15 79 66 / 28%); }
+.compose__send:hover { background: var(--green-deep); }
+.compose__attach { display: inline-flex; align-items: center; justify-content: center; width: 42px; height: 42px; border-radius: 50%; color: var(--soft); }
+.compose__attach:hover { background: var(--hover); color: var(--green-deep); }
+.compose__plain { height: 34px; padding: 0 14px; border-radius: 17px; border: 1.5px solid var(--line); font-size: 13px; font-weight: 600; color: var(--soft); }
+.compose__plain:hover { background: var(--hover); }
+.compose__discard { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; height: 36px; padding: 0 14px 0 10px; border-radius: 18px; font-size: 13px; font-weight: 600; color: #9a3b2e; }
+.compose__discard:hover { background: #f6e1dc; }
+
+/* Inline reply: the same window, in the flow, under the last message. */
+.reply-inline { padding: 6px 0 0; }
+.compose--inline { background: var(--sheet); border-radius: 22px; border: 1.5px solid var(--peach); box-shadow: none; }
+.compose--inline .compose__titlebar { height: 46px; border-radius: 20px 20px 0 0; background: var(--sand); color: var(--sand-deep); }
+.compose--inline .compose__control { color: var(--sand-deep); }
+.compose--inline .compose__control:hover { background: var(--peach); color: #5a3405; }
+.compose--inline .compose-editor { min-height: 96px; }
+</style></head><body style="margin:0">
+<input class="vsw" type="radio" name="v" id="v-list" checked><input class="vsw" type="radio" name="v" id="v-msg"><input class="vsw" type="radio" name="v" id="v-compose"><input class="vsw" type="radio" name="v" id="v-reply"><div class="vsw-bar"><label for="v-list">Inbox</label><label for="v-msg">Message</label><label for="v-compose">Compose</label><label for="v-reply">Reply</label></div>
+<div class="stage-wrap"><div class="stage"><svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><symbol id="i-archive" viewBox="0 0 24 24"><path d="M20.54 5.23l-1.39-1.68C18.88 3.21 18.47 3 18 3H6c-.47 0-.88.21-1.16.55L3.46 5.23C3.17 5.57 3 6.02 3 6.5V19c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V6.5c0-.48-.17-.93-.46-1.27zM12 17.5L6.5 12H10v-2h4v2h3.5L12 17.5zM5.12 5l.81-1h12l.94 1H5.12z"/></symbol><symbol id="i-delete" viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></symbol><symbol id="i-spam" viewBox="0 0 24 24"><path d="M15.73 3H8.27L3 8.27v7.46L8.27 21h7.46L21 15.73V8.27L15.73 3zM12 17.3c-.72 0-1.3-.58-1.3-1.3 0-.72.58-1.3 1.3-1.3.72 0 1.3.58 1.3 1.3 0 .72-.58 1.3-1.3 1.3zm1-4.3h-2V7h2v6z"/></symbol><symbol id="i-mail" viewBox="0 0 24 24"><path d="M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z"/></symbol><symbol id="i-mailOpen" viewBox="0 0 24 24"><path d="M21.99 8c0-.72-.37-1.35-.94-1.7L12 1 2.95 6.3C2.38 6.65 2 7.28 2 8v10c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2l-.01-10zM12 13L3.74 7.84 12 3l8.26 4.84L12 13z"/></symbol><symbol id="i-move" viewBox="0 0 24 24"><path d="M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-8 11v-3H8v-2h4V9l4 4-4 4z"/></symbol><symbol id="i-star" viewBox="0 0 24 24"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></symbol><symbol id="i-starOutline" viewBox="0 0 24 24"><path d="M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24zM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4z"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></symbol><symbol id="i-close" viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></symbol><symbol id="i-attach" viewBox="0 0 24 24"><path d="M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5c0-1.38 1.12-2.5 2.5-2.5s2.5 1.12 2.5 2.5v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5c0 1.38 1.12 2.5 2.5 2.5s2.5-1.12 2.5-2.5V5c0-2.21-1.79-4-4-4S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z"/></symbol><symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></symbol><symbol id="i-caret" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></symbol><symbol id="i-help" viewBox="0 0 24 24"><path d="M11 18h2v-2h-2v2zm1-16C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-14c-2.21 0-4 1.79-4 4h2c0-1.1.9-2 2-2s2 .9 2 2c0 2-3 1.75-3 5h2c0-2.25 3-2.5 3-5 0-2.21-1.79-4-4-4z"/></symbol><symbol id="i-settings" viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></symbol><symbol id="i-inbox" viewBox="0 0 24 24"><path d="M19 3H4.99c-1.11 0-1.98.89-1.98 2L3 19c0 1.1.88 2 1.99 2H19c1.1 0 2-.9 2-2V5c0-1.11-.9-2-2-2zm0 12h-4c0 1.66-1.35 3-3 3s-3-1.34-3-3H4.99V5H19v10z"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></symbol><symbol id="i-draft" viewBox="0 0 24 24"><path d="M21.99 8c0-.72-.37-1.35-.94-1.7L12 1 2.95 6.3C2.38 6.65 2 7.28 2 8v10c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2l-.01-10zM12 13L3.74 7.84 12 3l8.26 4.84L12 13z"/></symbol><symbol id="i-allMail" viewBox="0 0 24 24"><path d="M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V8l8 5 8-5v10zm-8-7L4 6h16l-8 5z"/></symbol><symbol id="i-edit" viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></symbol><symbol id="i-back" viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></symbol><symbol id="i-reply" viewBox="0 0 24 24"><path d="M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11z"/></symbol><symbol id="i-replyAll" viewBox="0 0 24 24"><path d="M7 8V5l-7 7 7 7v-3l-4-4 4-4zm6 1V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11z"/></symbol><symbol id="i-forward" viewBox="0 0 24 24"><path d="M12 8V4l8 8-8 8v-4H4V8z"/></symbol><symbol id="i-chevL" viewBox="0 0 24 24"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></symbol><symbol id="i-chevR" viewBox="0 0 24 24"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></symbol><symbol id="i-bullets" viewBox="0 0 24 24"><path d="M4 10.5c-.83 0-1.5.67-1.5 1.5s.67 1.5 1.5 1.5 1.5-.67 1.5-1.5-.67-1.5-1.5-1.5zm0-6c-.83 0-1.5.67-1.5 1.5S3.17 7.5 4 7.5 5.5 6.83 5.5 6 4.83 4.5 4 4.5zm0 12c-.83 0-1.5.68-1.5 1.5s.68 1.5 1.5 1.5 1.5-.68 1.5-1.5-.67-1.5-1.5-1.5zM7 19h14v-2H7v2zm0-6h14v-2H7v2zm0-8v2h14V5H7z"/></symbol><symbol id="i-numbered" viewBox="0 0 24 24"><path d="M2 17h2v.5H3v1h1v.5H2v1h3v-4H2v1zm1-9h1V4H2v1h1v3zm-1 3h1.8L2 13.1v.9h3v-1H3.2L5 10.9V10H2v1zm5-6v2h14V5H7zm0 14h14v-2H7v2zm0-6h14v-2H7v2z"/></symbol><symbol id="i-quote" viewBox="0 0 24 24"><path d="M6 17h3l2-4V7H5v6h3zm8 0h3l2-4V7h-6v6h3z"/></symbol><symbol id="i-indent" viewBox="0 0 24 24"><path d="M3 21h18v-2H3v2zM3 8v8l4-4-4-4zm8 9h10v-2H11v2zM3 3v2h18V3H3zm8 6h10V7H11v2zm0 4h10v-2H11v2z"/></symbol><symbol id="i-outdent" viewBox="0 0 24 24"><path d="M11 17h10v-2H11v2zm-8-5l4 4V8l-4 4zm0 9h18v-2H3v2zM3 3v2h18V3H3zm8 6h10V7H11v2zm0 4h10v-2H11v2z"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></symbol><symbol id="i-clear" viewBox="0 0 24 24"><path d="M3.27 5L2 6.27l6.97 6.97L6.5 19h3l1.57-3.66L16.73 21 18 19.73 3.27 5zM6 5v.18L8.82 8h2.4l-.72 1.68 2.1 2.1L14.21 8H20V5H6z"/></symbol><symbol id="i-minimize" viewBox="0 0 24 24"><path d="M6 19h12v2H6z"/></symbol><symbol id="i-expand" viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></symbol><symbol id="i-popout" viewBox="0 0 24 24"><path d="M19 19H5V5h7V3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/></symbol><symbol id="i-pdf" viewBox="0 0 24 24"><path d="M20 2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6z"/></symbol></defs></svg><div class="shell"><header class="topbar"><button class="topbar__menu" aria-label="Main menu" title="Main menu"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-menu"/></svg></button><span class="topbar__wordmark">Velo</span>
+<div class="searchbar"><span class="searchbar__glyph"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-search"/></svg></span><input class="searchbar__input" placeholder="Search mail" aria-label="Search mail"><button class="searchbar__toggle" aria-label="Search options" title="Search options"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-caret"/></svg></button></div>
+<button class="topbar__help" aria-label="Keyboard shortcuts" title="Keyboard shortcuts"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-help"/></svg></button><button class="topbar__settings" aria-label="Settings" title="Settings"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-settings"/></svg></button><div class="topbar__account"><button class="topbar__account-button">karl@example.com</button></div></header><div class="shell__body"><nav class="nav" aria-label="Mailbox navigation">
+<button class="nav__compose"><span class="nav__compose-glyph"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-edit"/></svg></span><span class="nav__compose-label">Compose</span></button>
+<ul class="nav__list"><li><a class="nav__link nav__link--current" href="#"><span class="nav__glyph"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-inbox"/></svg></span><span class="nav__label">Inbox</span><span class="nav__count nav__count--unread">9</span></a></li><li><a class="nav__link" href="#"><span class="nav__glyph"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-starOutline"/></svg></span><span class="nav__label">Starred</span></a></li><li><a class="nav__link" href="#"><span class="nav__glyph"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-send"/></svg></span><span class="nav__label">Sent</span></a></li><li><a class="nav__link" href="#"><span class="nav__glyph"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-draft"/></svg></span><span class="nav__label">Drafts</span><span class="nav__count ">2</span></a></li><li><a class="nav__link" href="#"><span class="nav__glyph"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-allMail"/></svg></span><span class="nav__label">All Mail</span></a></li><li><a class="nav__link" href="#"><span class="nav__glyph"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-spam"/></svg></span><span class="nav__label">Spam</span></a></li><li><a class="nav__link" href="#"><span class="nav__glyph"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-delete"/></svg></span><span class="nav__label">Trash</span></a></li></ul>
+<div class="nav__folders"><h2 class="nav__heading">Folders</h2><ul class="nav__tree"><li style="--depth:0"><a class="nav__link nav__link--folder" href="#"><span class="nav__label">Archive</span></a></li><li style="--depth:0"><a class="nav__link nav__link--folder" href="#"><span class="nav__label">Notes</span></a></li><li style="--depth:0"><a class="nav__link nav__link--folder" href="#"><span class="nav__label">Projects</span><span class="nav__count">1</span></a></li><li style="--depth:0"><a class="nav__link nav__link--folder" href="#"><span class="nav__label">Travel Receipts</span></a></li><li style="--depth:0"><a class="nav__link nav__link--folder" href="#"><span class="nav__label">[Gmail]</span></a></li><li style="--depth:1"><a class="nav__link nav__link--folder" href="#"><span class="nav__label">All Mail</span></a></li><li style="--depth:1"><a class="nav__link nav__link--folder" href="#"><span class="nav__label">Important</span><span class="nav__count">2,593</span></a></li></ul></div>
+</nav><main class="shell__main"><div class="view-list"><div class="list-toolbar list-toolbar--selected" role="toolbar">
+<div class="list-toolbar__select"><input type="checkbox" class="list-toolbar__check" checked aria-label="Select all conversations"><button class="list-toolbar__icon list-toolbar__select-toggle" aria-label="Select" title="Select"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-caret"/></svg></button></div>
+<span class="list-toolbar__count">2 selected</span><span class="list-toolbar__divider"></span>
+<button class="list-toolbar__icon" aria-label="Archive" title="Archive"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-archive"/></svg></button><button class="list-toolbar__icon" aria-label="Report spam" title="Report spam"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-spam"/></svg></button><button class="list-toolbar__icon" aria-label="Delete" title="Delete"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-delete"/></svg></button><span class="list-toolbar__divider"></span><button class="list-toolbar__icon" aria-label="Mark as read" title="Mark as read"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-mailOpen"/></svg></button><button class="list-toolbar__icon" aria-label="Move to" title="Move to"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-move"/></svg></button><span class="list-toolbar__spacer"></span><button class="list-toolbar__icon" aria-label="Clear selection" title="Clear selection"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-close"/></svg></button></div><table class="list" role="grid"><tbody><tr class="row row--unread"><td class="row__check"><input type="checkbox" aria-label="Select Quarterly planning notes"></td>
+<td class="row__star"><button class="row__star-button row__star-button--on" aria-label="Star"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-star"/></svg></button></td>
+<td class="row__avatar"><span class="avatar av-1">AL</span></td>
+<td class="row__participants">Ann Lee <span class="row__count">3</span></td>
+<td class="row__subject"><span class="row__folders"><span class="row__folder">Projects</span></span><span class="row__subject-text">Quarterly planning notes</span><span class="row__snippet"> — Hi all, attaching the draft for Thursday. Could you each add your headcount before then</span></td>
+<td class="row__date"><span class="row__date-text">10:14 PM</span><span class="row__hover-actions"><button class="row__hover-action" aria-label="Archive" title="Archive"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-archive"/></svg></button><button class="row__hover-action" aria-label="Delete" title="Delete"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-delete"/></svg></button><button class="row__hover-action" aria-label="Mark as read" title="Mark as read"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-mailOpen"/></svg></button></span></td></tr>
+<tr class="row"><td class="row__check"><input type="checkbox" aria-label="Select Your invoice is ready"></td>
+<td class="row__star"><button class="row__star-button" aria-label="Star"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-starOutline"/></svg></button></td>
+<td class="row__avatar"><span class="avatar av-2">PS</span></td>
+<td class="row__participants">Priya Shah</td>
+<td class="row__subject"><span class="row__subject-text">Your invoice is ready</span><span class="row__snippet"> — Invoice 2026-1142 for December is attached. Payment is due within 30 days</span><span class="row__attachment"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-attach"/></svg></span></td>
+<td class="row__date"><span class="row__date-text">3:14 PM</span><span class="row__hover-actions"><button class="row__hover-action" aria-label="Archive" title="Archive"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-archive"/></svg></button><button class="row__hover-action" aria-label="Delete" title="Delete"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-delete"/></svg></button><button class="row__hover-action" aria-label="Mark as unread" title="Mark as unread"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-mail"/></svg></button></span></td></tr>
+<tr class="row row--unread row--selected"><td class="row__check"><input type="checkbox" checked aria-label="Select [velo] PR #214 merged"></td>
+<td class="row__star"><button class="row__star-button" aria-label="Star"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-starOutline"/></svg></button></td>
+<td class="row__avatar"><span class="avatar av-3">GH</span></td>
+<td class="row__participants">GitHub</td>
+<td class="row__subject"><span class="row__subject-text">[velo] PR #214 merged</span><span class="row__snippet"> — relistan merged 3 commits into main: Restyle the web UI and size message frames</span></td>
+<td class="row__date"><span class="row__date-text">8:14 AM</span><span class="row__hover-actions"><button class="row__hover-action" aria-label="Archive" title="Archive"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-archive"/></svg></button><button class="row__hover-action" aria-label="Delete" title="Delete"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-delete"/></svg></button><button class="row__hover-action" aria-label="Mark as read" title="Mark as read"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-mailOpen"/></svg></button></span></td></tr>
+<tr class="row row--unread row--selected"><td class="row__check"><input type="checkbox" checked aria-label="Select Lunch on Thursday?"></td>
+<td class="row__star"><button class="row__star-button" aria-label="Star"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-starOutline"/></svg></button></td>
+<td class="row__avatar"><span class="avatar av-4">MW</span></td>
+<td class="row__participants">Marcus Webb <span class="row__count">3</span></td>
+<td class="row__subject"><span class="row__subject-text">Lunch on Thursday?</span><span class="row__snippet"> — I can do 12:30 if the Dockside place works for you, otherwise the noodle bar</span></td>
+<td class="row__date"><span class="row__date-text">1:14 AM</span><span class="row__hover-actions"><button class="row__hover-action" aria-label="Archive" title="Archive"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-archive"/></svg></button><button class="row__hover-action" aria-label="Delete" title="Delete"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-delete"/></svg></button><button class="row__hover-action" aria-label="Mark as read" title="Mark as read"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-mailOpen"/></svg></button></span></td></tr>
+<tr class="row"><td class="row__check"><input type="checkbox" aria-label="Select Security alert for your account"></td>
+<td class="row__star"><button class="row__star-button" aria-label="Star"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-starOutline"/></svg></button></td>
+<td class="row__avatar"><span class="avatar av-5">S</span></td>
+<td class="row__participants">Stripe</td>
+<td class="row__subject"><span class="row__folders"><span class="row__folder">Projects</span></span><span class="row__subject-text">Security alert for your account</span><span class="row__snippet"> — A new sign-in to your dashboard was detected from Dublin, Ireland</span></td>
+<td class="row__date"><span class="row__date-text">Dec 16</span><span class="row__hover-actions"><button class="row__hover-action" aria-label="Archive" title="Archive"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-archive"/></svg></button><button class="row__hover-action" aria-label="Delete" title="Delete"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-delete"/></svg></button><button class="row__hover-action" aria-label="Mark as unread" title="Mark as unread"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-mail"/></svg></button></span></td></tr>
+<tr class="row row--unread row--hover"><td class="row__check"><input type="checkbox" aria-label="Select Re: Design review follow-ups"></td>
+<td class="row__star"><button class="row__star-button row__star-button--on" aria-label="Star"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-star"/></svg></button></td>
+<td class="row__avatar"><span class="avatar av-1">DO</span></td>
+<td class="row__participants">Dana Ortiz</td>
+<td class="row__subject"><span class="row__subject-text">Re: Design review follow-ups</span><span class="row__snippet"> — Thanks for the notes. I moved the toolbar question to the top of the doc</span></td>
+<td class="row__date"><span class="row__date-text">Dec 16</span><span class="row__hover-actions"><button class="row__hover-action" aria-label="Archive" title="Archive"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-archive"/></svg></button><button class="row__hover-action" aria-label="Delete" title="Delete"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-delete"/></svg></button><button class="row__hover-action" aria-label="Mark as read" title="Mark as read"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-mailOpen"/></svg></button></span></td></tr>
+<tr class="row row--unread"><td class="row__check"><input type="checkbox" aria-label="Select Weekly digest"></td>
+<td class="row__star"><button class="row__star-button" aria-label="Star"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-starOutline"/></svg></button></td>
+<td class="row__avatar"><span class="avatar av-3">L</span></td>
+<td class="row__participants">Linear <span class="row__count">3</span></td>
+<td class="row__subject"><span class="row__subject-text">Weekly digest</span><span class="row__snippet"> — 12 issues closed, 4 opened, and 3 moved into the next cycle on Velo</span><span class="row__attachment"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-attach"/></svg></span></td>
+<td class="row__date"><span class="row__date-text">Dec 16</span><span class="row__hover-actions"><button class="row__hover-action" aria-label="Archive" title="Archive"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-archive"/></svg></button><button class="row__hover-action" aria-label="Delete" title="Delete"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-delete"/></svg></button><button class="row__hover-action" aria-label="Mark as read" title="Mark as read"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-mailOpen"/></svg></button></span></td></tr>
+<tr class="row"><td class="row__check"><input type="checkbox" aria-label="Select Flight confirmation: SFO to DUB"></td>
+<td class="row__star"><button class="row__star-button" aria-label="Star"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-starOutline"/></svg></button></td>
+<td class="row__avatar"><span class="avatar av-2">SO</span></td>
+<td class="row__participants">Sam Okafor</td>
+<td class="row__subject"><span class="row__subject-text">Flight confirmation: SFO to DUB</span><span class="row__snippet"> — Your booking is confirmed. Check-in opens 24 hours before departure</span><span class="row__attachment"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-attach"/></svg></span></td>
+<td class="row__date"><span class="row__date-text">Dec 15</span><span class="row__hover-actions"><button class="row__hover-action" aria-label="Archive" title="Archive"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-archive"/></svg></button><button class="row__hover-action" aria-label="Delete" title="Delete"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-delete"/></svg></button><button class="row__hover-action" aria-label="Mark as unread" title="Mark as unread"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-mail"/></svg></button></span></td></tr>
+<tr class="row row--unread"><td class="row__check"><input type="checkbox" aria-label="Select Welcome aboard"></td>
+<td class="row__star"><button class="row__star-button" aria-label="Star"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-starOutline"/></svg></button></td>
+<td class="row__avatar"><span class="avatar av-4">F</span></td>
+<td class="row__participants">Figma</td>
+<td class="row__subject"><span class="row__folders"><span class="row__folder">Projects</span></span><span class="row__subject-text">Welcome aboard</span><span class="row__snippet"> — You now have edit access to Velo UI kit. Here are three files to start with</span></td>
+<td class="row__date"><span class="row__date-text">Dec 15</span><span class="row__hover-actions"><button class="row__hover-action" aria-label="Archive" title="Archive"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-archive"/></svg></button><button class="row__hover-action" aria-label="Delete" title="Delete"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-delete"/></svg></button><button class="row__hover-action" aria-label="Mark as read" title="Mark as read"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-mailOpen"/></svg></button></span></td></tr>
+<tr class="row"><td class="row__check"><input type="checkbox" aria-label="Select Draft: release checklist"></td>
+<td class="row__star"><button class="row__star-button" aria-label="Star"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-starOutline"/></svg></button></td>
+<td class="row__avatar"><span class="avatar av-5">RK</span></td>
+<td class="row__participants">Rosa Kim <span class="row__count">2</span></td>
+<td class="row__subject"><span class="row__subject-text">Draft: release checklist</span><span class="row__snippet"> — Pasting my current list below, please add anything I have missed on the mail side</span></td>
+<td class="row__date"><span class="row__date-text">Dec 15</span><span class="row__hover-actions"><button class="row__hover-action" aria-label="Archive" title="Archive"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-archive"/></svg></button><button class="row__hover-action" aria-label="Delete" title="Delete"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-delete"/></svg></button><button class="row__hover-action" aria-label="Mark as unread" title="Mark as unread"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-mail"/></svg></button></span></td></tr></tbody></table><div class="pagination"><span>1–50 of 5,388</span><button class="pagination__btn" aria-label="Newer" title="Newer"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-chevL"/></svg></button><button class="pagination__btn" aria-label="Older" title="Older"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-chevR"/></svg></button></div></div><article class="conversation view-msg"><header class="conversation__header"><button class="conversation__back"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-back"/></svg><span>Back</span></button><h1 class="conversation__subject">Quarterly planning notes</h1><span class="conversation__folders"><span class="conversation__folder">Projects</span></span></header>
+<div class="conversation__actions"><button class="conversation__action"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-archive"/></svg><span>Archive</span></button><button class="conversation__action"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-spam"/></svg><span>Report spam</span></button><button class="conversation__action"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-delete"/></svg><span>Delete</span></button><button class="conversation__action"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-mail"/></svg><span>Mark as unread</span></button><button class="conversation__action"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-move"/></svg><span>Move to</span></button></div>
+<div class="conversation__messages"><p class="conversation__divider">2 older messages</p>
+<section class="conversation-message conversation-message--collapsed"><header class="conversation-message__header"><span class="avatar av-2">PS</span><span class="conversation-message__from">Priya Shah</span><span class="conversation-message__snippet">Sounds good. I will bring the headcount numbers on Thursday</span><span class="conversation-message__date">Dec 15</span></header></section>
+<section class="conversation-message conversation-message--unread"><header class="conversation-message__header"><span class="avatar av-1">AL</span><span class="conversation-message__who"><span class="conversation-message__from">Ann Lee <span class="conversation-message__addr">&lt;ann@example.com&gt;</span></span><span class="conversation-message__to">to me, Priya, Marcus</span></span><span class="conversation-message__date">10:14 PM</span></header>
+<div class="message-body"><div class="message-body__frame"><p>Hi all,</p><p>Attaching the draft plan for Thursday. Two things I would like from each of you before then: your headcount for Q1, and the one project you would drop if we had to cut scope.</p><p>I have kept the format short on purpose. The summary fits on the first page and the detail sits behind it, so skim the first page if you are short on time.</p><p>Thanks,<br>Ann</p></div></div>
+<div class="attachments"><a class="attachments__item" href="#"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-pdf"/></svg><span>Q1-plan-draft.pdf</span><span class="attachments__size">214 KB</span></a></div></section></div>
+<div class="reply-inline"><section class="compose compose--inline" aria-label="Re: Quarterly planning notes">
+<header class="compose__titlebar"><h2 class="compose__title">Re: Quarterly planning notes</h2><div class="compose__window-controls"><button class="compose__control" aria-label="Pop out" title="Pop out"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-popout"/></svg></button><button class="compose__control" aria-label="Close" title="Close"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-close"/></svg></button></div></header>
+<div class="compose__body">
+<div class="recipient-row"><label class="recipient-row__label">To</label><div class="recipient-row__field"><span class="recipient-chip"><span class="avatar avatar--xs av-1">AL</span><span class="recipient-chip__text">Ann Lee</span><button class="recipient-chip__remove" aria-label="Remove Ann Lee"><svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-close"/></svg></button></span><input class="recipient-row__input" aria-label="To"></div><div class="compose__reveals"><button class="compose__reveal">Cc</button><button class="compose__reveal">Bcc</button></div></div>
+<label class="compose__subject-label"><span class="compose__subject-caption">Subject</span><input class="compose__subject" value="Re: Quarterly planning notes"></label>
+<div class="compose__formatting" role="toolbar" aria-label="Formatting"><button class="compose__format" aria-label="Bulleted list" title="Bulleted list"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-bullets"/></svg></button><button class="compose__format" aria-label="Numbered list" title="Numbered list"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-numbered"/></svg></button><button class="compose__format" aria-label="Quote" title="Quote"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-quote"/></svg></button><span class="compose__format-sep"></span><button class="compose__format" aria-label="Indent" title="Indent"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-indent"/></svg></button><button class="compose__format" aria-label="Outdent" title="Outdent"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-outdent"/></svg></button><span class="compose__format-sep"></span><button class="compose__format compose__format--text" aria-label="Bold"><b>B</b></button><button class="compose__format compose__format--text" aria-label="Italic"><i>I</i></button><button class="compose__format compose__format--text" aria-label="Underline"><u>U</u></button><span class="compose__format-sep"></span><button class="compose__format compose__format--select">Normal<svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-caret"/></svg></button><span class="compose__format compose__format--color"><span class="compose__swatch"></span></span><button class="compose__format" aria-label="Link" title="Link"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-link"/></svg></button><button class="compose__format" aria-label="Clear formatting" title="Clear formatting"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-clear"/></svg></button></div>
+<div class="compose-editor"><div class="compose-editor__rich"><p>Thanks Ann. I will bring the headcount sheet on Thursday, and I would drop the calendar sync work first if we have to cut anything.</p><p>Karl</p></div></div>
+
+<p class="compose__status" role="status">Draft saved at 10:21 PM</p>
+<div class="compose__bottombar"><button class="compose__send">Send</button><button class="compose__attach" aria-label="Attach files" title="Attach files"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-attach"/></svg></button><button class="compose__plain" aria-pressed="false">Plain text</button><button class="compose__discard"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-delete"/></svg><span>Discard draft</span></button></div>
+</div></section></div><div class="conversation__reply"><button class="conversation__reply-button"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-reply"/></svg><span>Reply</span></button><button class="conversation__reply-button"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-replyAll"/></svg><span>Reply all</span></button><button class="conversation__reply-button"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-forward"/></svg><span>Forward</span></button></div></article></main></div></div><div class="compose-dock"><section class="compose" aria-label="New message">
+<header class="compose__titlebar"><h2 class="compose__title">New message</h2><div class="compose__window-controls"><button class="compose__control" aria-label="Minimize" title="Minimize"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-minimize"/></svg></button><button class="compose__control" aria-label="Full screen" title="Full screen"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-expand"/></svg></button><button class="compose__control" aria-label="Close" title="Close"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-close"/></svg></button></div></header>
+<div class="compose__body">
+<div class="recipient-row"><label class="recipient-row__label">To</label><div class="recipient-row__field"><span class="recipient-chip"><span class="avatar avatar--xs av-2">PS</span><span class="recipient-chip__text">Priya Shah</span><button class="recipient-chip__remove" aria-label="Remove Priya Shah"><svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-close"/></svg></button></span><span class="recipient-chip"><span class="avatar avatar--xs av-4">M</span><span class="recipient-chip__text">marcus@example.com</span><button class="recipient-chip__remove" aria-label="Remove marcus@example.com"><svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-close"/></svg></button></span><input class="recipient-row__input" aria-label="To"></div><div class="compose__reveals"><button class="compose__reveal">Cc</button><button class="compose__reveal">Bcc</button></div></div>
+<label class="compose__subject-label"><span class="compose__subject-caption">Subject</span><input class="compose__subject" value="Thursday planning: headcount and scope"></label>
+<div class="compose__formatting" role="toolbar" aria-label="Formatting"><button class="compose__format" aria-label="Bulleted list" title="Bulleted list"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-bullets"/></svg></button><button class="compose__format" aria-label="Numbered list" title="Numbered list"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-numbered"/></svg></button><button class="compose__format" aria-label="Quote" title="Quote"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-quote"/></svg></button><span class="compose__format-sep"></span><button class="compose__format" aria-label="Indent" title="Indent"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-indent"/></svg></button><button class="compose__format" aria-label="Outdent" title="Outdent"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-outdent"/></svg></button><span class="compose__format-sep"></span><button class="compose__format compose__format--text" aria-label="Bold"><b>B</b></button><button class="compose__format compose__format--text" aria-label="Italic"><i>I</i></button><button class="compose__format compose__format--text" aria-label="Underline"><u>U</u></button><span class="compose__format-sep"></span><button class="compose__format compose__format--select">Normal<svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-caret"/></svg></button><span class="compose__format compose__format--color"><span class="compose__swatch"></span></span><button class="compose__format" aria-label="Link" title="Link"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-link"/></svg></button><button class="compose__format" aria-label="Clear formatting" title="Clear formatting"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-clear"/></svg></button></div>
+<div class="compose-editor"><div class="compose-editor__rich"><p>Hi both,</p><p>Here is the headcount sheet for Q1. The second tab has the scope cuts I would make if we had to, in order.</p><p>Can we settle the first one on Thursday?</p><p>Karl</p></div></div>
+<ul class="compose__attachments" aria-label="Attachments"><li class="compose__attachment"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-pdf"/></svg><span class="compose__attachment-name">headcount-q1.xlsx</span><span class="compose__attachment-size">38 KB</span><button class="compose__attachment-remove" aria-label="Remove attachment"><svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-close"/></svg></button></li></ul>
+<p class="compose__status" role="status">Draft saved at 10:21 PM</p>
+<div class="compose__bottombar"><button class="compose__send">Send</button><button class="compose__attach" aria-label="Attach files" title="Attach files"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-attach"/></svg></button><button class="compose__plain" aria-pressed="false">Plain text</button><button class="compose__discard"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#i-delete"/></svg><span>Discard draft</span></button></div>
+</div></section></div></div></div><script>
+function fit(){var w=document.querySelector('.stage-wrap'),s=w.querySelector('.stage'),k=Math.min(1,w.clientWidth/1280);s.style.transform='scale('+k+')';w.style.height=(s.offsetHeight*k)+'px'}
+addEventListener('resize',fit);addEventListener('load',fit);document.querySelectorAll('.vsw').forEach(function(r){r.addEventListener('change',fit)});fit();
+</script></body></html>
