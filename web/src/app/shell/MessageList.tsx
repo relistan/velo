@@ -274,7 +274,8 @@ function ThreadRow(props: {
       subject={thread.subject}
       hasAttachment={thread.hasAttachment}
       date={thread.date}
-      participants={participantLabel(thread.participants, thread.messageCount, me)}
+      participants={participantLabel(thread.participants, me)}
+      count={thread.messageCount}
       avatar={avatar}
       chips={<FolderChips folders={thread.folders} />}
       now={now}
@@ -306,6 +307,7 @@ function MessageRow(props: {
       hasAttachment={message.hasAttachment}
       date={message.date}
       participants={senderLabel(message.from, me)}
+      count={0}
       avatar={avatar}
       chips={<FolderChips folders={[message.folder]} />}
       now={now}
@@ -338,6 +340,7 @@ function RowShell(props: {
   readonly hasAttachment: boolean;
   readonly date: string;
   readonly participants: string;
+  readonly count: number;
   readonly avatar: { readonly initials: string; readonly tone: 1 | 2 | 3 | 4 | 5 };
   readonly chips: JSX.Element | null;
   readonly now: Date;
@@ -359,6 +362,7 @@ function RowShell(props: {
     hasAttachment,
     date,
     participants,
+    count,
     avatar,
     chips,
     now,
@@ -480,6 +484,12 @@ function RowShell(props: {
       <td role="gridcell" class="row__participants">
         {unread ? <span class="visually-hidden">{strings.shell.unreadLabel}: </span> : null}
         {participants}
+        {count > 1 ? (
+          <>
+            {" "}
+            <span class="row__count">{count}</span>
+          </>
+        ) : null}
       </td>
       <td role="gridcell" class="row__subject">
         {chips}
@@ -560,22 +570,13 @@ function FolderChips({ folders }: { readonly folders: readonly ThreadFolderChip[
 }
 
 /**
- * participantLabel renders "Ann Lee, me 3" with "me" for the signed-in user.
+ * participantLabel renders "Ann Lee, me" with "me" for the signed-in user.
  * A participant whose address is the signed-in `me` username is shown as "me",
  * every other participant by their display name (falling back to their address).
  */
-export function participantLabel(
-  participants: readonly Participant[],
-  messageCount: number,
-  me = "",
-): string {
+export function participantLabel(participants: readonly Participant[], me = ""): string {
   const names = participants.map((p) => (isMe(p.addr, me) ? strings.shell.me : labelFor(p)));
-  const rendered = names.length > 0 ? names.join(", ") : "";
-  if (messageCount > 1) {
-    return `${rendered} ${messageCount}`;
-  }
-
-  return rendered;
+  return names.length > 0 ? names.join(", ") : "";
 }
 
 /** senderLabel renders one sender, substituting "me" for the signed-in user. */

@@ -87,10 +87,6 @@
   margin-left: 14px;
 }
 
-.row__avatar {
-  display: none;
-}
-
 .topbar__account {
   margin-left: auto;
   font-size: var(--text-sm);
@@ -485,52 +481,161 @@
   overflow: auto;
 }
 
+.list,
+.list tbody {
+  display: block;
+}
+
 .list {
   width: 100%;
-  border-collapse: collapse;
+}
+
+.list tbody {
+  padding: 0 12px;
+}
+
+/* Two-line rows (Meadow): check, star, avatar, sender/date, subject/snippet.
+ * The height is the density token plus the 26 px the second line needs, so
+ * default is 66 px, comfortable 74 px and compact 58 px. */
+.row {
+  display: grid;
+  position: relative;
+  align-items: center;
+  height: calc(var(--row-height) + 26px);
+  margin: 1px 0;
+  padding: 0 16px 0 8px;
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+  grid-template-columns: 30px 34px 48px minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  column-gap: 4px;
+  grid-template-areas:
+    "check star avatar who date"
+    "check star avatar subj subj";
 }
 
 .row td {
-  /* Density changes row height and padding only (033, SPEC §15.7); the tokens
-   * are set per `data-density` on the shell root in tokens.css. Table cells
-   * ignore `min-height`, so the real 40/48/32 px heights use `height` (033 B7). */
-  padding: var(--row-padding-y) var(--row-padding-x);
-  height: var(--row-height);
-  border-bottom: 1px solid var(--color-divider);
-  vertical-align: middle;
-  background: var(--color-bg);
+  display: block;
+  height: auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 
-/* Unread rows are bold on the white surface; read rows sit on the tinted page
- * background, as Gmail distinguishes them (SPEC §15.3). */
-.row {
+.row__check {
+  grid-area: check;
+  align-self: center;
+}
+
+.row__check input {
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: 0 6px;
+  cursor: pointer;
+  accent-color: var(--color-accent);
+}
+
+.row__star {
+  grid-area: star;
+  align-self: center;
+}
+
+.row__star-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--neutral-300);
   cursor: pointer;
 }
 
-.row--unread td {
-  font-weight: 600;
-  background: var(--color-surface);
+.row__star-button:hover {
+  color: var(--color-text-soft);
 }
 
-.row:hover td {
-  box-shadow: inset 0 -1px 0 var(--color-divider), inset 0 1px 0 var(--color-divider);
-  filter: brightness(0.98);
+.row__star-button--on,
+.row__star-button--on:hover {
+  color: var(--color-star);
+}
+
+/* Initials avatars: the five token pairs, shared by rows and messages. */
+.avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.av-1 {
+  background: var(--avatar-1-bg);
+  color: var(--avatar-1-ink);
+}
+
+.av-2 {
+  background: var(--avatar-2-bg);
+  color: var(--avatar-2-ink);
+}
+
+.av-3 {
+  background: var(--avatar-3-bg);
+  color: var(--avatar-3-ink);
+}
+
+.av-4 {
+  background: var(--avatar-4-bg);
+  color: var(--avatar-4-ink);
+}
+
+.av-5 {
+  background: var(--avatar-5-bg);
+  color: var(--avatar-5-ink);
+}
+
+.row__avatar {
+  display: block;
+  grid-area: avatar;
+  align-self: center;
 }
 
 .row__participants {
-  width: 200px;
-  max-width: 200px;
+  grid-area: who;
+  align-self: end;
+  width: auto;
+  max-width: none;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 14px;
+  color: var(--color-text-soft);
 }
 
+/* Row content: line one is sender + date, line two subject + snippet. */
 .row__subject {
-  width: 100%;
-  max-width: 0;
+  grid-area: subj;
+  align-self: start;
+  width: auto;
+  max-width: none;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 14px;
+  color: var(--color-text-muted);
+}
+
+.row__subject-text {
+  font-weight: 500;
+  color: var(--color-text-soft);
 }
 
 .row__snippet {
@@ -542,65 +647,104 @@
   display: inline-flex;
   vertical-align: middle;
   margin-left: var(--space-2);
-  color: var(--color-text-muted);
+  color: var(--color-orange);
 }
 
 .row__date {
+  grid-area: date;
+  align-self: end;
   position: relative;
+  width: auto;
+  padding: 0;
   text-align: right;
   white-space: nowrap;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--color-text-muted);
-}
-
-/* Row affordances (034, SPEC §15.3). The checkbox and star sit outside the
- * open target; the hover controls replace the date without moving it. */
-.row__check,
-.row__star {
-  width: 1px;
-  padding-left: var(--space-1);
-  padding-right: 0;
-}
-
-.row__check input {
-  display: block;
-  width: 18px;
-  height: 18px;
-  margin: 0 var(--space-2);
-  cursor: pointer;
-  accent-color: var(--color-accent);
-}
-
-.row__star-button {
-  border: none;
-  background: transparent;
-  color: var(--neutral-500);
-  cursor: pointer;
-  display: flex;
-  padding: var(--space-1);
-  border-radius: var(--radius-pill);
-}
-
-.row__star-button:hover {
-  color: var(--color-text-muted);
-}
-
-.row__star-button--on,
-.row__star-button--on:hover {
-  color: #e8a500;
 }
 
 .row__date-text {
   display: inline-block;
 }
 
+/* Unread rows are bold, the avatar gets a peach ring and the date is sand. */
+.row--unread .row__participants,
+.row--unread .row__subject-text {
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.row--unread .row__snippet {
+  font-weight: var(--weight-normal);
+}
+
+.row--unread .row__date {
+  color: var(--color-sand-text);
+  font-weight: 700;
+}
+
+.row--unread .row__avatar .avatar {
+  box-shadow:
+    0 0 0 2px var(--color-surface),
+    0 0 0 4px var(--color-peach);
+}
+
+/* The count after a participant is a small sand pill, not inline text. */
+.row__count {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 8px;
+  background: var(--color-sand);
+  color: var(--color-sand-text);
+  font-size: 12px;
+  font-weight: 600;
+  vertical-align: baseline;
+}
+
+/* Folder chips are sand pills. */
+.row__folders {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-right: var(--space-2);
+}
+
+.row__folders .row__folder {
+  margin-left: 0;
+  margin-right: var(--space-1);
+}
+
+.row__folder {
+  display: inline-block;
+  padding: 1px 10px;
+  border-radius: var(--radius-pill);
+  font-weight: 600;
+  vertical-align: middle;
+  background: var(--color-chip-bg);
+  color: var(--color-chip-text);
+  font-size: 12px;
+}
+
+/* Hover (or focus-within) swaps the date for a floating action pill. */
+.row:hover {
+  background: var(--color-hover);
+}
+
+.row--selected,
+.row--selected:hover {
+  background: var(--color-accent-muted);
+}
+
 .row__hover-actions {
   display: none;
   position: absolute;
-  inset-inline-end: var(--row-padding-x);
-  top: 50%;
-  transform: translateY(-50%);
-  gap: var(--space-1);
+  right: -4px;
+  bottom: -6px;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--color-accent-strong) 20%, transparent);
 }
 
 .row--hover .row__date-text,
@@ -613,23 +757,23 @@
   display: inline-flex;
 }
 
-.row__hover-actions {
-  background: inherit;
-}
-
 .row__hover-action {
-  border: none;
-  background: transparent;
-  color: var(--color-text-muted);
-  cursor: pointer;
   display: inline-flex;
-  padding: var(--space-1);
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
   border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-soft);
+  cursor: pointer;
 }
 
 .row__hover-action:hover {
-  background: var(--color-surface-muted);
-  color: var(--color-text);
+  background: var(--color-accent-muted);
+  color: var(--color-accent-strong);
 }
 
 /* Below 768 px the hover actions move into the toolbar (SPEC §15.9). */
@@ -655,32 +799,46 @@
   background: color-mix(in srgb, var(--color-accent) 18%, transparent);
 }
 
-/* The list toolbar (034, SPEC §15.2): a select checkbox with its filter caret,
- * then icon buttons. With a selection the bulk actions take over the bar. */
+/* The list toolbar (034, SPEC §15.2; Meadow): a 56 px pill inside the sheet.
+ * Without a selection it sits on the quiet hover tint; with one it becomes a
+ * solid accent bar with white icons and a "N selected" count. */
 .list-toolbar {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
-  min-height: 48px;
-  padding: var(--space-1) var(--space-4) var(--space-1) var(--space-3);
-  border-bottom: 1px solid var(--color-divider);
-  background: var(--color-surface);
+  gap: 4px;
+  height: 56px;
+  min-height: 0;
+  margin: 8px 12px 4px;
+  padding: 0 12px;
+  border-bottom: 0;
+  border-radius: 28px;
+  background: var(--color-hover);
   position: sticky;
   top: 0;
   z-index: 5;
   font-size: var(--text-sm);
 }
 
+.list-toolbar--selected {
+  background: var(--color-accent);
+  color: var(--color-accent-text);
+}
+
 .list-toolbar__count {
-  font-weight: 600;
-  margin-left: var(--space-2);
+  margin-left: 10px;
+  font-weight: 700;
+  font-size: 15px;
 }
 
 .list-toolbar__divider {
   width: 1px;
   height: 20px;
-  margin: 0 var(--space-1);
+  margin: 0 8px;
   background: var(--color-divider);
+}
+
+.list-toolbar--selected .list-toolbar__divider {
+  background: color-mix(in srgb, var(--color-accent-text) 30%, transparent);
 }
 
 .list-toolbar__spacer {
@@ -693,12 +851,21 @@
   align-items: center;
 }
 
-.list-toolbar__check {
+.list-toolbar__check,
+.row__check input {
   width: 18px;
   height: 18px;
-  margin: 0 0 0 var(--space-2);
+  margin: 0;
   cursor: pointer;
   accent-color: var(--color-accent);
+}
+
+.list-toolbar__check {
+  margin-left: 6px;
+}
+
+.list-toolbar--selected .list-toolbar__check {
+  accent-color: var(--color-accent-strong);
 }
 
 .list-toolbar__icon,
@@ -710,8 +877,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   padding: 0;
   border-radius: var(--radius-pill);
 }
@@ -724,6 +891,17 @@
 .list-toolbar__button:hover {
   background: var(--color-surface-muted);
   color: var(--color-text);
+}
+
+.list-toolbar--selected .list-toolbar__icon,
+.list-toolbar--selected .list-toolbar__button {
+  color: color-mix(in srgb, var(--color-accent-text) 88%, transparent);
+}
+
+.list-toolbar--selected .list-toolbar__icon:hover,
+.list-toolbar--selected .list-toolbar__button:hover {
+  background: color-mix(in srgb, var(--color-accent-text) 16%, transparent);
+  color: var(--color-accent-text);
 }
 
 .list-toolbar__hover-actions {
@@ -762,35 +940,36 @@
   background: var(--color-surface-muted);
 }
 
-.row__folder {
-  display: inline-block;
-  margin-left: var(--space-1);
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-sm);
-  font-weight: var(--weight-normal);
-  vertical-align: middle;
-  /* A dedicated AA pair, not `--color-border` (which failed 4.5:1 as chip text
-   * inherited --color-text; 033 B1). Proven by tokens.test.ts in both themes. */
-  background: var(--color-chip-bg);
-  color: var(--color-chip-text);
-  font-size: 12px;
-}
-
+/* Pagination: quiet, right-aligned, round 34 px buttons. */
 .pagination {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-4);
+  gap: 4px;
+  height: 44px;
+  padding: 0 20px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   color: var(--color-text-muted);
 }
 
 .pagination button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
   border: none;
+  border-radius: var(--radius-pill);
   background: transparent;
   font-size: 16px;
+  color: inherit;
   cursor: pointer;
+}
+
+.pagination button:hover:not(:disabled) {
+  background: var(--color-hover);
 }
 
 .pagination button:disabled {
@@ -814,13 +993,7 @@
   border-bottom: 1px solid var(--color-border);
 }
 
-/* The selected row and the keyboard focus ring must be perceptible, not colour
- * alone: a left border marks selection and :focus-visible draws the ring. */
-.row--selected > td,
-.row--selected.row--unread > td {
-  background: var(--color-accent-muted);
-}
-
+/* The keyboard focus ring must be perceptible: :focus-visible draws it. */
 .list tr:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: -2px;
@@ -1069,13 +1242,4 @@
     justify-content: center;
     padding: 0;
   }
-}
-
-.row__folders {
-  margin-right: var(--space-2);
-}
-
-.row__folders .row__folder {
-  margin-left: 0;
-  margin-right: var(--space-1);
 }

@@ -410,13 +410,14 @@ describe("tokens: shipped rail and row layout rules", () => {
     expect(props.get("white-space")).toBe("normal");
   });
 
-  it("uses a table-honoured height for the density rows, not min-height (033 B7)", () => {
-    // CSS table cells ignore min-height, so the real 40/48/32 px heights must
-    // use `height` with the shared --row-height token.
-    const rowCell = ruleWith(".row td");
-    expect(rowCell, ".row td geometry rule").toBeTruthy();
-    const props = properties(rowCell!.body);
-    expect(props.get("height")).toBe("var(--row-height)");
+  it("sizes the two-line grid rows from the density token, not min-height", () => {
+    // The Meadow rows are CSS grid rows (not table cells), so the real
+    // 66/74/58 px heights are the shared --row-height token plus the 26 px the
+    // second line needs, set with `height`.
+    const row = ruleWith(".row");
+    expect(row, ".row geometry rule").toBeTruthy();
+    const props = properties(row!.body);
+    expect(props.get("height")).toBe("calc(var(--row-height) + 26px)");
     expect(props.has("min-height")).toBe(false);
   });
 });

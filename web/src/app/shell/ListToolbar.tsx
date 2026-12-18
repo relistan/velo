@@ -83,7 +83,7 @@ export function ListToolbar({ store, items, locale }: ListToolbarProps): JSX.Ele
   );
 
   return (
-    <div class="list-toolbar" role="toolbar" aria-label={strings.shell.listLabel}>
+    <div class={count > 0 ? "list-toolbar list-toolbar--selected" : "list-toolbar"} role="toolbar" aria-label={strings.shell.listLabel}>
       <div class="list-toolbar__select">
         <input
           type="checkbox"
