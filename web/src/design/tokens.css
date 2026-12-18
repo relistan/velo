@@ -20,8 +20,8 @@
 [data-theme="light"] {
   color-scheme: light;
 
-  /* Typography: system stack, no third-party fonts (SPEC.md §15.1, P4). */
-  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  /* Typography: rounded system stack first, no third-party fonts (SPEC.md §15.1, P4). */
+  --font-ui: ui-rounded, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --text-xs: 12px;
   --text-sm: 13px;
   --text-body: 14px;
@@ -42,16 +42,16 @@
   /* Neutrals in ten steps (SPEC.md §15.7), lightest to darkest. The semantic
    * colours below map onto this ramp, so one block per theme is the whole
    * palette. */
-  --neutral-0: #ffffff;
-  --neutral-50: #f6f7f9;
-  --neutral-100: #eef0f3;
-  --neutral-200: #e2e5e9;
-  --neutral-300: #cfd4da;
-  --neutral-400: #a8afb7;
-  --neutral-500: #808a94;
-  --neutral-600: #6e7781;
-  --neutral-700: #57606a;
-  --neutral-900: #1f2328;
+  --neutral-0: #fbfcfa;
+  --neutral-50: #e9ece2;
+  --neutral-100: #e7ece5;
+  --neutral-200: #e3eae5;
+  --neutral-300: #c4d0c8;
+  --neutral-400: #93a69c;
+  --neutral-500: #6d8075;
+  --neutral-600: #56695e;
+  --neutral-700: #4a5f54;
+  --neutral-900: #1a2a22;
 
   /* Semantic colour, all AA-checked against the surfaces they sit on by
    * `tokens.test.ts`. */
@@ -59,27 +59,47 @@
   --color-surface: var(--neutral-0);
   --color-surface-muted: var(--neutral-100);
   --color-text: var(--neutral-900);
-  --color-text-muted: var(--neutral-700);
+  --color-text-soft: #3d5247;
+  --color-text-muted: var(--neutral-600);
+  --color-hover: #f6f2e8;
   --color-border: var(--neutral-500);
   /* Decorative hairlines between rows and panes; not a control boundary. */
   --color-divider: var(--neutral-200);
-  --color-accent: #0b57d0;
-  --color-accent-text: var(--neutral-0);
-  --color-accent-muted: #dbe7fb;
+  --color-accent: #17705e;
+  --color-accent-text: #ffffff;
+  --color-accent-strong: #0f4f42;
+  --color-accent-muted: #d3e9e0;
+  --color-sand: #efe2cb;
+  --color-sand-text: #7a5320;
+  --color-peach: #f6cfa4;
+  --color-orange: #a85a1a;
+  --color-star: #9a6a00;
   --color-danger: #b3261e;
   --color-danger-bg: #fce8e6;
   --color-warning: #7a5200;
   --color-warning-bg: #fff4d6;
-  --color-link: #0b57d0;
-  /* Folder chips: an AA pair proven by `tokens.test.ts` (033 B1). */
-  --color-chip-bg: var(--color-surface-muted);
-  --color-chip-text: var(--color-text-muted);
+  --color-link: #17705e;
+  /* Folder chips: sand pills, with an AA pair proven by `tokens.test.ts`. */
+  --color-chip-bg: var(--color-sand);
+  --color-chip-text: var(--color-sand-text);
+  /* Initials avatars: five stable tone pairs, each AA-checked in both themes. */
+  --avatar-1-bg: #cfe6da;
+  --avatar-1-ink: #1c5240;
+  --avatar-2-bg: #e8dff3;
+  --avatar-2-ink: #4b3470;
+  --avatar-3-bg: #d6e6f3;
+  --avatar-3-ink: #234f73;
+  --avatar-4-bg: #f6e8c6;
+  --avatar-4-ink: #6a4a0a;
+  --avatar-5-bg: #f3d9d4;
+  --avatar-5-ink: #7a3328;
 
-  /* Shape: 8 px radius; the Compose button and search field are fully rounded. */
-  --radius-sm: 4px;
-  --radius-md: 8px;
+  /* Shape: 10 px base radius, with larger steps for sheets and pills. */
+  --radius-sm: 6px;
+  --radius-md: 10px;
   --radius: var(--radius-md);
-  --radius-lg: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
   --radius-pill: 9999px;
 
   /* Floating surfaces (compose, menus, toasts, dialogs) get a shadow; nothing
@@ -100,6 +120,10 @@
   --row-height: 40px;
   --row-padding-y: 8px;
   --row-padding-x: 12px;
+
+  /* The navigation column width; the shell's :has() rules override this for
+   * the rail, collapsed and drawer shapes. */
+  --nav-w: 236px;
 }
 
 [data-theme="dark"] {
@@ -107,35 +131,54 @@
 
   /* The same ramp, darkest to lightest, so the semantic mapping below is
    * identical in both themes. */
-  --neutral-0: #131518;
-  --neutral-50: #1b1f24;
-  --neutral-100: #242a31;
-  --neutral-200: #2c333b;
-  --neutral-300: #3a424b;
-  --neutral-400: #565f69;
-  --neutral-500: #727c87;
-  --neutral-600: #8d97a2;
-  --neutral-700: #a3adb8;
-  --neutral-900: #e6edf3;
+  --neutral-0: #0f1713;
+  --neutral-50: #151f1a;
+  --neutral-100: #1d2a24;
+  --neutral-200: #293a31;
+  --neutral-300: #3a5044;
+  --neutral-400: #567062;
+  --neutral-500: #7b9587;
+  --neutral-600: #9bb0a4;
+  --neutral-700: #b8c9be;
+  --neutral-900: #edf4ef;
 
   --color-bg: var(--neutral-0);
   --color-surface: var(--neutral-50);
   --color-surface-muted: var(--neutral-100);
   --color-text: var(--neutral-900);
-  --color-text-muted: var(--neutral-700);
+  --color-text-soft: #c5d5cb;
+  --color-text-muted: var(--neutral-600);
+  --color-hover: #202d26;
   --color-border: var(--neutral-500);
   --color-divider: var(--neutral-200);
-  --color-accent: #8ab4ff;
-  --color-accent-text: #0b1b33;
-  --color-accent-muted: #23324a;
+  --color-accent: #7ed3b7;
+  --color-accent-text: #0c211a;
+  --color-accent-strong: #b8efd9;
+  --color-accent-muted: #1e3b31;
+  --color-sand: #3d2f19;
+  --color-sand-text: #efe2cb;
+  --color-peach: #4a351d;
+  --color-orange: #f0a35a;
+  --color-star: #f2c463;
   --color-danger: #ffb4ab;
   --color-danger-bg: #3f1d1a;
   --color-warning: #f2c46b;
   --color-warning-bg: #382c10;
-  --color-link: #8ab4ff;
-  /* Folder chips: the same AA pairing as light, resolved in the dark ramp. */
-  --color-chip-bg: var(--color-surface-muted);
-  --color-chip-text: var(--color-text-muted);
+  --color-link: #7ed3b7;
+  /* Folder chips: the sand pill pair, resolved in the dark palette. */
+  --color-chip-bg: var(--color-sand);
+  --color-chip-text: var(--color-sand-text);
+  /* Avatar tones stay distinct in dark ink while matching the light hierarchy. */
+  --avatar-1-bg: #274338;
+  --avatar-1-ink: #b8efd9;
+  --avatar-2-bg: #392d4b;
+  --avatar-2-ink: #e2d2ff;
+  --avatar-3-bg: #263b4d;
+  --avatar-3-ink: #c9e3ff;
+  --avatar-4-bg: #473a20;
+  --avatar-4-ink: #f6dd9b;
+  --avatar-5-bg: #4a2b28;
+  --avatar-5-ink: #ffd0c7;
 
   --shadow-float: 0 8px 24px rgb(0 0 0 / 55%);
 }

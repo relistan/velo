@@ -213,10 +213,20 @@ const semanticTokens = [
   "--color-surface",
   "--color-surface-muted",
   "--color-text",
+  "--color-text-soft",
   "--color-text-muted",
+  "--color-hover",
   "--color-border",
+  "--color-divider",
   "--color-accent",
   "--color-accent-text",
+  "--color-accent-strong",
+  "--color-accent-muted",
+  "--color-sand",
+  "--color-sand-text",
+  "--color-peach",
+  "--color-orange",
+  "--color-star",
   "--color-danger",
   "--color-danger-bg",
   "--color-warning",
@@ -224,6 +234,16 @@ const semanticTokens = [
   "--color-link",
   "--color-chip-bg",
   "--color-chip-text",
+  "--avatar-1-bg",
+  "--avatar-1-ink",
+  "--avatar-2-bg",
+  "--avatar-2-ink",
+  "--avatar-3-bg",
+  "--avatar-3-ink",
+  "--avatar-4-bg",
+  "--avatar-4-ink",
+  "--avatar-5-bg",
+  "--avatar-5-ink",
 ] as const;
 
 describe("tokens: both themes define the palette", () => {
@@ -247,6 +267,12 @@ describe("tokens: both themes define the palette", () => {
     expect(darkVars.get("--color-surface")).toBe("var(--neutral-50)");
     expect(darkVars.get("--color-text")).toBe("var(--neutral-900)");
   });
+
+  it("defines the Meadow shape, nav width and rounded font stack", () => {
+    expect(lightVars.get("--radius-xl")).toBe("24px");
+    expect(lightVars.get("--nav-w")).toBe("236px");
+    expect(lightVars.get("--font-ui")?.startsWith("ui-rounded,")).toBe(true);
+  });
 });
 
 describe("tokens: WCAG AA contrast in both themes", () => {
@@ -261,11 +287,36 @@ describe("tokens: WCAG AA contrast in both themes", () => {
     { fg: "--color-text", bg: "--color-bg", min: 4.5, why: "body text on the page" },
     { fg: "--color-text", bg: "--color-surface", min: 4.5, why: "text on a card" },
     { fg: "--color-text", bg: "--color-surface-muted", min: 4.5, why: "text on a muted surface" },
+    { fg: "--color-text", bg: "--color-hover", min: 4.5, why: "text on a hovered row" },
     { fg: "--color-text-muted", bg: "--color-bg", min: 4.5, why: "muted text on the page" },
     { fg: "--color-text-muted", bg: "--color-surface", min: 4.5, why: "muted text on a card" },
+    { fg: "--color-text-muted", bg: "--color-surface-muted", min: 4.5, why: "muted text on a muted surface" },
+    { fg: "--color-text-muted", bg: "--color-hover", min: 4.5, why: "muted text on a hovered row" },
+    { fg: "--color-text-muted", bg: "--color-accent-muted", min: 4.5, why: "muted text in a selected row" },
+    { fg: "--color-text-muted", bg: "--color-sand", min: 4.5, why: "muted text on a sand chip" },
+    { fg: "--color-text-soft", bg: "--color-bg", min: 4.5, why: "soft text on the page" },
+    { fg: "--color-text-soft", bg: "--color-surface", min: 4.5, why: "soft text on a card" },
+    { fg: "--color-text-soft", bg: "--color-surface-muted", min: 4.5, why: "soft text on a muted surface" },
+    { fg: "--color-text-soft", bg: "--color-hover", min: 4.5, why: "soft text on a hovered row" },
+    { fg: "--color-text-soft", bg: "--color-accent-muted", min: 4.5, why: "soft text in a selected row" },
     { fg: "--color-border", bg: "--color-surface", min: 3, why: "a border on a card (non-text 3:1)" },
-    { fg: "--color-accent-text", bg: "--color-accent", min: 4.5, why: "a primary button's label" },
+    { fg: "--color-border", bg: "--color-bg", min: 3, why: "a border on the page (non-text 3:1)" },
+    { fg: "--color-accent-text", bg: "--color-accent", min: 4.5, why: "a primary button or selection toolbar label" },
+    { fg: "--color-accent-text", bg: "--color-accent-strong", min: 4.5, why: "the compose title bar's label" },
     { fg: "--color-accent", bg: "--color-surface", min: 4.5, why: "a link or accent text" },
+    { fg: "--color-accent", bg: "--color-bg", min: 4.5, why: "accent text on the page" },
+    { fg: "--color-accent-strong", bg: "--color-accent-muted", min: 4.5, why: "a current nav link" },
+    { fg: "--color-accent-strong", bg: "--color-surface", min: 4.5, why: "strong accent text on a card" },
+    { fg: "--color-accent-strong", bg: "--color-bg", min: 4.5, why: "strong accent text on the page" },
+    { fg: "--color-accent-strong", bg: "--color-peach", min: 4.5, why: "a reply button's label" },
+    { fg: "--color-sand-text", bg: "--color-sand", min: 4.5, why: "sand text on sand" },
+    { fg: "--color-sand-text", bg: "--color-peach", min: 4.5, why: "sand text on a hovered chip" },
+    { fg: "--color-orange", bg: "--color-surface", min: 3, why: "the attachment paperclip (non-text 3:1)" },
+    { fg: "--color-orange", bg: "--color-bg", min: 3, why: "the attachment paperclip on the page" },
+    { fg: "--color-orange", bg: "--color-hover", min: 3, why: "the attachment paperclip on a hovered row" },
+    { fg: "--color-star", bg: "--color-surface", min: 3, why: "a starred row's star (non-text 3:1)" },
+    { fg: "--color-star", bg: "--color-bg", min: 3, why: "a starred row's star on the page (non-text 3:1)" },
+    { fg: "--color-star", bg: "--color-hover", min: 3, why: "a starred row's star on a hovered row (non-text 3:1)" },
     { fg: "--color-danger", bg: "--color-danger-bg", min: 4.5, why: "an error message" },
     { fg: "--color-danger", bg: "--color-surface", min: 4.5, why: "danger text on a card" },
     { fg: "--color-warning", bg: "--color-warning-bg", min: 4.5, why: "a warning message" },
@@ -274,6 +325,11 @@ describe("tokens: WCAG AA contrast in both themes", () => {
     // pairing (--color-text on --color-border) failed AA, so the chip has its
     // own pair; this check would catch a regression in either theme.
     { fg: "--color-chip-text", bg: "--color-chip-bg", min: 4.5, why: "a folder chip's label" },
+    { fg: "--avatar-1-ink", bg: "--avatar-1-bg", min: 4.5, why: "avatar tone 1 initials" },
+    { fg: "--avatar-2-ink", bg: "--avatar-2-bg", min: 4.5, why: "avatar tone 2 initials" },
+    { fg: "--avatar-3-ink", bg: "--avatar-3-bg", min: 4.5, why: "avatar tone 3 initials" },
+    { fg: "--avatar-4-ink", bg: "--avatar-4-bg", min: 4.5, why: "avatar tone 4 initials" },
+    { fg: "--avatar-5-ink", bg: "--avatar-5-bg", min: 4.5, why: "avatar tone 5 initials" },
   ];
 
   for (const [theme, vars] of [
