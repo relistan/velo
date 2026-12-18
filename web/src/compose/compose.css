@@ -1,9 +1,9 @@
-/* Compose window (026, SPEC §15.5). A 540 px docked window at the bottom right
-   with a shadow and a short entrance motion, per the design spec. Colours come
-   from the shared tokens so light and dark both work (033 refines dark). */
+/* Compose window (026, SPEC §15.5). Meadow's docked window: 560 px wide, a
+   rounded top, an accent-strong title bar and a soft large shadow. Colours come
+   from the shared tokens so light and dark both work. */
 
 .compose {
-  /* Each further window docks one 540 px slot to the left (038, §15.5); the
+  /* Each further window docks one slot to the left (038, §15.5); the
      per-window offset arrives as a custom property, so this rule keeps owning
      the base 16 px inset and the full-screen/small-screen rules below can set
      `right` without fighting an inline style (038 review B1). */
@@ -11,16 +11,18 @@
   --compose-offset: 0px;
   right: calc(16px + var(--compose-offset, 0px));
   bottom: 0;
-  width: 540px;
+  width: 560px;
   max-width: calc(100vw - 32px);
   max-height: 80vh;
   display: flex;
   flex-direction: column;
   background: var(--color-surface);
   color: var(--color-text);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  border: none;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  box-shadow:
+    0 -2px 6px color-mix(in srgb, var(--color-accent-strong) 8%, transparent),
+    0 8px 40px color-mix(in srgb, var(--color-accent-strong) 28%, transparent);
   z-index: 50;
   animation: compose-in 140ms ease-out;
 }
@@ -36,8 +38,43 @@
   border-radius: 0;
 }
 
+.compose--fullscreen .compose__titlebar {
+  border-radius: 0;
+}
+
 .compose--minimized {
   max-height: none;
+  right: calc(16px + var(--compose-offset, 0px));
+}
+
+/* Inline reply (038, §15.4): the same window in the flow, with a sand title
+ * bar and a peach border. Geometry (position: static) lives in
+ * conversation.css; the doubled class keeps these skin rules ahead of it. */
+.compose.compose--inline {
+  background: var(--color-surface);
+  border: 1.5px solid var(--color-peach);
+  border-radius: 22px;
+  box-shadow: none;
+}
+
+.compose--inline .compose__titlebar {
+  height: 46px;
+  border-radius: 20px 20px 0 0;
+  background: var(--color-sand);
+  color: var(--color-sand-text);
+}
+
+.compose--inline .compose__control {
+  color: var(--color-sand-text);
+}
+
+.compose--inline .compose__control:hover {
+  background: var(--color-peach);
+  color: var(--color-sand-text);
+}
+
+.compose--inline .compose-editor {
+  min-height: 96px;
 }
 
 @keyframes compose-in {
@@ -60,18 +97,19 @@
 .compose__titlebar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 8px 12px;
-  background: var(--color-surface-muted);
-  border-bottom: 1px solid var(--color-border);
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  height: 52px;
+  padding: 0 10px 0 22px;
+  background: var(--color-accent-strong);
+  color: var(--color-accent-text);
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   cursor: default;
 }
 
 .compose__title {
+  flex: 1;
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 700;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -83,36 +121,53 @@
 }
 
 .compose__control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
   border: none;
   background: transparent;
-  font-size: 16px;
-  line-height: 1;
-  padding: 2px 8px;
+  border-radius: 50%;
+  padding: 0;
   cursor: pointer;
-  color: inherit;
+  color: color-mix(in srgb, var(--color-accent-text) 85%, transparent);
+}
+
+.compose__control:hover {
+  background: color-mix(in srgb, var(--color-accent-text) 16%, transparent);
+  color: var(--color-accent-text);
 }
 
 .compose__body {
   display: flex;
   flex-direction: column;
   overflow-y: auto;
-  padding: 8px 12px 12px;
-  gap: 6px;
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+}
+
+.compose--fullscreen .compose-editor {
+  flex: 1;
 }
 
 .recipient-row {
+  position: relative;
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  border-bottom: 1px solid var(--color-border);
-  padding: 4px 0;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 6px 12px 6px 22px;
+  border-bottom: 1px solid var(--color-divider);
 }
 
 .recipient-row__label {
-  min-width: 28px;
+  width: 58px;
   font-size: 13px;
+  font-weight: 700;
   color: var(--color-text-muted);
-  padding-top: 4px;
 }
 
 .recipient-row__field {
@@ -120,35 +175,50 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   flex: 1;
+  min-width: 0;
 }
 
 .recipient-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  background: var(--color-surface-muted);
-  border-radius: var(--radius-pill);
-  padding: 2px 8px;
+  gap: 6px;
+  height: 30px;
+  padding: 0 6px 0 4px;
+  background: var(--color-accent-muted);
+  color: var(--color-accent-strong);
+  border-radius: 15px;
   font-size: 13px;
+  font-weight: 600;
 }
 
 .recipient-chip__remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
   border: none;
   background: transparent;
+  border-radius: 50%;
   cursor: pointer;
   color: inherit;
   font-size: 14px;
   line-height: 1;
+  padding: 0;
+}
+
+.recipient-chip__remove:hover {
+  background: color-mix(in srgb, var(--color-accent-strong) 14%, transparent);
 }
 
 .recipient-row__input {
   flex: 1;
-  min-width: 120px;
+  min-width: 80px;
   border: none;
   outline: none;
-  padding: 4px 0;
+  padding: 0;
   font-size: 14px;
   background: transparent;
   color: inherit;
@@ -183,27 +253,41 @@
 }
 
 .compose__reveal {
-  align-self: flex-start;
+  height: 28px;
+  padding: 0 10px;
   border: none;
   background: transparent;
-  color: var(--color-accent);
-  font-size: 12px;
+  border-radius: 14px;
+  color: var(--color-text-soft);
+  font-size: 13px;
+  font-weight: 600;
   cursor: pointer;
-  padding: 0;
-  min-height: 24px;
+}
+
+.compose__reveal:hover {
+  background: var(--color-hover);
+  color: var(--color-accent-strong);
+}
+
+.compose__reveals {
+  display: flex;
+  gap: 2px;
+  flex: none;
 }
 
 .compose__subject-label {
   display: flex;
   align-items: center;
-  gap: 8px;
-  border-bottom: 1px solid var(--color-border);
-  padding: 4px 0;
+  gap: 10px;
+  min-height: 50px;
+  padding: 0 22px;
+  border-bottom: 1px solid var(--color-divider);
 }
 
 .compose__subject-caption {
-  min-width: 28px;
+  width: 58px;
   font-size: 13px;
+  font-weight: 700;
   color: var(--color-text-muted);
 }
 
@@ -211,29 +295,86 @@
   flex: 1;
   border: none;
   outline: none;
-  font-size: 14px;
-  padding: 4px 0;
+  font-size: 15px;
+  font-weight: 700;
+  padding: 0;
   background: transparent;
   color: inherit;
 }
 
 .compose__formatting {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px 0;
+  gap: 1px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--color-divider);
+  background: var(--color-hover);
 }
 
 .compose__format {
-  border: 1px solid var(--color-border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 4px;
+  border: none;
   background: transparent;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  padding: 2px 6px;
+  border-radius: 8px;
+  font-size: 14px;
   cursor: pointer;
-  color: inherit;
-  min-width: 24px;
-  min-height: 24px;
+  color: var(--color-text-soft);
+}
+
+.compose__format:hover:not(:disabled) {
+  background: var(--color-surface);
+  color: var(--color-accent-strong);
+}
+
+.compose__format--text {
+  font-weight: 700;
+}
+
+.compose__format--select {
+  gap: 2px;
+  padding: 0 6px 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  border: none;
+  background: transparent;
+  color: var(--color-text-soft);
+}
+
+.compose__format--color {
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  padding: 7px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+}
+
+.compose__format--color::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.compose__format--color::-webkit-color-swatch {
+  border: none;
+  border-radius: 50%;
+}
+
+.compose__format--color::-moz-color-swatch {
+  border: none;
+  border-radius: 50%;
+}
+
+.compose__format-sep {
+  width: 1px;
+  height: 20px;
+  margin: 0 3px;
+  background: var(--color-divider);
 }
 
 .compose__format:disabled {
@@ -242,23 +383,28 @@
 }
 
 .compose-editor {
-  min-height: 160px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  padding: 8px;
+  padding: 16px 22px 4px;
+  min-height: 170px;
   overflow-y: auto;
-  background: var(--color-surface);
+  border: none;
+  background: transparent;
   color: var(--color-text);
 }
 
 .compose-editor__rich {
-  min-height: 140px;
+  min-height: 150px;
+  font-size: 15px;
+  line-height: 1.65;
   outline: none;
 }
 
 .compose-editor__rich .ProseMirror {
   outline: none;
-  min-height: 140px;
+  min-height: 150px;
+}
+
+.compose-editor__rich p {
+  margin: 0 0 12px;
 }
 
 .compose-editor__rich blockquote {
@@ -286,44 +432,70 @@
 
 .compose__attachments {
   list-style: none;
-  margin: 4px 0 0;
-  padding: 0;
+  margin: 0;
+  padding: 0 22px 8px;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 
 .compose__attachment {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  background: var(--color-surface-muted);
-  border-radius: var(--radius-md);
-  padding: 2px 8px;
+  gap: 8px;
+  height: 36px;
+  padding: 0 6px 0 12px;
+  background: var(--color-sand);
+  color: var(--color-sand-text);
+  border-radius: 18px;
   font-size: 13px;
+  font-weight: 600;
+}
+
+.compose__attachment-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--color-orange);
+}
+
+.compose__attachment-size {
+  font-weight: 400;
+  opacity: 0.85;
 }
 
 .compose__attachment-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
   border: none;
   background: transparent;
+  border-radius: 50%;
   cursor: pointer;
   color: inherit;
+  padding: 0;
+}
+
+.compose__attachment-remove:hover {
+  background: var(--color-peach);
 }
 
 .compose__error {
-  margin: 4px 0 0;
+  margin: 0 22px 4px;
   color: var(--color-danger);
   font-size: 13px;
 }
 
 .compose__invalid {
-  margin: 2px 0 0;
+  margin: 0 22px 4px;
   color: var(--color-danger);
   font-size: 12px;
 }
 
 .compose__status {
   margin: 0;
+  padding: 0 22px 4px;
   font-size: 12px;
   color: var(--color-text-muted);
 }
@@ -332,18 +504,25 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding-top: 6px;
-  border-top: 1px solid var(--color-border);
+  padding: 10px 16px 16px 18px;
+  border-top: none;
 }
 
 .compose__send {
+  height: 42px;
+  padding: 0 28px;
   background: var(--color-accent);
   color: var(--color-accent-text);
   border: none;
-  border-radius: var(--radius-sm);
-  padding: 6px 18px;
-  font-size: 14px;
+  border-radius: 21px;
+  font-size: 15px;
+  font-weight: 700;
   cursor: pointer;
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--color-accent-strong) 28%, transparent);
+}
+
+.compose__send:hover:not(:disabled) {
+  background: var(--color-accent-strong);
 }
 
 .compose__send:disabled {
@@ -352,21 +531,59 @@
 }
 
 .compose__attach,
-.compose__plain,
-.compose__discard {
-  border: 1px solid var(--color-border);
+.compose__plain {
+  border: none;
   background: transparent;
-  border-radius: var(--radius-sm);
-  padding: 4px 10px;
   font-size: 13px;
   cursor: pointer;
-  color: inherit;
+  color: var(--color-text-soft);
+}
+
+.compose__attach {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  padding: 0;
+}
+
+.compose__attach:hover {
+  background: var(--color-hover);
+  color: var(--color-accent-strong);
+}
+
+.compose__plain {
+  height: 34px;
+  padding: 0 14px;
+  border: 1.5px solid var(--color-border);
+  border-radius: 17px;
+  font-weight: 600;
+}
+
+.compose__plain:hover {
+  background: var(--color-hover);
 }
 
 .compose__discard {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   margin-left: auto;
-  border-color: transparent;
+  height: 36px;
+  padding: 0 14px 0 10px;
+  border: none;
+  background: transparent;
+  border-radius: 18px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
   color: var(--color-danger);
+}
+
+.compose__discard:hover {
+  background: var(--color-danger-bg);
 }
 
 /* The launcher button in the navigation. */
@@ -394,7 +611,7 @@
 
 /* Autosave size-gate badge and notices (027, SPEC §12.1). */
 .compose__badge {
-  margin: 2px 0 0;
+  margin: 0 22px 4px;
   align-self: flex-start;
   font-size: 12px;
   padding: 1px 8px;
@@ -404,7 +621,7 @@
 }
 
 .compose__notice {
-  margin: 2px 0 0;
+  margin: 0 22px 4px;
   font-size: 12px;
   color: var(--color-text-muted);
 }
@@ -412,7 +629,7 @@
 /* Below 768 px compose opens full screen (033, SPEC §15.9): the docked window's
  * right/bottom offset and rounded top would otherwise waste the small canvas. */
 @media (max-width: 767.98px) {
-  .compose {
+  .compose:not(.compose--inline) {
     top: 0;
     bottom: 0;
     left: 0;
@@ -421,5 +638,31 @@
     max-width: none;
     max-height: none;
     border-radius: 0;
+  }
+
+  .compose:not(.compose--inline) .compose__titlebar {
+    border-radius: 0;
+  }
+
+  .compose:not(.compose--inline) .compose-editor {
+    flex: 1;
+  }
+
+  .compose__bottombar {
+    gap: 4px;
+    padding: 8px 10px 12px;
+  }
+
+  .compose__send {
+    padding: 0 20px;
+  }
+
+  .compose__plain {
+    padding: 0 10px;
+    white-space: nowrap;
+  }
+
+  .compose__discard {
+    padding: 0 8px 0 6px;
   }
 }

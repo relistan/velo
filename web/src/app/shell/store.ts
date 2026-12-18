@@ -53,8 +53,8 @@ import { canDrop } from "./listInteractions";
 // draftAttachments maps a parsed draft's in-place parts and pending uploads onto
 // the compose store's attachment list. A reopened draft must carry both, or its
 // next full save would drop them (037 B3/B4).
-function draftAttachments(parsed: ParsedDraft): { uploadId: string; name: string; type: string }[] {
-  const out: { uploadId: string; name: string; type: string }[] = [];
+function draftAttachments(parsed: ParsedDraft): { uploadId: string; name: string; type: string; size?: number }[] {
+  const out: { uploadId: string; name: string; type: string; size?: number }[] = [];
   const seen = new Set<string>();
 
   for (const a of [...(parsed.attachments ?? []), ...(parsed.pendingAttachments ?? [])] as ParsedDraftAttachment[]) {
@@ -64,7 +64,7 @@ function draftAttachments(parsed: ParsedDraft): { uploadId: string; name: string
     }
 
     seen.add(uploadId);
-    out.push({ uploadId, name: a.name, type: a.type });
+    out.push({ uploadId, name: a.name, type: a.type, ...(a.size > 0 ? { size: a.size } : {}) });
   }
 
   return out;

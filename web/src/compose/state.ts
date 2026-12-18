@@ -343,7 +343,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
         const res = await deps.api.upload(file);
         attachments.value = [
           ...attachments.value,
-          { uploadId: res.upload_id, name: res.name, type: res.type },
+          { uploadId: res.upload_id, name: res.name, type: res.type, size: res.size },
         ];
         // An attachment change is a full save (SPEC §12.1); 027 owns the debounce.
         await store.save(true);

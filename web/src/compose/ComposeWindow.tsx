@@ -3,6 +3,8 @@ import { useRef, useState } from "preact/hooks";
 import type { ApiClient, DraftAttachment } from "../app/api/types";
 import type { Clock } from "../app/clock";
 import { strings } from "../app/strings";
+import { attachmentSize } from "../app/message/attachments";
+import { Icon, type IconName } from "../design/IconSprite";
 import { ComposeEditor, type EditorCommand } from "./Editor";
 import { RecipientRow } from "./RecipientRow";
 import type { ComposeStore } from "./state";
@@ -30,17 +32,33 @@ export interface ComposeWindowProps {
   readonly onCloseInline?: () => void;
 }
 
-const formattingCommands: readonly { command: EditorCommand; label: string }[] = [
-  { command: "bold", label: strings.compose.bold },
-  { command: "italic", label: strings.compose.italic },
-  { command: "underline", label: strings.compose.underline },
-  { command: "bulletList", label: strings.compose.bulletList },
-  { command: "orderedList", label: strings.compose.orderedList },
-  { command: "quote", label: strings.compose.quote },
-  { command: "unlink", label: strings.compose.unlink },
-  { command: "indent", label: strings.compose.indent },
-  { command: "outdent", label: strings.compose.outdent },
-  { command: "clear", label: strings.compose.clearFormatting },
+interface FormatCommand {
+  readonly command: EditorCommand;
+  readonly label: string;
+  readonly icon?: IconName;
+  readonly text?: string;
+}
+
+const formatLists: readonly FormatCommand[] = [
+  { command: "bulletList", label: strings.compose.bulletList, icon: "bullets" },
+  { command: "orderedList", label: strings.compose.orderedList, icon: "numbered" },
+  { command: "quote", label: strings.compose.quote, icon: "quote" },
+];
+
+const formatIndents: readonly FormatCommand[] = [
+  { command: "indent", label: strings.compose.indent, icon: "indent" },
+  { command: "outdent", label: strings.compose.outdent, icon: "outdent" },
+];
+
+const formatMarks: readonly FormatCommand[] = [
+  { command: "bold", label: strings.compose.bold, text: "B" },
+  { command: "italic", label: strings.compose.italic, text: "I" },
+  { command: "underline", label: strings.compose.underline, text: "U" },
+];
+
+const formatLinks: readonly FormatCommand[] = [
+  { command: "unlink", label: strings.compose.unlink, icon: "linkOff" },
+  { command: "clear", label: strings.compose.clearFormatting, icon: "clear" },
 ];
 
 export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, inline = false, onPopOut, onCloseInline }: ComposeWindowProps): JSX.Element | null {
@@ -135,22 +153,22 @@ export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, in
           {inline ? (
             <>
               <button type="button" class="compose__control" aria-label={strings.compose.popOut} onClick={onPopOut}>
-                {strings.compose.popOut}
+                <Icon name="popout" size={18} />
               </button>
               <button type="button" class="compose__control" aria-label={strings.compose.close} onClick={onCloseInline}>
-                <span aria-hidden="true">×</span>
+                <Icon name="close" size={18} />
               </button>
             </>
           ) : (
             <>
               <button type="button" class="compose__control" aria-label={strings.compose.minimize} onClick={() => void store.minimize()}>
-                <span aria-hidden="true">–</span>
+                <Icon name="minimize" size={18} />
               </button>
               <button type="button" class="compose__control" aria-label={strings.compose.fullscreen} onClick={() => store.toggleFullscreen()}>
-                <span aria-hidden="true">⤢</span>
+                <Icon name="expand" size={18} />
               </button>
               <button type="button" class="compose__control" aria-label={strings.compose.close} onClick={() => void store.close()}>
-                <span aria-hidden="true">×</span>
+                <Icon name="close" size={18} />
               </button>
             </>
           )}
@@ -168,17 +186,23 @@ export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, in
             onAdd={store.addRecipient}
             onRemove={store.removeRecipient}
             onInvalid={() => setInvalidField("to")}
+            trailing={
+              !store.showCc.value || !store.showBcc.value ? (
+                <div class="compose__reveals">
+                  {!store.showCc.value ? (
+                    <button type="button" class="compose__reveal" onClick={() => (store.showCc.value = true)}>
+                      {strings.compose.showCc}
+                    </button>
+                  ) : null}
+                  {!store.showBcc.value ? (
+                    <button type="button" class="compose__reveal" onClick={() => (store.showBcc.value = true)}>
+                      {strings.compose.showBcc}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null
+            }
           />
-          {!store.showCc.value ? (
-            <button type="button" class="compose__reveal" onClick={() => (store.showCc.value = true)}>
-              {strings.compose.showCc}
-            </button>
-          ) : null}
-          {!store.showBcc.value ? (
-            <button type="button" class="compose__reveal" onClick={() => (store.showBcc.value = true)}>
-              {strings.compose.showBcc}
-            </button>
-          ) : null}
           {store.showCc.value ? (
             <RecipientRow
               label={strings.compose.cc}
@@ -220,21 +244,16 @@ export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, in
           ) : null}
 
           <div class="compose__formatting" role="toolbar" aria-label={strings.compose.formatting}>
-            {formattingCommands.map((c) => (
-              <button
-                key={c.command}
-                type="button"
-                class="compose__format"
-                aria-label={c.label}
-                disabled={store.plain.value}
-                onClick={() => runRef.current?.(c.command)}
-              >
-                {c.label}
-              </button>
-            ))}
+            <FormatButtons commands={formatLists} plain={store.plain.value} run={(command) => runRef.current?.(command)} />
+            <span class="compose__format-sep" aria-hidden="true" />
+            <FormatButtons commands={formatIndents} plain={store.plain.value} run={(command) => runRef.current?.(command)} />
+            <span class="compose__format-sep" aria-hidden="true" />
+            <FormatButtons commands={formatMarks} plain={store.plain.value} run={(command) => runRef.current?.(command)} />
+            <span class="compose__format-sep" aria-hidden="true" />
             <select
               class="compose__format compose__format--select"
               aria-label={strings.compose.fontSize}
+              title={strings.compose.fontSize}
               disabled={store.plain.value}
               defaultValue=""
               onChange={(ev) => {
@@ -257,10 +276,12 @@ export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, in
               disabled={store.plain.value}
               onInput={(ev) => runRef.current?.("color", (ev.currentTarget as HTMLInputElement).value)}
             />
+            <span class="compose__format-sep" aria-hidden="true" />
             <button
               type="button"
               class="compose__format"
               aria-label={strings.compose.link}
+              title={strings.compose.link}
               disabled={store.plain.value}
               onClick={() => {
                 const url = window.prompt(strings.compose.link);
@@ -269,8 +290,9 @@ export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, in
                 }
               }}
             >
-              {strings.compose.link}
+              <Icon name="link" size={18} />
             </button>
+            <FormatButtons commands={formatLinks} plain={store.plain.value} run={(command) => runRef.current?.(command)} />
           </div>
 
           <ComposeEditor
@@ -330,7 +352,7 @@ export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, in
               aria-label={strings.compose.attach}
               onClick={() => fileRef.current?.click()}
             >
-              {strings.compose.attach}
+              <Icon name="attach" size={20} />
             </button>
             <input
               ref={fileRef}
@@ -351,7 +373,8 @@ export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, in
               {strings.compose.plain}
             </button>
             <button type="button" class="compose__discard" onClick={discard}>
-              {strings.compose.discard}
+              <Icon name="delete" size={18} />
+              <span>{strings.compose.discard}</span>
             </button>
           </div>
         </div>
@@ -373,7 +396,13 @@ function AttachmentStrip(props: {
     <ul class="compose__attachments" aria-label={strings.compose.attachmentsHeading}>
       {props.attachments.map((a) => (
         <li key={a.uploadId} class="compose__attachment">
+          <span class="compose__attachment-icon" aria-hidden="true">
+            <Icon name="pdf" size={16} />
+          </span>
           <span class="compose__attachment-name">{a.name}</span>
+          {a.size !== undefined && a.size > 0 ? (
+            <span class="compose__attachment-size">{attachmentSize(a.size)}</span>
+          ) : null}
           <button
             type="button"
             class="compose__attachment-remove"
@@ -385,5 +414,31 @@ function AttachmentStrip(props: {
         </li>
       ))}
     </ul>
+  );
+}
+
+/** FormatButtons renders one group of toolbar buttons, each keeping its name. */
+function FormatButtons(props: {
+  readonly commands: readonly FormatCommand[];
+  readonly plain: boolean;
+  readonly run: (command: EditorCommand) => void;
+}): JSX.Element {
+  return (
+    <>
+      {props.commands.map((c) => (
+        <button
+          key={c.command}
+          type="button"
+          class={c.text !== undefined ? "compose__format compose__format--text" : "compose__format"}
+          aria-label={c.label}
+          title={c.label}
+          disabled={props.plain}
+          onClick={() => props.run(c.command)}
+        >
+          {c.icon !== undefined ? <Icon name={c.icon} size={18} /> : null}
+          {c.text !== undefined ? <span aria-hidden="true">{c.text}</span> : null}
+        </button>
+      ))}
+    </>
   );
 }

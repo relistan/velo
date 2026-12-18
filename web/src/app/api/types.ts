@@ -120,6 +120,7 @@ export interface DraftAttachment {
   readonly uploadId: string;
   readonly name: string;
   readonly type: string;
+  readonly size?: number;
 }
 
 /** The compose body (026, matches the server draftBodyJSON). */

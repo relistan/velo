@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { ApiClient, ApiError, Contact, DraftAddress } from "../app/api/types";
 import type { Clock } from "../app/clock";
 import { strings } from "../app/strings";
+import { avatarFor } from "../app/list/avatar";
 import type { RecipientField } from "./state";
 
 // A recipient row: chips plus a combobox that queries GET /api/contacts?q= (026,
@@ -25,11 +26,13 @@ export interface RecipientRowProps {
   readonly onRemove: (field: RecipientField, addr: string) => void;
   /** onInvalid marks a rejected address inline (invalid before sending). */
   readonly onInvalid?: (field: RecipientField) => void;
+  /** trailing renders after the field (the To row's Cc/Bcc reveal buttons). */
+  readonly trailing?: JSX.Element | null;
 }
 
 /** RecipientRow renders chips and a debounced autocomplete combobox. */
 export function RecipientRow(props: RecipientRowProps): JSX.Element {
-  const { label, field, recipients, api, clock, onAdd, onRemove, onInvalid } = props;
+  const { label, field, recipients, api, clock, onAdd, onRemove, onInvalid, trailing } = props;
   const [text, setText] = useState("");
   const [suggestions, setSuggestions] = useState<Contact[]>([]);
   const [active, setActive] = useState(-1);
@@ -156,17 +159,7 @@ export function RecipientRow(props: RecipientRowProps): JSX.Element {
       </label>
       <div class="recipient-row__field">
         {recipients.map((r) => (
-          <span key={r.addr} class="recipient-chip">
-            <span class="recipient-chip__text">{r.name !== "" ? r.name : r.addr}</span>
-            <button
-              type="button"
-              class="recipient-chip__remove"
-              aria-label={strings.compose.recipientRemove.replace("{name}", r.name !== "" ? r.name : r.addr)}
-              onClick={() => onRemove(field, r.addr)}
-            >
-              ×
-            </button>
-          </span>
+          <RecipientChip key={r.addr} name={r.name} addr={r.addr} onRemove={() => onRemove(field, r.addr)} />
         ))}
         <input
           id={`recipient-${field}`}
@@ -201,6 +194,35 @@ export function RecipientRow(props: RecipientRowProps): JSX.Element {
           </ul>
         ) : null}
       </div>
+      {trailing ?? null}
     </div>
+  );
+}
+
+/** RecipientChip is one recipient pill with a decorative initials avatar. */
+function RecipientChip(props: {
+  readonly name: string;
+  readonly addr: string;
+  readonly onRemove: () => void;
+}): JSX.Element {
+  const { name, addr, onRemove } = props;
+  const label = name !== "" ? name : addr;
+  const avatar = avatarFor(name, addr);
+
+  return (
+    <span class="recipient-chip">
+      <span class={`avatar avatar--xs av-${avatar.tone}`} aria-hidden="true">
+        {avatar.initials}
+      </span>
+      <span class="recipient-chip__text">{label}</span>
+      <button
+        type="button"
+        class="recipient-chip__remove"
+        aria-label={strings.compose.recipientRemove.replace("{name}", label)}
+        onClick={onRemove}
+      >
+        ×
+      </button>
+    </span>
   );
 }
