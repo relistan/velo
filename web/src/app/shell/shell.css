@@ -4,18 +4,22 @@
  * stays put and the navigation and the main pane each scroll on their own, as in
  * Gmail. */
 .shell {
+  --nav-w: 236px;
   display: flex;
   flex-direction: column;
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
+  background: var(--color-bg);
 }
 
 .topbar {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-4);
+  gap: 10px;
+  flex: none;
+  height: 64px;
+  padding: 0 20px 0 0;
   background: var(--color-bg);
 }
 
@@ -30,10 +34,10 @@
 .searchbar__toggle {
   border: none;
   background: transparent;
-  color: var(--color-text-muted);
+  color: var(--color-text-soft);
   cursor: pointer;
-  width: 40px;
-  height: 40px;
+  width: 42px;
+  height: 42px;
   padding: 0;
   border-radius: var(--radius-pill);
   display: inline-flex;
@@ -45,20 +49,42 @@
 .topbar__help:hover,
 .topbar__settings:hover,
 .searchbar__toggle:hover {
-  background: var(--color-surface-muted);
-  color: var(--color-text);
+  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+  color: var(--color-accent-strong);
 }
 
 .topbar__wordmark {
-  font-weight: 600;
-  font-size: 22px;
-  letter-spacing: -0.01em;
-  color: var(--color-accent);
-  margin-right: var(--space-4);
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 800;
+  font-size: 23px;
+  letter-spacing: -0.03em;
+  color: var(--color-accent-strong);
 }
 
+/* The brand block fills the navigation column so the search pill starts on the
+ * sheet's left edge; in the rail/collapsed/drawer shapes it shrinks to the menu
+ * button alone. The negative margin cancels the top bar's flex gap. */
 .topbar__brand {
-  display: contents;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  width: max(var(--nav-w), 66px);
+  padding-right: 10px;
+  margin-right: -10px;
+}
+
+.shell:has(.nav--drawer) .topbar__wordmark,
+.shell:has(.nav--collapsed) .topbar__wordmark {
+  display: none;
+}
+
+.topbar__menu {
+  margin-left: 14px;
 }
 
 .row__avatar {
@@ -79,7 +105,8 @@
 .topbar__account-button {
   border: none;
   background: transparent;
-  color: var(--color-text-muted);
+  color: var(--color-text-soft);
+  font-size: 13px;
   cursor: pointer;
   max-width: 40vw;
   overflow: hidden;
@@ -117,25 +144,43 @@
   display: flex;
   align-items: center;
   flex: 1;
-  max-width: 720px;
-  gap: var(--space-1);
+  min-width: 0;
+  max-width: 700px;
+  height: 46px;
+  padding-left: 18px;
+  gap: 10px;
+  border-radius: 23px;
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-accent-strong) 10%, transparent);
+}
+
+.searchbar:focus-within {
+  box-shadow: 0 0 0 2px var(--color-accent);
+}
+
+.searchbar__glyph {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-text-muted);
 }
 
 .searchbar__input {
   flex: 1;
   min-width: 0;
-  height: 44px;
-  padding: 0 var(--space-4);
-  border: 1px solid transparent;
-  border-radius: var(--radius-pill);
-  background: var(--color-surface-muted);
+  height: 46px;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
   color: var(--color-text);
+  font-size: 15px;
 }
 
 .searchbar__input:focus {
-  background: var(--color-surface);
-  border-color: var(--color-border);
-  box-shadow: var(--shadow-float);
+  box-shadow: none;
 }
 
 .searchform {
@@ -217,11 +262,29 @@
 }
 
 .nav {
-  width: 208px;
+  width: var(--nav-w);
   flex: 0 0 auto;
-  padding: var(--space-2) var(--space-2) var(--space-3);
+  padding: 2px 12px 16px;
   background: var(--color-bg);
+  overflow-x: hidden;
   overflow-y: auto;
+}
+
+/* The navigation column width per shape: 236 px expanded, 72 px icon rail below
+ * 1280 px, and 0 when collapsed or when the nav is the narrow-screen drawer. */
+.shell:has(.nav--expanded:not(.nav--drawer)) {
+  --nav-w: 236px;
+}
+
+.shell:has(.nav--collapsed),
+.shell:has(.nav--drawer) {
+  --nav-w: 0;
+}
+
+@media (max-width: 1279.98px) {
+  .shell:has(.nav:not(.nav--drawer):not(.nav--expanded)) {
+    --nav-w: 72px;
+  }
 }
 
 /* The rail glyphs sit beside a label; only the rail/collapsed shape hides the
@@ -241,14 +304,19 @@
  * its accessible name: the label is clipped, the glyph stands in (SPEC §15.9). */
 @media (max-width: 1279.98px) {
   .nav:not(.nav--drawer) {
-    width: 72px;
+    width: var(--nav-w);
     padding: var(--space-2) var(--space-1);
+  }
+
+  .shell:has(.nav:not(.nav--drawer):not(.nav--expanded)) .topbar__wordmark {
+    display: none;
   }
 
   .nav:not(.nav--drawer) .nav__label,
   .nav:not(.nav--drawer) .nav__compose-label,
   .nav:not(.nav--drawer) .nav__count,
-  .nav:not(.nav--drawer) .nav__heading {
+  .nav:not(.nav--drawer) .nav__heading,
+  .nav:not(.nav--drawer) .nav__action-label {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -277,14 +345,15 @@
  * full width, so this is a harmless no-op there (033 B2, SPEC §15.9). It is
  * ordered after the rail media query so it wins at equal specificity. */
 .nav--expanded:not(.nav--drawer) {
-  width: 208px;
+  width: var(--nav-w);
   padding: var(--space-3) var(--space-2);
 }
 
 .nav--expanded:not(.nav--drawer) .nav__label,
 .nav--expanded:not(.nav--drawer) .nav__compose-label,
 .nav--expanded:not(.nav--drawer) .nav__count,
-.nav--expanded:not(.nav--drawer) .nav__heading {
+.nav--expanded:not(.nav--drawer) .nav__heading,
+.nav--expanded:not(.nav--drawer) .nav__action-label {
   position: static;
   width: auto;
   height: auto;
@@ -359,42 +428,60 @@
 .nav__link {
   display: flex;
   align-items: center;
-  gap: var(--space-4);
-  height: 32px;
-  padding: 0 var(--space-3);
-  border-radius: var(--radius-pill);
-  color: var(--color-text);
+  gap: 14px;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 19px;
+  color: var(--color-text-soft);
   text-decoration: none;
 }
 
 .nav__link:hover {
-  background: var(--color-surface-muted);
+  background: color-mix(in srgb, var(--color-accent) 8%, transparent);
 }
 
 .nav__link--current,
 .nav__link--current:hover {
   background: var(--color-accent-muted);
-  font-weight: 600;
+  color: var(--color-accent-strong);
+  font-weight: 700;
 }
 
 .nav__count {
   margin-left: auto;
   font-variant-numeric: tabular-nums;
+  font-size: 12px;
   color: var(--color-text-muted);
 }
 
+.nav__count--unread {
+  padding: 1px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--color-peach);
+  color: var(--color-sand-text);
+  font-weight: 700;
+}
+
 .nav__heading {
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 13px;
+  font-weight: 700;
   color: var(--color-text-muted);
-  margin: var(--space-3) var(--space-2) var(--space-1);
+  margin: 20px 16px 6px;
+}
+
+.nav__tree .nav__link {
+  height: 32px;
+  font-size: 13px;
 }
 
 .shell__main {
   flex: 1;
   min-width: 0;
   min-height: 0;
+  margin: 0 14px 14px 0;
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--color-accent-strong) 10%, transparent);
   overflow: auto;
 }
 
@@ -850,18 +937,21 @@
 
   .shell__main {
     width: 100%;
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
   }
 
   .topbar {
-    gap: var(--space-2);
-    padding: var(--space-2) var(--space-2);
+    gap: var(--space-1);
+    padding: 0 var(--space-2) 0 0;
   }
 
   /* The search field is the one flexible element; the wordmark and account name
    * give way so the menu, search and help controls stay reachable. */
   .topbar__wordmark,
   .topbar__account {
-    max-width: 30vw;
+    max-width: 18vw;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -972,26 +1062,8 @@
   margin-top: 10px;
 }
 
-/* Compose launcher: a tall rounded button that reads as the primary action. */
-.nav .nav__compose {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  width: auto;
-  margin: var(--space-2) 0 var(--space-3);
-  padding: 0 var(--space-5) 0 var(--space-4);
-  height: 48px;
-  border-radius: var(--radius-lg);
-  background: var(--color-accent-muted);
-  color: var(--color-text);
-  font-weight: var(--weight-strong);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 20%);
-}
-
-.nav .nav__compose:hover {
-  box-shadow: var(--shadow-float);
-}
-
+/* Compose launcher: the shared accent button from compose.css, centred when the
+ * nav is the icon rail. */
 @media (max-width: 1279.98px) {
   .nav:not(.nav--drawer):not(.nav--expanded) .nav__compose {
     justify-content: center;

@@ -106,6 +106,7 @@ export function Navigation({ store }: { readonly store: ShellStore }): JSX.Eleme
                 current={store.route.value.view === view}
                 count={roleCount(view, store.folders.value?.folders ?? [])}
                 countTitle={view === "inbox" ? strings.shell.unreadLabel : undefined}
+                unreadPill={view === "inbox"}
                 onGo={() => go(store, () => void store.showRoute({ view, page: 1 }))}
               />
             </li>
@@ -343,6 +344,7 @@ function NavLink(props: {
   readonly current: boolean;
   readonly count: number;
   readonly countTitle?: string;
+  readonly unreadPill?: boolean;
   readonly onGo: () => void;
 }): JSX.Element {
   return (
@@ -363,7 +365,7 @@ function NavLink(props: {
       ) : null}
       <span class="nav__label">{props.label}</span>
       {props.count > 0 ? (
-        <span class="nav__count" title={props.countTitle}>
+        <span class={props.unreadPill ? "nav__count nav__count--unread" : "nav__count"} title={props.countTitle}>
           {props.count}
         </span>
       ) : null}

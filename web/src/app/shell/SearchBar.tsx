@@ -64,6 +64,9 @@ export function SearchBar({ store, clock }: { readonly store: ShellStore; readon
         submit(text);
       }}
     >
+      <span class="searchbar__glyph" aria-hidden="true">
+        <Icon name="search" />
+      </span>
       <input
         ref={inputRef}
         type="search"

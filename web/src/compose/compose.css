@@ -371,16 +371,25 @@
 
 /* The launcher button in the navigation. */
 .nav__compose {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 12px;
   width: 100%;
-  margin: 8px 0;
-  padding: 8px 12px;
+  height: 54px;
+  margin: 4px 0 16px;
+  padding: 0 26px 0 18px;
   border: none;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--color-accent);
   color: var(--color-accent-text);
-  font-size: 14px;
+  font-size: 15px;
+  font-weight: 700;
   cursor: pointer;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--color-accent-strong) 28%, transparent);
+}
+
+.nav__compose:hover {
+  background: var(--color-accent-strong);
 }
 
 /* Autosave size-gate badge and notices (027, SPEC §12.1). */
