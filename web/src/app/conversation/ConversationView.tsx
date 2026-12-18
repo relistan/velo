@@ -2,6 +2,7 @@ import type { JSX } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import type { ApiClient, DetailMessage, Participant, ThreadFolderChip, ViewKind } from "../api/types";
 import { useDeps } from "../deps";
+import { avatarFor } from "../list/avatar";
 import { formatListDate } from "../format";
 import type { Clock } from "../clock";
 import { AttachmentList } from "../message/AttachmentList";
@@ -84,6 +85,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
 
   const { detail } = state;
   const imagesSetting = store.session.value?.settings.images ?? "ask";
+  const me = store.session.value?.user.username ?? "";
   let messageIndex = 0;
 
   return (
@@ -112,6 +114,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
               clock={clock}
               locale={locale}
               timeZone={timeZone}
+              me={me}
               messageRef={(el) => {
                 if (index >= 0) {
                   messageRefs.current[index] = el;
@@ -189,9 +192,10 @@ function ConversationItemView(props: {
   readonly clock: Clock;
   readonly locale: string;
   readonly timeZone: string;
+  readonly me: string;
   readonly messageRef: (el: HTMLElement | null) => void;
 }): JSX.Element {
-  const { item, imagesSetting, clock, locale, timeZone, messageRef } = props;
+  const { item, imagesSetting, clock, locale, timeZone, me, messageRef } = props;
 
   if (item.kind === "divider") {
     const label =
@@ -213,6 +217,7 @@ function ConversationItemView(props: {
       clock={clock}
       locale={locale}
       timeZone={timeZone}
+      me={me}
       messageRef={messageRef}
     />
   );
@@ -225,23 +230,43 @@ function MessageView(props: {
   readonly clock: Clock;
   readonly locale: string;
   readonly timeZone: string;
+  readonly me: string;
   readonly messageRef: (el: HTMLElement | null) => void;
 }): JSX.Element {
-  const { message, imagesSetting, clock, locale, timeZone, messageRef } = props;
+  const { message, imagesSetting, clock, locale, timeZone, me, messageRef } = props;
   const deps = useDeps();
   const className = message.unread ? "conversation-message conversation-message--unread" : "conversation-message";
+  const avatar = avatarFor(message.from.name, message.from.addr);
+  const recipientNames = message.to.map((p) => labelFor(p));
+  const allToMe = message.to.length > 0 && message.to.every((p) => isMe(p.addr, me));
+  const toLabel = allToMe
+    ? strings.shell.me
+    : recipientNames
+        .map((name, i) => (isMe(message.to[i]?.addr ?? "", me) ? strings.shell.me : name))
+        .join(", ");
 
   return (
     <section ref={messageRef} class={className} tabIndex={-1} data-unread={message.unread ? "true" : "false"}>
       <header class="conversation-message__header">
-        <span class="conversation-message__from">
-          <span class="conversation-message__label">{strings.conversation.from}</span>{" "}
-          {labelFor(message.from)}
+        <span class={`avatar av-${avatar.tone}`} aria-hidden="true">
+          {avatar.initials}
+        </span>
+        <span class="conversation-message__who">
+          <span class="conversation-message__from">
+            {labelFor(message.from)}
+            {message.from.addr !== "" ? (
+              <span class="conversation-message__addr"> &lt;{message.from.addr}&gt;</span>
+            ) : null}
+          </span>
+          {toLabel !== "" ? (
+            <span class="conversation-message__to">
+              {strings.conversation.to} {toLabel}
+            </span>
+          ) : null}
         </span>
         <span class="conversation-message__date">
           <time dateTime={message.date}>{formatListDate(message.date, { now: clock.now(), locale, timeZone })}</time>
         </span>
-        <DetailField label={strings.conversation.to} participants={message.to} />
         <DetailField label={strings.conversation.cc} participants={message.cc} />
         {message.replyTo !== "" ? (
           <span class="conversation-message__field">
@@ -296,4 +321,9 @@ function ConversationFolderChips({ folders }: { readonly folders: readonly Threa
 /** labelFor is the participant's display name, or their address. */
 function labelFor(p: Participant): string {
   return p.name !== "" ? p.name : p.addr;
+}
+
+/** isMe reports whether an address is the signed-in user's own address. */
+function isMe(addr: string, me: string): boolean {
+  return me !== "" && addr.toLowerCase() === me.toLowerCase();
 }

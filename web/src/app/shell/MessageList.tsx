@@ -10,6 +10,7 @@ import type {
 } from "../api/types";
 import type { Clock } from "../clock";
 import { formatListDate } from "../format";
+import { avatarFor } from "../list/avatar";
 import { pageRange } from "../list/pageRange";
 import { ConversationView } from "../conversation/ConversationView";
 import { strings } from "../strings";
@@ -256,6 +257,8 @@ function ThreadRow(props: {
   readonly thread: ThreadSummary;
 } & RowProps): JSX.Element {
   const { thread, store, me, now, locale, timeZone, tabbable, selected } = props;
+  const avatarSource = thread.participants.find((p) => !isMe(p.addr, me)) ?? thread.participants[0];
+  const avatar = avatarFor(avatarSource?.name ?? "", avatarSource?.addr ?? "");
   return (
     <RowShell
       item={thread}
@@ -272,6 +275,7 @@ function ThreadRow(props: {
       hasAttachment={thread.hasAttachment}
       date={thread.date}
       participants={participantLabel(thread.participants, thread.messageCount, me)}
+      avatar={avatar}
       chips={<FolderChips folders={thread.folders} />}
       now={now}
       locale={locale}
@@ -285,6 +289,7 @@ function MessageRow(props: {
   readonly message: MessageSummary;
 } & RowProps): JSX.Element {
   const { message, store, me, now, locale, timeZone, tabbable, selected } = props;
+  const avatar = avatarFor(message.from.name, message.from.addr);
   return (
     <RowShell
       item={message}
@@ -301,6 +306,7 @@ function MessageRow(props: {
       hasAttachment={message.hasAttachment}
       date={message.date}
       participants={senderLabel(message.from, me)}
+      avatar={avatar}
       chips={<FolderChips folders={[message.folder]} />}
       now={now}
       locale={locale}
@@ -332,6 +338,7 @@ function RowShell(props: {
   readonly hasAttachment: boolean;
   readonly date: string;
   readonly participants: string;
+  readonly avatar: { readonly initials: string; readonly tone: 1 | 2 | 3 | 4 | 5 };
   readonly chips: JSX.Element | null;
   readonly now: Date;
   readonly locale: string;
@@ -352,6 +359,7 @@ function RowShell(props: {
     hasAttachment,
     date,
     participants,
+    avatar,
     chips,
     now,
     locale,
@@ -463,6 +471,11 @@ function RowShell(props: {
         >
           <Icon name={starred ? "star" : "starOutline"} />
         </button>
+      </td>
+      <td role="gridcell" class="row__avatar">
+        <span class={`avatar av-${avatar.tone}`} aria-hidden="true">
+          {avatar.initials}
+        </span>
       </td>
       <td role="gridcell" class="row__participants">
         {unread ? <span class="visually-hidden">{strings.shell.unreadLabel}: </span> : null}

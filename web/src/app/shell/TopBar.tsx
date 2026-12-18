@@ -29,17 +29,19 @@ export function TopBar({
 
   return (
     <header class="topbar">
-      <button
-        type="button"
-        class="topbar__menu"
-        aria-label={strings.shell.menuButton}
-        aria-expanded={navExpanded}
-        aria-controls="velo-nav"
-        onClick={() => store.toggleNav()}
-      >
-        <Icon name="menu" />
-      </button>
-      <span class="topbar__wordmark">{strings.appName}</span>
+      <div class="topbar__brand">
+        <button
+          type="button"
+          class="topbar__menu"
+          aria-label={strings.shell.menuButton}
+          aria-expanded={navExpanded}
+          aria-controls="velo-nav"
+          onClick={() => store.toggleNav()}
+        >
+          <Icon name="menu" />
+        </button>
+        <span class="topbar__wordmark">{strings.appName}</span>
+      </div>
       <SearchBar store={store} clock={clock} />
       <button
         type="button"

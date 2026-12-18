@@ -57,6 +57,14 @@
   margin-right: var(--space-4);
 }
 
+.topbar__brand {
+  display: contents;
+}
+
+.row__avatar {
+  display: none;
+}
+
 .topbar__account {
   margin-left: auto;
   font-size: var(--text-sm);
