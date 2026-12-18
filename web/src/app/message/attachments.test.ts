@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   attachmentLabel,
+  attachmentSize,
   closeLightbox,
   isImagePart,
   openLightbox,
@@ -40,6 +41,12 @@ describe("attachment helpers", () => {
   it("falls back to a safe label when the sender names nothing", () => {
     expect(attachmentLabel({ ...imagePart, filename: "" })).toBe("part-1-2");
     expect(attachmentLabel(imagePart)).toBe("photo.png");
+  });
+
+  it("formats attachment sizes for chips", () => {
+    expect(attachmentSize(512)).toBe("512 B");
+    expect(attachmentSize(219136)).toBe("214 KB");
+    expect(attachmentSize(3 * 1024 * 1024)).toBe("3.0 MB");
   });
 
   it("opens and closes the lightbox", () => {

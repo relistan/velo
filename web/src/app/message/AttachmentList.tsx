@@ -3,6 +3,7 @@ import { useState } from "preact/hooks";
 import { strings } from "../strings";
 import {
   attachmentLabel,
+  attachmentSize,
   isImagePart,
   isPDFPart,
   openLightbox,
@@ -12,6 +13,7 @@ import {
   type PartMeta,
 } from "./attachments";
 import { Lightbox } from "./Lightbox";
+import { Icon } from "../../design/IconSprite";
 import { PdfPreview } from "./PdfPreview";
 import "./message.css";
 
@@ -36,7 +38,14 @@ export function AttachmentList(props: AttachmentListProps): JSX.Element {
       <ul class="attachments__list">
         {parts.map((part) => (
           <li key={part.part} class="attachments__item">
-            <span class="attachments__name">{attachmentLabel(part)}</span>
+            <span class="attachments__chip">
+              <span class="attachments__icon" aria-hidden="true">
+                <Icon name="pdf" size={18} />
+              </span>
+              <span class="attachments__name">{attachmentLabel(part)}</span>
+              {part.size > 0 ? <span class="attachments__size">{attachmentSize(part.size)}</span> : null}
+            </span>
+            <span class="attachments__actions">
             {isImagePart(part) ? (
               <button
                 type="button"
@@ -61,6 +70,7 @@ export function AttachmentList(props: AttachmentListProps): JSX.Element {
                 </a>
               </>
             )}
+            </span>
           </li>
         ))}
       </ul>

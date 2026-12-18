@@ -1,103 +1,187 @@
-/* The conversation view (018). Typography and colour come from the tokens; the
- * full responsive/density pass is 033. */
+/* The conversation view (018, Meadow step 05). The card, pills and sand
+ * accents come from the tokens in both themes; the message body keeps its own
+ * white paper surface in message.css. */
 .conversation {
-  padding: var(--space-3) var(--space-4) var(--space-5);
+  padding: 20px 36px var(--space-5) 28px;
 }
 
 .conversation__header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
-  margin-bottom: var(--space-3);
+  gap: var(--space-3);
+  margin-bottom: 6px;
 }
 
 .conversation__back {
-  border: 1px solid var(--color-border);
-  background: transparent;
-  color: var(--color-text);
-  border-radius: var(--radius-sm);
-  padding: var(--space-1) var(--space-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 16px 0 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-hover);
+  color: var(--color-text-soft);
+  font-weight: 700;
+  font-size: var(--text-sm);
   cursor: pointer;
+}
+
+.conversation__back:hover {
+  background: var(--color-accent-muted);
+  color: var(--color-accent-strong);
 }
 
 .conversation__subject {
   flex: 1 1 auto;
-  font-size: 18px;
+  min-width: 0;
   margin: 0;
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
 }
 
 .conversation__folders {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: var(--space-1);
 }
 
 .conversation__folder {
+  padding: 2px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--color-chip-bg);
+  color: var(--color-chip-text);
   font-size: 12px;
-  color: var(--color-text-muted);
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  padding: 0 var(--space-2);
+  font-weight: 600;
 }
 
 .conversation__divider {
-  margin: var(--space-2) 0;
-  padding: var(--space-1) 0;
-  color: var(--color-text-muted);
-  border-top: 1px solid var(--color-border);
-  border-bottom: 1px solid var(--color-border);
+  margin: 4px 0 10px;
   text-align: center;
-  font-size: 13px;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
 }
 
 .conversation-message {
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  margin-bottom: var(--space-3);
+  margin-bottom: 10px;
+  border: 1.5px solid var(--color-divider);
+  border-radius: var(--radius-xl);
   overflow: hidden;
 }
 
+.conversation-message--collapsed {
+  border-color: transparent;
+  background: var(--color-hover);
+}
+
 .conversation-message--unread {
-  border-left: 3px solid var(--color-accent);
+  background: var(--color-surface);
+  border: 1.5px solid var(--color-sand);
 }
 
 .conversation-message__header {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  /* Density changes message header padding with the shared row tokens (§15.7). */
-  padding: var(--row-padding-y) var(--row-padding-x);
-  border-bottom: 1px solid var(--color-border);
-  font-size: 13px;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 20px 6px 16px;
+}
+
+.conversation-message__who {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.conversation-message__from {
+  font-weight: 800;
+  font-size: 15px;
+}
+
+.conversation-message__addr,
+.conversation-message__to,
+.conversation-message__date {
+  font-weight: 400;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
 }
 
 .conversation-message__date {
   margin-left: auto;
-  color: var(--color-text-muted);
+  white-space: nowrap;
 }
 
 .conversation-message__label {
   color: var(--color-text-muted);
 }
 
-/* The action toolbar (021, SPEC §8.4). */
+.conversation-message--collapsed .conversation-message__header {
+  padding: 8px 18px 8px 10px;
+}
+
+.conversation-message--collapsed .avatar {
+  width: 32px;
+  height: 32px;
+  font-size: 12px;
+}
+
+.conversation-message--collapsed .conversation-message__from {
+  min-width: 110px;
+  font-weight: 700;
+}
+
+.conversation-message--collapsed .conversation-message__snippet {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-muted);
+}
+
+.conversation-message--unread .avatar {
+  width: 44px;
+  height: 44px;
+}
+
+/* The message body keeps its white paper frame (message.css); the card indents
+ * it to line up under the sender name, as in the mockup. */
+.conversation-message .message-body {
+  padding: 4px 24px 8px 74px;
+}
+
+.conversation-message .message-body__frame {
+  border-radius: var(--radius-md);
+}
+
+/* The action toolbar (021, SPEC §8.4, Meadow step 05). */
 .conversation__actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) 0;
-  border-bottom: 1px solid var(--color-border);
-  margin-bottom: var(--space-3);
+  gap: 4px;
+  padding: 10px 0 14px;
 }
 
 .conversation__action {
-  border: 1px solid var(--color-border);
-  background: transparent;
-  color: var(--color-text);
-  border-radius: var(--radius-sm);
-  padding: var(--space-1) var(--space-2);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 38px;
+  padding: 0 16px 0 12px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-hover);
+  color: var(--color-text-soft);
+  font-weight: 600;
+  font-size: var(--text-sm);
   cursor: pointer;
+}
+
+.conversation__action:hover {
+  background: var(--color-accent-muted);
+  color: var(--color-accent-strong);
 }
 
 .conversation__action--danger {
@@ -108,14 +192,61 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+  color: var(--color-text-soft);
+  font-size: var(--text-sm);
+}
+
+.conversation__move-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
 }
 
 .conversation__move-select {
-  border: 1px solid var(--color-border);
+  height: 38px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-hover);
+  color: var(--color-text-soft);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.conversation__move-select:hover {
+  background: var(--color-accent-muted);
+  color: var(--color-accent-strong);
+}
+
+.conversation__reply {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px 0 0 6px;
+}
+
+.conversation__reply-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 42px;
+  padding: 0 22px 0 16px;
+  border: 1.5px solid var(--color-peach);
+  border-radius: var(--radius-pill);
   background: transparent;
-  color: var(--color-text);
-  border-radius: var(--radius-sm);
-  padding: var(--space-1);
+  color: var(--color-accent-strong);
+  font-weight: 700;
+  font-size: var(--text-body);
+  cursor: pointer;
+}
+
+.conversation__reply-button:hover {
+  background: var(--color-sand);
 }
 
 /* Inline reply (038, SPEC §15.4): the same compose editor under the last
@@ -134,4 +265,50 @@
   z-index: auto;
   animation: none;
   border-radius: var(--radius-md);
+}
+
+/* Narrow screens: the card is full width inside the sheet, so the body loses
+ * its header-aligned indent and the header wraps instead of colliding. */
+@media (max-width: 767.98px) {
+  .conversation {
+    padding: var(--space-3) var(--space-3) var(--space-5);
+  }
+
+  .conversation__header {
+    gap: var(--space-2);
+  }
+
+  .conversation__subject {
+    font-size: var(--text-title);
+  }
+
+  .conversation__actions {
+    gap: var(--space-1);
+  }
+
+  .conversation-message__header {
+    flex-wrap: wrap;
+    padding: var(--space-3);
+    gap: var(--space-2) var(--space-3);
+  }
+
+  .conversation-message__who {
+    flex: 1 1 140px;
+  }
+
+  .conversation-message__date {
+    margin-left: 0;
+  }
+
+  .conversation-message .message-body {
+    padding: 0 var(--space-3) var(--space-3);
+  }
+
+  .conversation-message .attachments {
+    padding: 0 var(--space-3) var(--space-3);
+  }
+
+  .conversation__reply {
+    padding: 6px 0 0;
+  }
 }

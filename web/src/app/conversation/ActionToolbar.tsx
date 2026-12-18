@@ -5,6 +5,7 @@ import { strings } from "../strings";
 import { baseRequest } from "../shell/actionRequest";
 import { ariaKeyshortcuts, shortcutTooltip } from "../keyboard/keymap";
 import type { ShellStore } from "../shell/store";
+import { Icon } from "../../design/IconSprite";
 
 // The conversation toolbar (021, SPEC §8.4, §15.4): Back already lives in the
 // header, so this row carries the conversation actions — archive, delete,
@@ -74,6 +75,7 @@ export function ActionToolbar({ store, detail, view, folders }: ActionToolbarPro
         title={shortcutTooltip(strings.actions.archive, "archive")}
         onClick={() => run(store, detail, "archive")}
       >
+        <Icon name="archive" size={18} />
         {strings.actions.archive}
       </button>
 
@@ -93,6 +95,7 @@ export function ActionToolbar({ store, detail, view, folders }: ActionToolbarPro
           title={shortcutTooltip(strings.actions.delete, "delete")}
           onClick={() => run(store, detail, "delete")}
         >
+          <Icon name="delete" size={18} />
           {strings.actions.delete}
         </button>
       )}
@@ -107,6 +110,7 @@ export function ActionToolbar({ store, detail, view, folders }: ActionToolbarPro
         )}
         onClick={() => run(store, detail, spam ? "not_spam" : "report_spam")}
       >
+        <Icon name="spam" size={18} />
         {spam ? strings.actions.notSpamLabel : strings.actions.reportSpamLabel}
       </button>
 
@@ -117,6 +121,7 @@ export function ActionToolbar({ store, detail, view, folders }: ActionToolbarPro
         title={shortcutTooltip(detail.starred ? strings.actions.unstar : strings.actions.star, "star")}
         onClick={() => run(store, detail, detail.starred ? "unstar" : "star")}
       >
+        <Icon name={detail.starred ? "star" : "starOutline"} size={18} />
         {detail.starred ? strings.actions.unstar : strings.actions.star}
       </button>
 
@@ -127,6 +132,7 @@ export function ActionToolbar({ store, detail, view, folders }: ActionToolbarPro
         title={shortcutTooltip(detail.unread ? strings.actions.markRead : strings.actions.markUnread, detail.unread ? "markRead" : "markUnread")}
         onClick={() => run(store, detail, detail.unread ? "mark_read" : "mark_unread")}
       >
+        <Icon name={detail.unread ? "mailOpen" : "mail"} size={18} />
         {detail.unread ? strings.actions.markRead : strings.actions.markUnread}
       </button>
 

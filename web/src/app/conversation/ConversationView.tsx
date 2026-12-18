@@ -8,6 +8,7 @@ import type { Clock } from "../clock";
 import { AttachmentList } from "../message/AttachmentList";
 import { MessageBody } from "../message/MessageBody";
 import { ComposeWindow } from "../../compose/ComposeWindow";
+import { Icon } from "../../design/IconSprite";
 import { strings } from "../strings";
 import type { ShellStore } from "../shell/store";
 import { ActionToolbar } from "./ActionToolbar";
@@ -92,13 +93,13 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
     <article class="conversation" aria-label={detail.subject || strings.conversation.noSubject}>
       <header class="conversation__header">
         <button type="button" class="conversation__back" onClick={() => store.backToList()}>
+          <Icon name="back" size={18} />
           {strings.conversation.back}
         </button>
         <h1 ref={headingRef} class="conversation__subject" tabIndex={-1}>
           {detail.subject || strings.conversation.noSubject}
         </h1>
         <ConversationFolderChips folders={detail.folders} />
-        <ReplyButtons store={store} messages={detail.messages} />
       </header>
       <div ref={toolbarRef}>
         <ActionToolbar store={store} detail={detail} view={store.route.value.view as ViewKind} folders={store.folders.value} />
@@ -124,6 +125,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
           );
         })}
       </div>
+      <ReplyButtons store={store} messages={detail.messages} />
       <InlineReply store={store} api={deps.api} clock={clock} threadKey={threadKey} />
     </article>
   );
@@ -173,12 +175,15 @@ function ReplyButtons({ store, messages }: { readonly store: ShellStore; readonl
   return (
     <div class="conversation__reply" role="group" aria-label={strings.compose.title}>
       <button type="button" class="conversation__reply-button" onClick={() => store.replyTo(newest, "reply")}>
+        <Icon name="reply" size={18} />
         {strings.compose.reply}
       </button>
       <button type="button" class="conversation__reply-button" onClick={() => store.replyTo(newest, "reply_all")}>
+        <Icon name="replyAll" size={18} />
         {strings.compose.replyAll}
       </button>
       <button type="button" class="conversation__reply-button" onClick={() => store.replyTo(newest, "forward")}>
+        <Icon name="forward" size={18} />
         {strings.compose.forward}
       </button>
     </div>

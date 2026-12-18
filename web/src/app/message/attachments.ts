@@ -36,6 +36,16 @@ export function attachmentLabel(part: PartMeta): string {
   return name === "" ? `part-${part.part.replace(/\./g, "-")}` : name;
 }
 
+/** attachmentSize formats a part's byte size for its chip, rounded to KB or MB. */
+export function attachmentSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 1024) {
+    return `${Math.max(0, Math.round(bytes))} B`;
+  }
+
+  const kb = bytes / 1024;
+  return kb < 1024 ? `${Math.round(kb)} KB` : `${(kb / 1024).toFixed(1)} MB`;
+}
+
 /** LightboxState is the open/closed state for the image preview overlay. */
 export interface LightboxState {
   readonly open: boolean;
