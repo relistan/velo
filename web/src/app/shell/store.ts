@@ -191,6 +191,10 @@ export interface ShellStore {
    * default and the menu button's first press expands it (033, SPEC §15.9).
    */
   readonly rail: Signal<boolean>;
+  /** folderSectionOpen is the Folders section's manual expand state (default collapsed). */
+  readonly folderSectionOpen: Signal<boolean>;
+  /** expandedFolders is the set of folder ids whose children are manually expanded. */
+  readonly expandedFolders: Signal<ReadonlySet<number>>;
   /** syncProgress is the first-sync footer indicator, or null when idle. */
   readonly syncProgress: Signal<SyncProgress | null>;
   /**
@@ -325,6 +329,10 @@ export interface ShellStore {
   toggleNav(): void;
   /** closeNav closes the drawer (a link, the backdrop or Esc); a no-op wide. */
   closeNav(): void;
+  /** toggleFolderSection flips the Folders section's expanded state. */
+  toggleFolderSection(): void;
+  /** toggleFolder flips one folder node's expanded state. */
+  toggleFolder(id: number): void;
   /** createFolder makes a folder and reloads the navigation tree (037). */
   createFolder(name: string): Promise<boolean>;
   /** renameFolder renames a folder in place and reloads the tree (037). */
@@ -415,6 +423,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // Below 768 px the navigation is a drawer: closed until the menu button opens
   // it, unlike the wide rail which is present by default (SPEC §15.9).
   const drawerOpen = signal(false);
+  // The Folders section and each parent folder start collapsed (051, SPEC
+  // §15.2); the Navigation component derives the route-forces-open state.
+  const folderSectionOpen = signal(false);
+  const expandedFolders = signal<ReadonlySet<number>>(new Set());
   // The resolved visibility the chrome renders. Wide: the rail follows the
   // override (expanded unless collapsed). Narrow: only an open drawer shows.
   // navOpen is whole-nav visibility: a narrow screen shows it only while the
@@ -2005,6 +2017,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     navOpen,
     navExpanded,
     rail,
+    folderSectionOpen,
+    expandedFolders,
     syncProgress,
     announce,
     toasts,
@@ -2091,6 +2105,19 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       if (narrow.value) {
         drawerOpen.value = false;
       }
+    },
+    toggleFolderSection: () => {
+      folderSectionOpen.value = !folderSectionOpen.value;
+    },
+    toggleFolder: (id) => {
+      const next = new Set(expandedFolders.value);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+
+      expandedFolders.value = next;
     },
     createFolder,
     renameFolder,

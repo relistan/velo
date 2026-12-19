@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "../fixtures";
-import { signIn } from "../helpers";
+import { openFolders, signIn } from "../helpers";
 import { strings } from "../../web/src/app/strings";
 
 // Responsive journeys (TESTING §12.6; SPEC §15.9). CSS-first layout is asserted
@@ -41,6 +41,8 @@ test.describe("responsive layout", () => {
     await expect(menu).toHaveAttribute("aria-expanded", "true");
     const box = await nav.boundingBox();
     expect(box?.width ?? 0).toBeGreaterThanOrEqual(160);
+    // The Folders section starts collapsed; open it to reveal the tree.
+    await openFolders(page);
     await expect(nav.getByRole("link", { name: "Bulk", exact: true })).toBeVisible();
   });
 

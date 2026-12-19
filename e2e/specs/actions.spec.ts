@@ -1,5 +1,5 @@
 import { expect, test } from "../fixtures";
-import { signIn } from "../helpers";
+import { openFolders, signIn } from "../helpers";
 import { strings } from "../../web/src/app/strings";
 
 // Action journeys (TESTING §12.6, SPEC §15.2/§15.4, §8.4): archive with Undo,
@@ -101,6 +101,7 @@ test.describe("actions", () => {
     await expect(page.getByRole("status").filter({ hasText: strings.actions.moved })).toBeVisible();
     await expect(grid).not.toContainText("Project kickoff");
 
+    await openFolders(page);
     await page.getByRole("link", { name: "Bulk", exact: true }).click();
     await expect(page.getByRole("grid", { name: strings.shell.listLabel })).toContainText("Project kickoff");
   });

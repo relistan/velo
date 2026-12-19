@@ -135,6 +135,8 @@ export const strings = {
       trash: "Trash",
     },
     foldersHeading: "Folders",
+    expandFolder: "Expand {folder}",
+    collapseFolder: "Collapse {folder}",
     // Folder management (037, SPEC §8.2/§19).
     foldersActions: "Folder actions",
     newFolder: "New folder",

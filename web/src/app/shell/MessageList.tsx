@@ -482,8 +482,10 @@ function RowShell(props: {
         </span>
       </td>
       <td role="gridcell" class="row__participants">
-        {unread ? <span class="visually-hidden">{strings.shell.unreadLabel}: </span> : null}
-        {participants}
+        <span class="row__participants-text" title={participants}>
+          {unread ? <span class="visually-hidden">{strings.shell.unreadLabel}: </span> : null}
+          {participants}
+        </span>
         {count > 1 ? (
           <>
             {" "}
@@ -492,9 +494,11 @@ function RowShell(props: {
         ) : null}
       </td>
       <td role="gridcell" class="row__subject">
+        <span class="row__line">
+          <span class="row__subject-text" title={subject}>{subject}</span>
+          <span class="row__snippet"> — {item.snippet}</span>
+        </span>
         {chips}
-        <span class="row__subject-text">{subject}</span>
-        <span class="row__snippet"> — {item.snippet}</span>
         {hasAttachment ? (
           <span class="row__attachment" aria-label={strings.shell.attachmentLabel} title={strings.shell.attachmentLabel}>
             <Icon name="attach" size={16} />
@@ -558,13 +562,22 @@ function FolderChips({ folders }: { readonly folders: readonly ThreadFolderChip[
     return null;
   }
 
+  const visible = folders.slice(0, 2);
+  const overflow = folders.slice(2);
+  const overflowTitle = overflow.map((folder) => folder.name).join(", ");
+
   return (
     <span class="row__folders">
-      {folders.map((folder) => (
+      {visible.map((folder) => (
         <span key={folder.id} class="row__folder" title={`${strings.shell.folderMarker}: ${folder.name}`}>
           {folder.name}
         </span>
       ))}
+      {overflow.length > 0 ? (
+        <span class="row__folder row__folder--more" title={`${strings.shell.folderMarker}: ${overflowTitle}`}>
+          +{overflow.length}
+        </span>
+      ) : null}
     </span>
   );
 }

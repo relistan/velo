@@ -321,19 +321,70 @@ function FolderSection({ store }: { readonly store: ShellStore }): JSX.Element |
 
   const delim = folders?.delim ?? "/";
   const route = store.route.value;
+  // A route into the folder tree always exposes its path, even when the person
+  // has collapsed the section or an ancestor (051, SPEC §15.2).
+  const routeFolder = route.view === "folder" ? route.folderName : undefined;
+  const path = routeFolderPath(tree, routeFolder);
+  const open = store.folderSectionOpen.value || path.found;
+  const forcedOpen = path.ancestors;
 
   return (
     <div class="nav__folders">
-      <h2 class="nav__heading">{strings.shell.foldersHeading}</h2>
-      <FolderTree
-        nodes={tree}
-        delim={delim}
-        current={route}
-        store={store}
-        onGo={(name) => go(store, () => void store.showRoute({ view: "folder", folderName: name, page: 1 }))}
-      />
+      <h2 class="nav__heading">
+        <button
+          type="button"
+          class="nav__folders-toggle"
+          aria-expanded={open}
+          aria-controls="velo-folders"
+          onClick={() => store.toggleFolderSection()}
+        >
+          <Icon name="caret" size={18} />
+          <span class="nav__label">{strings.shell.foldersHeading}</span>
+        </button>
+      </h2>
+      <div id="velo-folders" hidden={!open}>
+        <FolderTree
+          nodes={tree}
+          delim={delim}
+          current={route}
+          store={store}
+          forcedOpen={forcedOpen}
+          onGo={(name) => go(store, () => void store.showRoute({ view: "folder", folderName: name, page: 1 }))}
+        />
+      </div>
     </div>
   );
+}
+
+/**
+ * routeFolderPath reports whether the route's folder is in the tree and, when
+ * it is, the ids of every folder that contains it.
+ */
+function routeFolderPath(
+  tree: readonly FolderNode[],
+  target: string | undefined,
+): { readonly found: boolean; readonly ancestors: ReadonlySet<number> } {
+  const ancestors = new Set<number>();
+  if (target === undefined) {
+    return { found: false, ancestors };
+  }
+
+  const walk = (nodes: readonly FolderNode[]): boolean => {
+    for (const node of nodes) {
+      if (node.folder.name === target) {
+        return true;
+      }
+
+      if (walk(node.children)) {
+        ancestors.add(node.folder.id);
+        return true;
+      }
+    }
+
+    return false;
+  };
+
+  return { found: walk(tree), ancestors };
 }
 
 /** NavLink is one role-view link with optional count and its rail glyph. */
@@ -385,65 +436,94 @@ function FolderTree(props: {
   readonly delim: string;
   readonly current: Route;
   readonly store: ShellStore;
+  readonly forcedOpen: ReadonlySet<number>;
   readonly onGo: (name: string) => void;
 }): JSX.Element {
   return (
     <ul class="nav__tree">
-      {props.nodes.map((node) => (
-        <li
-          key={node.folder.id}
-          class={[
-            "nav__folder-node",
-            props.store.dropTarget.value === node.folder.name ? "nav__folder-node--drop" : "",
-            props.store.dragKeys.value !== null && props.store.canDropOnFolder(node.folder.name)
-              ? "nav__folder-node--droppable"
-              : "",
-          ]
-            .filter((c) => c !== "")
-            .join(" ")}
-          onDragOver={(ev: DragEvent) => {
-            // Only a movable folder claims the drop; every other target leaves
-            // the browser's default refusal in place and sends no request.
-            if (!props.store.canDropOnFolder(node.folder.name)) {
-              return;
-            }
+      {props.nodes.map((node) => {
+        const hasChildren = node.children.length > 0;
+        const manuallyOpen = props.store.expandedFolders.value.has(node.folder.id);
+        const forced = hasChildren && props.forcedOpen.has(node.folder.id);
+        const open = manuallyOpen || forced;
+        const name = displayFolderName(node.folder, props.delim);
+        const toggleLabel = (open ? strings.shell.collapseFolder : strings.shell.expandFolder).replace("{folder}", name);
+        return (
+          <li
+            key={node.folder.id}
+            class={[
+              "nav__folder-node",
+              props.store.dropTarget.value === node.folder.name ? "nav__folder-node--drop" : "",
+              props.store.dragKeys.value !== null && props.store.canDropOnFolder(node.folder.name)
+                ? "nav__folder-node--droppable"
+                : "",
+            ]
+              .filter((c) => c !== "")
+              .join(" ")}
+            onDragOver={(ev: DragEvent) => {
+              // Only a movable folder claims the drop; every other target leaves
+              // the browser's default refusal in place and sends no request.
+              if (!props.store.canDropOnFolder(node.folder.name)) {
+                return;
+              }
 
-            ev.preventDefault();
-            if (ev.dataTransfer != null) {
-              ev.dataTransfer.dropEffect = "move";
-            }
+              ev.preventDefault();
+              if (ev.dataTransfer != null) {
+                ev.dataTransfer.dropEffect = "move";
+              }
 
-            props.store.setDropTarget(node.folder.name);
-          }}
-          onDragLeave={() => {
-            if (props.store.dropTarget.value === node.folder.name) {
-              props.store.setDropTarget(null);
-            }
-          }}
-          onDrop={(ev: DragEvent) => {
-            ev.preventDefault();
-            void props.store.dropOnFolder(node.folder.name);
-          }}
-        >
-          <NavLink
-            label={displayFolderName(node.folder, props.delim)}
-            route={{ view: "folder", folderName: node.folder.name, page: 1 }}
-            current={props.current.view === "folder" && props.current.folderName === node.folder.name}
-            count={node.folder.unread}
-            countTitle={strings.shell.unreadLabel}
-            onGo={() => props.onGo(node.folder.name)}
-          />
-          {node.children.length > 0 ? (
-            <FolderTree
-              nodes={node.children}
-              delim={props.delim}
-              current={props.current}
-              store={props.store}
-              onGo={props.onGo}
-            />
-          ) : null}
-        </li>
-      ))}
+              props.store.setDropTarget(node.folder.name);
+            }}
+            onDragLeave={() => {
+              if (props.store.dropTarget.value === node.folder.name) {
+                props.store.setDropTarget(null);
+              }
+            }}
+            onDrop={(ev: DragEvent) => {
+              ev.preventDefault();
+              void props.store.dropOnFolder(node.folder.name);
+            }}
+          >
+            <div class="nav__folder-row">
+              {hasChildren ? (
+                <button
+                  type="button"
+                  class="nav__folder-toggle"
+                  aria-expanded={open}
+                  aria-controls={`velo-folder-${node.folder.id}`}
+                  aria-label={toggleLabel}
+                  onClick={() => props.store.toggleFolder(node.folder.id)}
+                >
+                  <Icon name="caret" size={16} />
+                </button>
+              ) : (
+                <span class="nav__folder-toggle-spacer" aria-hidden="true" />
+              )}
+              <NavLink
+                label={name}
+                glyph="folder"
+                route={{ view: "folder", folderName: node.folder.name, page: 1 }}
+                current={props.current.view === "folder" && props.current.folderName === node.folder.name}
+                count={node.folder.unread}
+                countTitle={strings.shell.unreadLabel}
+                onGo={() => props.onGo(node.folder.name)}
+              />
+            </div>
+            {hasChildren ? (
+              <div id={`velo-folder-${node.folder.id}`} hidden={!open}>
+                <FolderTree
+                  nodes={node.children}
+                  delim={props.delim}
+                  current={props.current}
+                  store={props.store}
+                  forcedOpen={props.forcedOpen}
+                  onGo={props.onGo}
+                />
+              </div>
+            ) : null}
+          </li>
+        );
+      })}
     </ul>
   );
 }

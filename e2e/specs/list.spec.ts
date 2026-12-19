@@ -1,5 +1,5 @@
 import { expect, test } from "../fixtures";
-import { signIn } from "../helpers";
+import { openFolders, signIn } from "../helpers";
 import { strings } from "../../web/src/app/strings";
 
 // List journeys (TESTING §12.6, SPEC §15.3, §19): the inbox list, pagination
@@ -30,6 +30,7 @@ test.describe("list", () => {
     await page.getByRole("button", { name: strings.settings.save }).click();
     await expect(page.getByText(strings.settings.saved)).toBeVisible();
 
+    await openFolders(page);
     await page.getByRole("link", { name: "Bulk", exact: true }).click();
     const grid = page.getByRole("grid", { name: strings.shell.listLabel });
     await expect(grid).toContainText("Bulk message 01");

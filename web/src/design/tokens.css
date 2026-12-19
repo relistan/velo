@@ -134,6 +134,12 @@
   /* The navigation column width; the shell's :has() rules override this for
    * the rail, collapsed and drawer shapes. */
   --nav-w: 236px;
+  /* The gutter around the main sheet; the collapsed nav uses it on the left so
+   * the sheet keeps the same inset on both sides (SPEC §15.2). */
+  --sheet-gutter: 14px;
+  /* The sender column in a one-line list row; fixed width per row so names
+   * line up, scaling with the viewport but capped for long subjects. */
+  --list-sender-w: clamp(120px, 18vw, 220px);
 }
 
 [data-theme="dark"] {

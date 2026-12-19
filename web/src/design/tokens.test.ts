@@ -415,15 +415,35 @@ describe("tokens: shipped rail and row layout rules", () => {
     expect(props.get("white-space")).toBe("normal");
   });
 
-  it("sizes the two-line grid rows from the density token, not min-height", () => {
-    // The Meadow rows are CSS grid rows (not table cells), so the real
-    // 66/74/58 px heights are the shared --row-height token plus the 26 px the
-    // second line needs, set with `height`.
+  it("sizes the one-line grid rows from the density token, not min-height", () => {
+    // The list rows are a one-line grid at wide widths (two lines below 768 px),
+    // so the default 50 px height is the shared --row-height token plus the
+    // 10 px a single line needs, set with `height`.
     const row = ruleWith(".row");
     expect(row, ".row geometry rule").toBeTruthy();
     const props = properties(row!.body);
-    expect(props.get("height")).toBe("calc(var(--row-height) + 26px)");
+    expect(props.get("height")).toBe("calc(var(--row-height) + 10px)");
     expect(props.has("min-height")).toBe(false);
+  });
+
+  it("gives a fixed-width sender column and a flexible subject column (velo-zjd)", () => {
+    const row = ruleWith(".row");
+    const props = properties(row!.body);
+    const columns = (props.get("grid-template-columns") ?? "").split(/\s+/);
+    expect(columns).toContain("var(--list-sender-w)");
+    expect(columns[columns.length - 1]).toBe("auto");
+    // The sender width is a viewport-scaled clamp, never a per-row width.
+    expect(variablesFor(tokensCss, (s) => s === ":root").get("--list-sender-w")).toMatch(/^clamp\(/);
+  });
+
+  it("keeps the left sheet gutter when the navigation is fully collapsed (velo-d1z)", () => {
+    const collapsed = ruleWith(".shell:has(.nav--collapsed) .shell__main");
+    expect(collapsed, "collapsed-nav sheet gutter rule").toBeTruthy();
+    expect(properties(collapsed!.body).get("margin-left")).toBe("var(--sheet-gutter)");
+    // The same token drives the right/bottom gutter, so both sides stay equal.
+    const main = ruleWith(".shell__main");
+    expect(properties(main!.body).get("margin")).toBe("0 var(--sheet-gutter) var(--sheet-gutter) 0");
+    expect(variablesFor(tokensCss, (s) => s === ":root").get("--sheet-gutter")).toBe("14px");
   });
 });
 
