@@ -313,6 +313,80 @@ describe("createShellStore conversation detail", () => {
     expect(store.detailState.value.kind).toBe("error");
     store.dispose();
   });
+
+  it("marks an unread conversation read once when it is genuinely opened", async () => {
+    const api = new FakeApi()
+      .onFolders({ folders: [], delim: "/" })
+      .onThreadDetail("k1", {
+        key: "k1",
+        subject: "Subject",
+        folders: [],
+        unread: true,
+        starred: false,
+        hasAttachment: false,
+        messages: [
+          {
+            id: 7,
+            from: { name: "Ann", addr: "[REDACTED_EMAIL]" },
+            to: [],
+            cc: [],
+            replyTo: "",
+            subject: "Subject",
+            snippet: "",
+            date: "2024-03-04T14:14:00Z",
+            folders: [],
+            unread: true,
+            starred: false,
+            hasAttachment: false,
+            parts: [],
+          },
+        ],
+      });
+    const store = newStore(api, new FakeNavigation("/inbox"));
+
+    await store.showRoute({ view: "inbox", page: 1, threadKey: "k1" });
+
+    await until(() => api.actionCalls().length === 1);
+    expect(api.actionCalls()[0]).toMatchObject({ op: "mark_read", threads: ["k1"], view: "inbox" });
+    if (store.detailState.value.kind !== "ready") {
+      throw new Error("expected ready detail");
+    }
+
+    expect(store.detailState.value.detail.unread).toBe(false);
+    expect(store.detailState.value.detail.messages[0]?.unread).toBe(false);
+
+    // Reopening a cached conversation is not a new navigation that re-marks it.
+    await store.showRoute({ view: "inbox", page: 1 });
+    await store.showRoute({ view: "inbox", page: 1, threadKey: "k1" });
+    expect(api.actionCalls()).toHaveLength(1);
+    store.dispose();
+  });
+
+  it("does not mark read on a hover prefetch or a failed open", async () => {
+    const api = new FakeApi()
+      .onFolders({ folders: [], delim: "/" })
+      .onThreadDetailError({ status: 404, code: "not_found", message: "gone" });
+    const clock = new FakeClock();
+    const store = createShellStore({
+      api,
+      navigation: new FakeNavigation("/inbox"),
+      clock,
+      locale: "en-US",
+      timeZone: "UTC",
+      onSignedOut: () => undefined,
+    });
+    store.setSession(session);
+
+    store.prefetch("k1");
+    clock.advance(150);
+    await flush();
+    expect(api.actionCalls()).toHaveLength(0);
+
+    await store.showRoute({ view: "inbox", page: 1, threadKey: "k1" });
+    expect(store.detailState.value.kind).toBe("error");
+    expect(api.actionCalls()).toHaveLength(0);
+    store.dispose();
+  });
 });
 
 // flush lets pending promise continuations run without any real timer.

@@ -160,9 +160,6 @@ function runCommand(store: ShellStore, deps: { readonly confirm: (message: strin
       }
 
       return;
-    case "reportSpam":
-      void store.actOnCurrentOrSelection("report_spam");
-      return;
     case "star":
       starCurrentOrSelection(store);
       return;

@@ -103,6 +103,26 @@ func TestThreadDetailGolden(t *testing.T) {
 		t.Fatalf("PutPart: %v", err)
 	}
 
+	if err := c.PutPart(context.Background(), store.Part{
+		MessageRowID: firstID, Part: "1.3", ContentType: "image/png", ContentID: "cid-1", Inline: true,
+	}); err != nil {
+		t.Fatalf("PutPart cid image: %v", err)
+	}
+
+	// Legacy cache rows: older ingest versions stored the body sections and
+	// multipart container as parts. The API must filter them from the list.
+	legacyParts := []store.Part{
+		{MessageRowID: firstID, Part: "1.1", ContentType: "text/plain"},
+		{MessageRowID: firstID, Part: "1.4", ContentType: "text/html; charset=utf-8"},
+		{MessageRowID: firstID, Part: "1.5", ContentType: "multipart/alternative"},
+		{MessageRowID: firstID, Part: "1.6", ContentType: "text/plain", Inline: true},
+	}
+	for _, part := range legacyParts {
+		if err := c.PutPart(context.Background(), part); err != nil {
+			t.Fatalf("PutPart legacy (%s): %v", part.Part, err)
+		}
+	}
+
 	rec := authedRequest(t, h, http.MethodGet, "/api/threads/keym1@test", "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())

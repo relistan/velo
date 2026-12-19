@@ -9,7 +9,7 @@ import { Icon } from "../../design/IconSprite";
 
 // The conversation toolbar (021, SPEC §8.4, §15.4): Back already lives in the
 // header, so this row carries the conversation actions — archive, delete,
-// spam/not-spam, star/unstar, mark read/unread and move-to. In Trash and Spam it
+// not-spam, star/unstar, mark read/unread and move-to. In Trash and Spam it
 // also offers the destructive "Delete forever" and (for the whole folder) Empty.
 // Every button dispatches one §8.4 op; the store applies it optimistically and
 // reconciles on the HTTP outcome.
@@ -68,92 +68,89 @@ export function ActionToolbar({ store, detail, view, folders }: ActionToolbarPro
 
   return (
     <div class="conversation__actions" role="toolbar" aria-label={strings.actions.toolbarLabel}>
-      <button
-        type="button"
-        class="conversation__action"
-        aria-keyshortcuts={ariaKeyshortcuts("archive")}
-        title={shortcutTooltip(strings.actions.archive, "archive")}
-        onClick={() => run(store, detail, "archive")}
-      >
-        <Icon name="archive" size={18} />
-        {strings.actions.archive}
-      </button>
-
-      {destructive ? (
-        <button
-          type="button"
-          class="conversation__action conversation__action--danger"
-          onClick={() => confirmThen(() => run(store, detail, "delete_forever"))}
-        >
-          {strings.actions.deleteForever}
-        </button>
-      ) : (
+      <div class="conversation__primary">
         <button
           type="button"
           class="conversation__action"
-          aria-keyshortcuts={ariaKeyshortcuts("delete")}
-          title={shortcutTooltip(strings.actions.delete, "delete")}
-          onClick={() => run(store, detail, "delete")}
+          aria-keyshortcuts={ariaKeyshortcuts("archive")}
+          title={shortcutTooltip(strings.actions.archive, "archive")}
+          onClick={() => run(store, detail, "archive")}
         >
-          <Icon name="delete" size={18} />
-          {strings.actions.delete}
+          <Icon name="archive" size={18} />
+          {strings.actions.archive}
         </button>
-      )}
 
-      <button
-        type="button"
-        class="conversation__action"
-        aria-keyshortcuts={ariaKeyshortcuts("reportSpam")}
-        title={shortcutTooltip(
-          spam ? strings.actions.notSpamLabel : strings.actions.reportSpamLabel,
-          "reportSpam",
+        {destructive ? (
+          <button
+            type="button"
+            class="conversation__action conversation__action--danger"
+            onClick={() => confirmThen(() => run(store, detail, "delete_forever"))}
+          >
+            {strings.actions.deleteForever}
+          </button>
+        ) : (
+          <button
+            type="button"
+            class="conversation__action"
+            aria-keyshortcuts={ariaKeyshortcuts("delete")}
+            title={shortcutTooltip(strings.actions.delete, "delete")}
+            onClick={() => run(store, detail, "delete")}
+          >
+            <Icon name="delete" size={18} />
+            {strings.actions.delete}
+          </button>
         )}
-        onClick={() => run(store, detail, spam ? "not_spam" : "report_spam")}
-      >
-        <Icon name="spam" size={18} />
-        {spam ? strings.actions.notSpamLabel : strings.actions.reportSpamLabel}
-      </button>
 
-      <button
-        type="button"
-        class="conversation__action"
-        aria-keyshortcuts={ariaKeyshortcuts("star")}
-        title={shortcutTooltip(detail.starred ? strings.actions.unstar : strings.actions.star, "star")}
-        onClick={() => run(store, detail, detail.starred ? "unstar" : "star")}
-      >
-        <Icon name={detail.starred ? "star" : "starOutline"} size={18} />
-        {detail.starred ? strings.actions.unstar : strings.actions.star}
-      </button>
+        {spam ? (
+          <button type="button" class="conversation__action" onClick={() => run(store, detail, "not_spam")}>
+            <Icon name="spam" size={18} />
+            {strings.actions.notSpamLabel}
+          </button>
+        ) : null}
 
-      <button
-        type="button"
-        class="conversation__action"
-        aria-keyshortcuts={ariaKeyshortcuts(detail.unread ? "markRead" : "markUnread")}
-        title={shortcutTooltip(detail.unread ? strings.actions.markRead : strings.actions.markUnread, detail.unread ? "markRead" : "markUnread")}
-        onClick={() => run(store, detail, detail.unread ? "mark_read" : "mark_unread")}
-      >
-        <Icon name={detail.unread ? "mailOpen" : "mail"} size={18} />
-        {detail.unread ? strings.actions.markRead : strings.actions.markUnread}
-      </button>
-
-      <MoveMenu store={store} detail={detail} folders={folders} />
-
-      {destructive ? (
         <button
           type="button"
-          class="conversation__action conversation__action--danger"
-          onClick={() =>
-            confirmThen(() =>
-              void store.performAction({
-                op: view === "trash" ? "empty_trash" : "empty_junk",
-                view,
-              }),
-            )
-          }
+          class="conversation__action"
+          aria-keyshortcuts={ariaKeyshortcuts("star")}
+          title={shortcutTooltip(detail.starred ? strings.actions.unstar : strings.actions.star, "star")}
+          onClick={() => run(store, detail, detail.starred ? "unstar" : "star")}
         >
-          {view === "trash" ? strings.actions.emptyTrash : strings.actions.emptySpam}
+          <Icon name={detail.starred ? "star" : "starOutline"} size={18} />
+          {detail.starred ? strings.actions.unstar : strings.actions.star}
         </button>
-      ) : null}
+
+        <button
+          type="button"
+          class="conversation__action"
+          aria-keyshortcuts={ariaKeyshortcuts("markUnread")}
+          title={shortcutTooltip(strings.conversation.markUnread, "markUnread")}
+          onClick={() => run(store, detail, "mark_unread")}
+        >
+          <Icon name="mail" size={18} />
+          {strings.conversation.markUnread}
+        </button>
+      </div>
+
+      <div class="conversation__secondary">
+        <MoveMenu store={store} detail={detail} folders={folders} />
+
+        {destructive ? (
+          <button
+            type="button"
+            class="conversation__action conversation__action--danger"
+            onClick={() =>
+              confirmThen(() =>
+                void store.performAction({
+                  op: view === "trash" ? "empty_trash" : "empty_junk",
+                  view,
+                }),
+              )
+            }
+          >
+            {view === "trash" ? strings.actions.emptyTrash : strings.actions.emptySpam}
+          </button>
+        ) : null}
+      </div>
     </div>
   );
 }

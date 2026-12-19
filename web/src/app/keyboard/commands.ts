@@ -21,7 +21,6 @@ export type Command =
   | { readonly kind: "prevMessage" }
   | { readonly kind: "archive" }
   | { readonly kind: "delete" }
-  | { readonly kind: "reportSpam" }
   | { readonly kind: "star" }
   | { readonly kind: "select" }
   | { readonly kind: "undo" }

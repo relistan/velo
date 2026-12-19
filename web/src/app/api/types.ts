@@ -282,7 +282,6 @@ export type ActionKind =
   | "delete_forever"
   | "empty_trash"
   | "empty_junk"
-  | "report_spam"
   | "not_spam"
   | "star"
   | "unstar"

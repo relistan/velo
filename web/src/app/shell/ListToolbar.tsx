@@ -135,7 +135,6 @@ export function ListToolbar({ store, items, locale }: ListToolbarProps): JSX.Ele
           </span>
           <span class="list-toolbar__divider" aria-hidden="true" />
           {iconButton("archive", strings.actions.archive, () => run("archive"))}
-          {iconButton("spam", strings.actions.reportSpamLabel, () => run("report_spam"))}
           {iconButton("delete", destructive ? strings.actions.deleteForever : strings.actions.delete, onDelete)}
           <span class="list-toolbar__divider" aria-hidden="true" />
           {iconButton(markOp === "mark_read" ? "mailOpen" : "mail", markLabel, () => run(markOp))}

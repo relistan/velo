@@ -94,6 +94,42 @@ func TestPartEndpointHeaders(t *testing.T) {
 	if got := img.Header().Get("Content-Disposition"); !strings.HasPrefix(got, "inline") {
 		t.Errorf("image disposition = %q, want inline", got)
 	}
+
+	dl := authedRequest(t, h, http.MethodGet, "/api/messages/"+itoa(msg.ID)+"/parts/2?download=1", "", nil)
+	if dl.Code != http.StatusOK {
+		t.Fatalf("image download status = %d", dl.Code)
+	}
+
+	if got := dl.Header().Get("Content-Disposition"); !strings.HasPrefix(got, "attachment") {
+		t.Errorf("image download disposition = %q, want attachment", got)
+	}
+
+	if ct := dl.Header().Get("Content-Type"); !strings.HasPrefix(ct, "image/png") {
+		t.Errorf("image download content type = %q, want image/png", ct)
+	}
+}
+
+// TestSanitizeFilename proves hostile sender filenames cannot escape the
+// browser's download directory or inject header lines.
+func TestSanitizeFilename(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]string{
+		"../../evil.txt":          "evil.txt",
+		`C:\temp\evil.txt`:        "evil.txt",
+		"evil\r\nInjected: x.txt": "evilInjected: x.txt",
+		"  résumé.txt  ":          "résumé.txt",
+		"":                        "",
+		".":                       "",
+		"..":                      "",
+		"folder/with\x00nul.txt":  "withnul.txt",
+	}
+
+	for in, want := range tests {
+		if got := sanitizeFilename(in); got != want {
+			t.Errorf("sanitizeFilename(%q) = %q, want %q", in, got, want)
+		}
+	}
 }
 
 // TestPartEndpointUnknownIs404 proves a foreign or absent id/part is a plain

@@ -34,7 +34,6 @@ describe("keymap", () => {
       "prevMessage",
       "archive",
       "delete",
-      "reportSpam",
       "star",
       "select",
       "undo",

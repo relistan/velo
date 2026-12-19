@@ -5,37 +5,37 @@ import type { DetailMessage } from "../api/types";
 // regroups by Message-ID. The newest message and every unread message stay
 // expanded; a run of collapsed read messages folds into one divider item.
 
-/** One rendered conversation item: an expanded message or a divider count. */
+/** One rendered conversation item: an expanded message or a run of collapsed messages. */
 export type ConversationItem =
   | { readonly kind: "message"; readonly message: DetailMessage }
-  | { readonly kind: "divider"; readonly count: number };
+  | { readonly kind: "divider"; readonly messages: readonly DetailMessage[] };
 
 /**
  * collapseMessages turns an oldest-first message list into render items. The
  * last message (the newest) is always expanded; any unread message is expanded;
  * every other message is collapsed and consecutive collapsed messages fold into
- * one divider carrying the run's count.
+ * one divider carrying the run's messages so the view can expand them in place.
  */
 export function collapseMessages(messages: readonly DetailMessage[]): ConversationItem[] {
   const items: ConversationItem[] = [];
-  let collapsed = 0;
+  let collapsed: DetailMessage[] = [];
 
   messages.forEach((message, index) => {
     const expanded = index === messages.length - 1 || message.unread;
     if (expanded) {
-      if (collapsed > 0) {
-        items.push({ kind: "divider", count: collapsed });
-        collapsed = 0;
+      if (collapsed.length > 0) {
+        items.push({ kind: "divider", messages: collapsed });
+        collapsed = [];
       }
 
       items.push({ kind: "message", message });
     } else {
-      collapsed++;
+      collapsed.push(message);
     }
   });
 
-  if (collapsed > 0) {
-    items.push({ kind: "divider", count: collapsed });
+  if (collapsed.length > 0) {
+    items.push({ kind: "divider", messages: collapsed });
   }
 
   return items;

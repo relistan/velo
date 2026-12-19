@@ -1,5 +1,5 @@
 import type { JSX } from "preact";
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { ApiClient, DetailMessage, Participant, ThreadFolderChip, ViewKind } from "../api/types";
 import { useDeps } from "../deps";
 import { avatarFor } from "../list/avatar";
@@ -12,7 +12,7 @@ import { Icon } from "../../design/IconSprite";
 import { strings } from "../strings";
 import type { ShellStore } from "../shell/store";
 import { ActionToolbar } from "./ActionToolbar";
-import { collapseMessages, type ConversationItem } from "./collapse";
+import { collapseMessages } from "./collapse";
 import "./conversation.css";
 
 // ConversationView renders one opened conversation (018, SPEC §15.3). The server
@@ -32,6 +32,8 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const messageRefs = useRef<(HTMLElement | null)[]>([]);
+  const [expandedRuns, setExpandedRuns] = useState<ReadonlySet<number>>(new Set());
+  const [expandedBodies, setExpandedBodies] = useState<ReadonlySet<number>>(new Set());
 
   // Focus follows the keyboard (032, SPEC §15.8): opening a conversation moves
   // focus to the heading, `.`/`v` land on the toolbar, and `n`/`p` step messages.
@@ -64,6 +66,14 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
     }
   }, [threadKey, state.kind]);
 
+  // Expanded older messages are view state only: opening another conversation
+  // starts with every older run folded again (SPEC §15.4).
+  useEffect(() => {
+    setExpandedRuns(new Set());
+    setExpandedBodies(new Set());
+    messageRefs.current = [];
+  }, [threadKey]);
+
   if (state.kind === "loading") {
     return <p class="list__status">{strings.conversation.loading}</p>;
   }
@@ -88,6 +98,97 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
   const imagesSetting = store.session.value?.settings.images ?? "ask";
   const me = store.session.value?.user.username ?? "";
   let messageIndex = 0;
+  messageRefs.current = [];
+
+  const toggleRun = (runKey: number): void => {
+    setExpandedRuns((current) => {
+      const next = new Set(current);
+      if (next.has(runKey)) {
+        next.delete(runKey);
+      } else {
+        next.add(runKey);
+      }
+      return next;
+    });
+  };
+
+  const toggleBody = (messageId: number): void => {
+    setExpandedBodies((current) => {
+      const next = new Set(current);
+      if (next.has(messageId)) {
+        next.delete(messageId);
+      } else {
+        next.add(messageId);
+      }
+      return next;
+    });
+  };
+
+  const rendered = collapseMessages(detail.messages).flatMap((item, itemIndex) => {
+    if (item.kind === "message") {
+      const index = messageIndex++;
+      return [
+        <MessageView
+          key={`m-${item.message.id}`}
+          message={item.message}
+          imagesSetting={imagesSetting}
+          clock={clock}
+          locale={locale}
+          timeZone={timeZone}
+          me={me}
+          messageRef={(el) => {
+            messageRefs.current[index] = el;
+          }}
+        />,
+      ];
+    }
+
+    const runKey = itemIndex;
+    const expanded = expandedRuns.has(runKey);
+    const count = item.messages.length;
+    const label =
+      count === 1
+        ? `1 ${strings.conversation.oneOlderMessage}`
+        : `${count} ${strings.conversation.olderMessages}`;
+
+    const messages = expanded
+      ? item.messages.map((message) => {
+          const index = messageIndex++;
+          return (
+            <MessageView
+              key={`m-${message.id}`}
+              message={message}
+              imagesSetting={imagesSetting}
+              clock={clock}
+              locale={locale}
+              timeZone={timeZone}
+              me={me}
+              collapsed
+              bodyExpanded={expandedBodies.has(message.id)}
+              onToggleBody={() => toggleBody(message.id)}
+              messageRef={(el) => {
+                messageRefs.current[index] = el;
+              }}
+            />
+          );
+        })
+      : [];
+
+    return [
+      <div key={`d-${runKey}`} class="conversation__older">
+        <button
+          type="button"
+          class="conversation__divider"
+          aria-expanded={expanded}
+          onClick={() => toggleRun(runKey)}
+        >
+          <Icon name="caret" size={18} />
+          {label}
+        </button>
+      </div>,
+      ...messages,
+    ];
+  });
 
   return (
     <article class="conversation" aria-label={detail.subject || strings.conversation.noSubject}>
@@ -101,29 +202,11 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
         </h1>
         <ConversationFolderChips folders={detail.folders} />
       </header>
-      <div ref={toolbarRef}>
+      <div ref={toolbarRef} class="conversation__toolbar">
         <ActionToolbar store={store} detail={detail} view={store.route.value.view as ViewKind} folders={store.folders.value} />
       </div>
       <div class="conversation__messages">
-        {collapseMessages(detail.messages).map((item) => {
-          const index = item.kind === "message" ? messageIndex++ : -1;
-          return (
-            <ConversationItemView
-              key={item.kind === "message" ? `m-${item.message.id}` : `d-${item.count}`}
-              item={item}
-              imagesSetting={imagesSetting}
-              clock={clock}
-              locale={locale}
-              timeZone={timeZone}
-              me={me}
-              messageRef={(el) => {
-                if (index >= 0) {
-                  messageRefs.current[index] = el;
-                }
-              }}
-            />
-          );
-        })}
+        {rendered}
       </div>
       <ReplyButtons store={store} messages={detail.messages} />
       <InlineReply store={store} api={deps.api} clock={clock} threadKey={threadKey} />
@@ -190,45 +273,11 @@ function ReplyButtons({ store, messages }: { readonly store: ShellStore; readonl
   );
 }
 
-/** ConversationItemView renders one expanded message or the collapsed divider. */
-function ConversationItemView(props: {
-  readonly item: ConversationItem;
-  readonly imagesSetting: "ask" | "always";
-  readonly clock: Clock;
-  readonly locale: string;
-  readonly timeZone: string;
-  readonly me: string;
-  readonly messageRef: (el: HTMLElement | null) => void;
-}): JSX.Element {
-  const { item, imagesSetting, clock, locale, timeZone, me, messageRef } = props;
-
-  if (item.kind === "divider") {
-    const label =
-      item.count === 1
-        ? `1 ${strings.conversation.oneOlderMessage}`
-        : `${item.count} ${strings.conversation.olderMessages}`;
-
-    return (
-      <p class="conversation__divider" role="separator">
-        {label}
-      </p>
-    );
-  }
-
-  return (
-    <MessageView
-      message={item.message}
-      imagesSetting={imagesSetting}
-      clock={clock}
-      locale={locale}
-      timeZone={timeZone}
-      me={me}
-      messageRef={messageRef}
-    />
-  );
-}
-
-/** MessageView renders one expanded conversation message. */
+/**
+ * MessageView renders one conversation message. The newest and unread messages
+ * render expanded; older read messages render as a one-line collapsed header
+ * whose button expands the body in place (SPEC §15.4).
+ */
 function MessageView(props: {
   readonly message: DetailMessage;
   readonly imagesSetting: "ask" | "always";
@@ -236,11 +285,20 @@ function MessageView(props: {
   readonly locale: string;
   readonly timeZone: string;
   readonly me: string;
+  readonly collapsed?: boolean;
+  readonly bodyExpanded?: boolean;
+  readonly onToggleBody?: () => void;
   readonly messageRef: (el: HTMLElement | null) => void;
 }): JSX.Element {
-  const { message, imagesSetting, clock, locale, timeZone, me, messageRef } = props;
+  const { message, imagesSetting, clock, locale, timeZone, me, collapsed = false, bodyExpanded = false, onToggleBody, messageRef } = props;
   const deps = useDeps();
-  const className = message.unread ? "conversation-message conversation-message--unread" : "conversation-message";
+  const className = [
+    "conversation-message",
+    message.unread ? "conversation-message--unread" : "",
+    collapsed && !bodyExpanded ? "conversation-message--collapsed" : "",
+  ]
+    .filter((part) => part !== "")
+    .join(" ");
   const avatar = avatarFor(message.from.name, message.from.addr);
   const recipientNames = message.to.map((p) => labelFor(p));
   const allToMe = message.to.length > 0 && message.to.every((p) => isMe(p.addr, me));
@@ -249,6 +307,29 @@ function MessageView(props: {
     : recipientNames
         .map((name, i) => (isMe(message.to[i]?.addr ?? "", me) ? strings.shell.me : name))
         .join(", ");
+  const date = <time dateTime={message.date}>{formatListDate(message.date, { now: clock.now(), locale, timeZone })}</time>;
+
+  if (collapsed && !bodyExpanded) {
+    return (
+      <section ref={messageRef} class={className} tabIndex={-1} data-unread={message.unread ? "true" : "false"}>
+        <header class="conversation-message__header">
+          <button
+            type="button"
+            class="conversation-message__toggle"
+            aria-expanded={false}
+            onClick={onToggleBody}
+          >
+            <span class={`avatar av-${avatar.tone}`} aria-hidden="true">
+              {avatar.initials}
+            </span>
+            <span class="conversation-message__from">{labelFor(message.from)}</span>
+            <span class="conversation-message__snippet">{message.snippet}</span>
+            <span class="conversation-message__date">{date}</span>
+          </button>
+        </header>
+      </section>
+    );
+  }
 
   return (
     <section ref={messageRef} class={className} tabIndex={-1} data-unread={message.unread ? "true" : "false"}>
@@ -270,7 +351,7 @@ function MessageView(props: {
           ) : null}
         </span>
         <span class="conversation-message__date">
-          <time dateTime={message.date}>{formatListDate(message.date, { now: clock.now(), locale, timeZone })}</time>
+          {date}
         </span>
         <DetailField label={strings.conversation.cc} participants={message.cc} />
         {message.replyTo !== "" ? (

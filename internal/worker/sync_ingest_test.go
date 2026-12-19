@@ -324,6 +324,53 @@ func TestSyncDerivesAttachmentParts(t *testing.T) {
 	if attachment.Inline {
 		t.Error("attachment marked inline, want attachment")
 	}
+
+	// The plain-text body part is not an attachment and must not be listed.
+	for _, p := range parts {
+		if p.Filename == "" && !p.Inline {
+			t.Errorf("body part %q (%s) listed as an attachment: %+v", p.Part, p.ContentType, p)
+		}
+	}
+}
+
+// TestPartsFromBodyKeepsOnlyAttachmentParts proves body sections and multipart
+// containers are excluded from the attachment listing, a cid inline part is
+// kept for HTML resolution, and an inline part without a Content-ID stays
+// listable so it can be saved.
+func TestPartsFromBodyKeepsOnlyAttachmentParts(t *testing.T) {
+	t.Parallel()
+
+	parts, hasAttachment := partsFromBody(&imapc.BodyStructure{
+		MediaType: "multipart/mixed",
+		Parts: []imapc.BodyPart{
+			{Path: nil, MediaType: "multipart/mixed"},
+			{Path: []int{1}, MediaType: "text/plain", Disposition: "inline"},
+			{Path: []int{2}, MediaType: "text/html", Disposition: "inline"},
+			{Path: []int{3}, MediaType: "image/png", Disposition: "inline", ContentID: "cid-1"},
+			{Path: []int{4}, MediaType: "image/png", Disposition: "inline"},
+			{Path: []int{5}, MediaType: "application/pdf", Disposition: "attachment", Filename: "report.pdf"},
+		},
+	})
+
+	if !hasAttachment {
+		t.Error("has_attachment = false, want true for report.pdf")
+	}
+
+	if len(parts) != 3 {
+		t.Fatalf("parts = %+v, want cid image, inline image, and attachment", parts)
+	}
+
+	if parts[0].Part != "3" || parts[0].ContentID != "cid-1" || !parts[0].Inline {
+		t.Errorf("first part = %+v, want the cid inline image", parts[0])
+	}
+
+	if parts[1].Part != "4" || !parts[1].Inline || parts[1].ContentID != "" {
+		t.Errorf("second part = %+v, want the listable inline image", parts[1])
+	}
+
+	if parts[2].Part != "5" || parts[2].Filename != "report.pdf" || parts[2].Inline {
+		t.Errorf("third part = %+v, want the attachment", parts[2])
+	}
 }
 
 // TestSyncSecondPassIsNoOp proves a second trigger on unchanged mail re-ingests

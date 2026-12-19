@@ -575,9 +575,10 @@ func canonicalSystemFlag(flag string) string {
 }
 
 // partsFromBody derives a message's part listing and has_attachment from its
-// body structure (SPEC §9.2). A part is an attachment when it has a filename or
-// an "attachment" disposition; multipart containers and a plain text body are
-// not.
+// body structure (SPEC §9.2). The listing is the attachment set the reader can
+// offer: a part with a filename or an attachment/inline disposition, excluding
+// the body sections and multipart containers. Inline parts keep their
+// Content-ID so cid: references can still be resolved.
 func partsFromBody(bs *imapc.BodyStructure) ([]store.Part, bool) {
 	if bs == nil {
 		return nil, false
@@ -589,14 +590,21 @@ func partsFromBody(bs *imapc.BodyStructure) ([]store.Part, bool) {
 	)
 
 	for _, p := range bs.Parts {
-		if len(p.Path) == 0 && strings.HasPrefix(p.MediaType, "multipart/") {
+		if strings.HasPrefix(p.MediaType, "multipart/") {
 			continue
 		}
 
 		partID := partPath(p.Path)
 
-		attachment := p.Disposition == "attachment" || p.Filename != ""
-		inline := p.Disposition == "inline" || (p.ContentID != "" && !attachment)
+		disposition := strings.ToLower(strings.TrimSpace(p.Disposition))
+		filename := strings.TrimSpace(p.Filename)
+		attachment := disposition == "attachment" || filename != ""
+		bodyText := !attachment && (p.MediaType == "text/plain" || p.MediaType == "text/html")
+		inline := !bodyText && (disposition == "inline" || (p.ContentID != "" && !attachment))
+
+		if !attachment && !inline {
+			continue
+		}
 
 		if attachment && !inline {
 			hasAttach = true
@@ -604,7 +612,7 @@ func partsFromBody(bs *imapc.BodyStructure) ([]store.Part, bool) {
 
 		parts = append(parts, store.Part{
 			Part:        partID,
-			Filename:    p.Filename,
+			Filename:    filename,
 			ContentType: p.MediaType,
 			Size:        int64(p.Size),
 			ContentID:   p.ContentID,

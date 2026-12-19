@@ -1150,10 +1150,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     return resolved === undefined ? base : { ...base, folder: resolved };
   };
 
-  const loadDetail = async (current: Route, useCache: boolean): Promise<void> => {
+  const loadDetail = async (current: Route, useCache: boolean): Promise<ThreadDetail | null> => {
     const key = current.threadKey;
     if (key === undefined) {
-      return;
+      return null;
     }
 
     const query = detailQueryFor(current);
@@ -1167,7 +1167,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     if (cached !== undefined) {
       detailState.value = { kind: "ready", detail: cached };
       if (!prefetchedDetails.has(cacheKey)) {
-        return;
+        return null;
       }
     } else {
       detailState.value = { kind: "loading" };
@@ -1178,7 +1178,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     try {
       const detail = await deps.api.thread(key, query);
       if (generation !== gen) {
-        return;
+        return null;
       }
 
       // 029 answers a merged/renamed key with the conversation's canonical key.
@@ -1204,12 +1204,14 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       }
 
       detailState.value = { kind: "ready", detail };
+      return detail;
     } catch (err) {
       if (generation !== gen) {
-        return;
+        return null;
       }
 
       handleDetailError(err);
+      return null;
     }
   };
 
@@ -1362,7 +1364,18 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
 
     if (next.threadKey !== undefined) {
-      await loadDetail(next, useCache);
+      const opened = await loadDetail(next, useCache);
+      // Opening a conversation marks it read through the normal action path,
+      // once per navigation. A prefetch, refresh or failed load never reaches
+      // here with a ready detail, and a later Mark unread is not undone by a
+      // re-render because this runs only for the navigation itself.
+      if (opened !== null && opened.unread) {
+        void performAction({
+          op: "mark_read",
+          ...baseRequest(route.value, folders.value, [opened.key]),
+        });
+      }
+
       return;
     }
 
@@ -1462,7 +1475,6 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       req.op === "delete" ||
       req.op === "delete_forever" ||
       req.op === "move" ||
-      req.op === "report_spam" ||
       req.op === "not_spam" ||
       req.op === "empty_trash" ||
       req.op === "empty_junk";
@@ -1507,7 +1519,17 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       const messages = detail.detail.messages.map((m) =>
         starred === undefined && unread === undefined ? m : { ...m, starred: starred ?? m.starred, unread: unread ?? m.unread },
       );
-      detailState.value = { kind: "ready", detail: { ...detail.detail, messages } };
+      const next: ThreadDetail = {
+        ...detail.detail,
+        messages,
+        unread: unread === undefined ? detail.detail.unread : messages.some((m) => m.unread),
+      };
+      detailState.value = { kind: "ready", detail: next };
+      for (const [key, cached] of detailCache) {
+        if (cached.key === detail.detail.key) {
+          detailCache.set(key, next);
+        }
+      }
     }
   };
 
@@ -2299,8 +2321,6 @@ function actionDoneLabel(op: ActionRequest["op"]): string {
     case "empty_trash":
     case "empty_junk":
       return strings.actions.emptied;
-    case "report_spam":
-      return strings.actions.reportedSpam;
     case "not_spam":
       return strings.actions.notSpam;
     case "star":

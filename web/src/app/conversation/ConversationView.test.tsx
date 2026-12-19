@@ -116,9 +116,29 @@ describe("ConversationView", () => {
 
     await waitFor(() => expect(navigation.path()).toBe("/inbox/k1"));
     expect((await screen.findAllByText("Hello there")).length).toBeGreaterThan(0);
+    await waitFor(() => expect(screen.getByRole("button", { name: strings.conversation.markUnread })).toBeTruthy());
+    expect(screen.queryByRole("button", { name: strings.actions.markRead })).toBeNull();
+    expect(screen.getByRole("toolbar", { name: strings.actions.toolbarLabel }).parentElement?.className).toContain(
+      "conversation__toolbar",
+    );
+    await waitFor(() =>
+      expect(api.actionCalls()).toContainEqual(expect.objectContaining({ op: "mark_read", threads: ["k1"] })),
+    );
 
     // Only the newest and unread message bodies load; the older read one folds.
-    await waitFor(() => expect(screen.getByRole("separator").textContent).toContain("1 older message"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "1 older message" })).toBeTruthy());
+
+    // Expanding the run shows the older message's collapsed row, and expanding
+    // that row mounts its body in place.
+    const expandRun = screen.getByRole("button", { name: "1 older message" });
+    await userEvent.click(expandRun);
+    expect(expandRun.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("old")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Ann/ })).toBeTruthy();
+
+    const olderRow = screen.getByRole("button", { name: /^Ann/ });
+    await userEvent.click(olderRow);
+    await waitFor(() => expect(screen.getAllByTitle(strings.message.iframeTitle)).toHaveLength(2));
 
     const back = screen.getByRole("button", { name: strings.conversation.back });
     await userEvent.click(back);
@@ -151,5 +171,35 @@ describe("ConversationView", () => {
     renderApp({ api, signedIn: true, path: "/inbox/missing" });
 
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("does not exist"));
+  });
+
+  it("expands older messages as a native button and resets the state on navigation", async () => {
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", inbox([threadRow("k1", "Hello there"), threadRow("k2", "Another thread")]))
+      .onThreadDetail("k1", detail("k1"))
+      .onThreadDetail("k2", detail("k2", { subject: "Another thread" }));
+
+    const { navigation } = renderApp({ api, signedIn: true, path: "/inbox" });
+
+    await userEvent.click(await screen.findByText("Hello there"));
+    await waitFor(() => expect(navigation.path()).toBe("/inbox/k1"));
+
+    const expandRun = await screen.findByRole("button", { name: "1 older message" });
+    expect(expandRun.tagName).toBe("BUTTON");
+    await userEvent.click(expandRun);
+    await waitFor(() => expect(expandRun.getAttribute("aria-expanded")).toBe("true"));
+    expect(screen.getByText("old")).toBeTruthy();
+
+    await userEvent.click(screen.getByRole("button", { name: strings.conversation.back }));
+    const other = await screen.findByText("Another thread");
+    await userEvent.click(other);
+    await waitFor(() => expect(navigation.path()).toBe("/inbox/k2"));
+
+    await waitFor(() => {
+      const run = screen.getByRole("button", { name: "1 older message" });
+      expect(run.getAttribute("aria-expanded")).toBe("false");
+    });
   });
 });

@@ -38,7 +38,6 @@ describe("dispatcher single keys", () => {
       [key("e"), "archive"],
       [key("y"), "archive"],
       [key("#"), "delete"],
-      [key("!"), "reportSpam"],
       [key("s"), "star"],
       [key("x"), "select"],
       [key("z"), "undo"],
@@ -65,6 +64,12 @@ describe("dispatcher single keys", () => {
 
   it("yields nothing and does not preventDefault for an unbound key", () => {
     const result = dispatch(null, key("q"), ctx());
+    expect(result.command).toBeNull();
+    expect(result.preventDefault).toBe(false);
+  });
+
+  it("leaves the former report-spam shortcut unbound", () => {
+    const result = dispatch(null, key("!"), ctx());
     expect(result.command).toBeNull();
     expect(result.preventDefault).toBe(false);
   });

@@ -315,6 +315,18 @@ describe("list toolbar (034)", () => {
     );
   });
 
+  it("does not offer Report spam for a selection", async () => {
+    const user = userEvent.setup({ delay: null });
+    app(new FakeApi().onSession(session).onFolders(folders).onThreads("inbox", page([thread("a", "Alpha")])));
+
+    const toolbar = await screen.findByRole("toolbar", { name: strings.shell.listLabel });
+    await user.click(within(toolbar).getByRole("button", { name: strings.shell.selectLabel }));
+    await user.click(screen.getByRole("menuitem", { name: strings.shell.selectAll }));
+    await screen.findByText(strings.shell.selectionCount.replace("{count}", "1"));
+
+    expect(within(toolbar).queryByRole("button", { name: "Report spam" })).toBeNull();
+  });
+
   it("Clear empties the selection", async () => {
     const user = userEvent.setup({ delay: null });
     app(new FakeApi().onSession(session).onFolders(folders).onThreads("inbox", page([thread("a", "Alpha"), thread("b", "Beta")])));
