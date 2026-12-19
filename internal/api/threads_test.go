@@ -475,11 +475,12 @@ func TestThreadsSizeFallsBackToSetting(t *testing.T) {
 	}
 }
 
-// TestThreadsListSchedulesPrefetchForUnreadMessages proves a list load enqueues
-// a background prefetch for the unread messages visible on the page, and never
-// for read rows (velo-qin). The job is enqueued off the request path, so the
-// response still answers 200 before the worker fetches anything.
-func TestThreadsListSchedulesPrefetchForUnreadMessages(t *testing.T) {
+// TestThreadsListSchedulesPrefetchForUncachedMessages proves a list load
+// enqueues a prefetch for every uncached message visible on the page, read or
+// unread, and skips cached full/text bodies (velo-39k). The job is enqueued off
+// the request path, so the response still answers 200 before the worker fetches
+// anything.
+func TestThreadsListSchedulesPrefetchForUncachedMessages(t *testing.T) {
 	t.Parallel()
 
 	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
@@ -488,7 +489,9 @@ func TestThreadsListSchedulesPrefetchForUnreadMessages(t *testing.T) {
 
 	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
 	unreadID := seedDetailAPIMessage(t, c, inbox, 1, "u1@test", "Unread", nil, "none", 0)
-	readID := seedDetailAPIMessage(t, c, inbox, 2, "r1@test", "Read", []string{"\\Seen"}, "full", 0)
+	_ = seedDetailAPIMessage(t, c, inbox, 2, "r1@test", "Cached full", []string{"\\Seen"}, "full", 0)
+	readUncachedID := seedDetailAPIMessage(t, c, inbox, 3, "r2@test", "Read uncached", []string{"\\Seen"}, "none", 0)
+	_ = seedDetailAPIMessage(t, c, inbox, 4, "t1@test", "Cached text", nil, "text", 0)
 
 	rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=inbox", "", nil)
 	if rec.Code != http.StatusOK {
@@ -508,15 +511,15 @@ func TestThreadsListSchedulesPrefetchForUnreadMessages(t *testing.T) {
 		t.Fatalf("no prefetch job enqueued: %+v", jobs)
 	}
 
-	if len(prefetch.MessageIDs) != 1 || prefetch.MessageIDs[0] != unreadID {
-		t.Errorf("prefetch ids = %v, want only unread row %d (not read row %d)",
-			prefetch.MessageIDs, unreadID, readID)
+	want := []int64{readUncachedID, unreadID}
+	if len(prefetch.MessageIDs) != len(want) || prefetch.MessageIDs[0] != want[0] || prefetch.MessageIDs[1] != want[1] {
+		t.Errorf("prefetch ids = %v, want %v (uncached only, newest first)", prefetch.MessageIDs, want)
 	}
 }
 
 // TestThreadsDraftsSchedulesPrefetchForVisibleDrafts proves opening Drafts
-// prefetches every visible draft row, including seen ones, so opening a draft is
-// immediate (velo-c25).
+// prefetches every visible uncached draft row, including seen ones, and skips
+// cached drafts, so opening a draft is immediate (velo-c25, velo-39k).
 func TestThreadsDraftsSchedulesPrefetchForVisibleDrafts(t *testing.T) {
 	t.Parallel()
 
@@ -527,6 +530,7 @@ func TestThreadsDraftsSchedulesPrefetchForVisibleDrafts(t *testing.T) {
 	drafts := seedAPIFolder(t, c, "Drafts", store.RoleDrafts)
 	first := seedDetailAPIMessage(t, c, drafts, 1, "d1@test", "Draft one", []string{"\\Seen", "\\Draft"}, "none", 0)
 	second := seedDetailAPIMessage(t, c, drafts, 2, "d2@test", "Draft two", []string{"\\Seen", "\\Draft"}, "none", 0)
+	_ = seedDetailAPIMessage(t, c, drafts, 3, "d3@test", "Draft cached", []string{"\\Seen", "\\Draft"}, "full", 0)
 
 	rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=drafts", "", nil)
 	if rec.Code != http.StatusOK {
@@ -557,5 +561,285 @@ func TestThreadsDraftsSchedulesPrefetchForVisibleDrafts(t *testing.T) {
 
 	if !got[first] || !got[second] {
 		t.Errorf("prefetch ids = %v, want %d and %d", prefetch.MessageIDs, first, second)
+	}
+}
+
+// TestThreadsConversationViewPrefetchesConversationMessages proves the
+// conversation view prefetches every uncached message of its page's
+// conversations, including read ones, and skips a cached middle message
+// (velo-39k).
+func TestThreadsConversationViewPrefetchesConversationMessages(t *testing.T) {
+	t.Parallel()
+
+	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
+	workers := &fakeWorkers{}
+	h, c := newAPITestServer(t, accounts, workers)
+
+	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+	rootID := seedDetailAPIMessage(t, c, inbox, 1, "root@test", "Conversation", nil, "none", 0)
+
+	root, err := c.Message(context.Background(), rootID)
+	if err != nil {
+		t.Fatalf("Message(root): %v", err)
+	}
+
+	_ = seedDetailAPIMessage(t, c, inbox, 2, "cached@test", "Re: Conversation", []string{"\\Seen"}, "full", *root.ThreadID)
+	replyID := seedDetailAPIMessage(t, c, inbox, 3, "reply@test", "Re: Conversation", []string{"\\Seen"}, "none", *root.ThreadID)
+
+	rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=inbox", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	jobs := waitForJobs(t, workers, 1)
+	var prefetch *worker.Job
+
+	for _, j := range jobs {
+		if j.Kind == worker.JobPrefetch {
+			prefetch = j
+		}
+	}
+
+	if prefetch == nil {
+		t.Fatalf("no prefetch job enqueued: %+v", jobs)
+	}
+
+	want := []int64{replyID, rootID}
+	if len(prefetch.MessageIDs) != len(want) || prefetch.MessageIDs[0] != want[0] || prefetch.MessageIDs[1] != want[1] {
+		t.Errorf("prefetch ids = %v, want %v (conversation messages newest first, cached skipped)", prefetch.MessageIDs, want)
+	}
+}
+
+// TestThreadsMessageViewPrefetchesFirst25Uncached proves the conversation-off
+// view prefetches at most the first page's 25 uncached messages, skipping a
+// cached row, even when the page lists more uncached messages (velo-39k).
+func TestThreadsMessageViewPrefetchesFirst25Uncached(t *testing.T) {
+	t.Parallel()
+
+	settings := store.DefaultSettings()
+	settings.ConversationView = false
+
+	accounts := &fakeAccounts{settings: settings, paths: store.NewPaths(t.TempDir())}
+	workers := &fakeWorkers{}
+	h, c := newAPITestServer(t, accounts, workers)
+
+	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+	ids := make([]int64, 0, 30)
+
+	for uid := uint32(1); uid <= 30; uid++ {
+		state := "none"
+		if uid == 30 {
+			state = "full"
+		}
+
+		ids = append(ids, seedDetailAPIMessage(t, c, inbox, uid,
+			"m"+strconv.FormatUint(uint64(uid), 10)+"@test", "Message", nil, state, 0))
+	}
+
+	rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=inbox", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	jobs := waitForJobs(t, workers, 1)
+	var prefetch *worker.Job
+
+	for _, j := range jobs {
+		if j.Kind == worker.JobPrefetch {
+			prefetch = j
+		}
+	}
+
+	if prefetch == nil {
+		t.Fatalf("no prefetch job enqueued: %+v", jobs)
+	}
+
+	if len(prefetch.MessageIDs) != 25 {
+		t.Fatalf("prefetch ids = %v (%d), want 25 uncached first-page messages", prefetch.MessageIDs, len(prefetch.MessageIDs))
+	}
+
+	// Newest order is UID 30 down to 1; UID 30 is cached, so the 25 uncached
+	// selected are UID 29 down to UID 5.
+	for i := 0; i < 25; i++ {
+		want := ids[28-i]
+		if prefetch.MessageIDs[i] != want {
+			t.Errorf("prefetch id[%d] = %d, want UID %d (%d)", i, prefetch.MessageIDs[i], 29-i, want)
+		}
+	}
+}
+
+// TestThreadsPrefetchInterleavesConversations proves the conversation view does
+// not let one long conversation consume the whole 25-message prefetch budget:
+// every visible conversation's newest message is queued first, then the long
+// thread's remaining messages (velo-39k).
+func TestThreadsPrefetchInterleavesConversations(t *testing.T) {
+	t.Parallel()
+
+	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
+	workers := &fakeWorkers{}
+	h, c := newAPITestServer(t, accounts, workers)
+
+	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+
+	// Two short conversations are created first, so the long conversation (created
+	// last) is the newest visible row by the thread id tiebreak.
+	shortOne := seedDetailAPIMessage(t, c, inbox, 1, "short1@test", "Short one", nil, "none", 0)
+	shortTwo := seedDetailAPIMessage(t, c, inbox, 2, "short2@test", "Short two", nil, "none", 0)
+
+	longRoot := seedDetailAPIMessage(t, c, inbox, 10, "long0@test", "Long", nil, "none", 0)
+
+	root, err := c.Message(context.Background(), longRoot)
+	if err != nil {
+		t.Fatalf("Message(long root): %v", err)
+	}
+
+	longIDs := []int64{longRoot}
+	for i := 1; i < 30; i++ {
+		id := seedDetailAPIMessage(t, c, inbox, uint32(10+i),
+			"long"+strconv.Itoa(i)+"@test", "Re: Long", nil, "none", *root.ThreadID)
+		longIDs = append(longIDs, id)
+	}
+
+	longNewest := longIDs[len(longIDs)-1]
+
+	rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=inbox", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	jobs := waitForJobs(t, workers, 1)
+	var prefetch *worker.Job
+
+	for _, j := range jobs {
+		if j.Kind == worker.JobPrefetch {
+			prefetch = j
+		}
+	}
+
+	if prefetch == nil {
+		t.Fatalf("no prefetch job enqueued: %+v", jobs)
+	}
+
+	if len(prefetch.MessageIDs) != 25 {
+		t.Fatalf("prefetch ids = %v (%d), want the 25-message bound", prefetch.MessageIDs, len(prefetch.MessageIDs))
+	}
+
+	// Newest message of each conversation first: long thread, then shortTwo,
+	// then shortOne (thread id descending on the identical seed dates).
+	wantHead := []int64{longNewest, shortTwo, shortOne}
+	for i, want := range wantHead {
+		if prefetch.MessageIDs[i] != want {
+			t.Errorf("prefetch id[%d] = %d, want %d (%v)", i, prefetch.MessageIDs[i], want, wantHead)
+		}
+	}
+
+	// The remaining 22 slots are the long conversation's next-newest messages.
+	for i := 0; i < 22; i++ {
+		want := longIDs[len(longIDs)-2-i]
+		if prefetch.MessageIDs[3+i] != want {
+			t.Errorf("prefetch id[%d] = %d, want long-thread message %d", 3+i, prefetch.MessageIDs[3+i], want)
+		}
+	}
+}
+
+// TestThreadsEveryViewSchedulesPrefetchForUncachedMessages proves every list
+// view, not only Inbox and Drafts, asks the worker to prefetch its page's
+// uncached message bodies (velo-39k).
+func TestThreadsEveryViewSchedulesPrefetchForUncachedMessages(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		seed func(t *testing.T, c *store.Cache) (target string, messageID int64)
+	}{
+		{
+			name: "starred",
+			seed: func(t *testing.T, c *store.Cache) (string, int64) {
+				inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+				id := seedDetailAPIMessage(t, c, inbox, 1, "star@test", "Starred", []string{"\\Flagged"}, "none", 0)
+
+				return "/api/threads?view=starred", id
+			},
+		},
+		{
+			name: "all",
+			seed: func(t *testing.T, c *store.Cache) (string, int64) {
+				inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+				id := seedDetailAPIMessage(t, c, inbox, 1, "all@test", "All", nil, "none", 0)
+
+				return "/api/threads?view=all", id
+			},
+		},
+		{
+			name: "sent",
+			seed: func(t *testing.T, c *store.Cache) (string, int64) {
+				sent := seedAPIFolder(t, c, "Sent", store.RoleSent)
+				id := seedDetailAPIMessage(t, c, sent, 1, "sent@test", "Sent", []string{"\\Seen"}, "none", 0)
+
+				return "/api/threads?view=sent", id
+			},
+		},
+		{
+			name: "spam",
+			seed: func(t *testing.T, c *store.Cache) (string, int64) {
+				junk := seedAPIFolder(t, c, "Junk", store.RoleJunk)
+				id := seedDetailAPIMessage(t, c, junk, 1, "spam@test", "Spam", nil, "none", 0)
+
+				return "/api/threads?view=spam", id
+			},
+		},
+		{
+			name: "trash",
+			seed: func(t *testing.T, c *store.Cache) (string, int64) {
+				trash := seedAPIFolder(t, c, "Trash", store.RoleTrash)
+				id := seedDetailAPIMessage(t, c, trash, 1, "trash@test", "Trash", nil, "none", 0)
+
+				return "/api/threads?view=trash", id
+			},
+		},
+		{
+			name: "folder",
+			seed: func(t *testing.T, c *store.Cache) (string, int64) {
+				archive := seedAPIFolder(t, c, "Archive", store.RoleArchive)
+				id := seedDetailAPIMessage(t, c, archive, 1, "folder@test", "Folder", nil, "none", 0)
+
+				return "/api/threads?view=folder&folder=" + strconv.FormatInt(archive.ID, 10), id
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
+			workers := &fakeWorkers{}
+			h, c := newAPITestServer(t, accounts, workers)
+
+			target, messageID := tc.seed(t, c)
+
+			rec := authedRequest(t, h, http.MethodGet, target, "", nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+			}
+
+			jobs := waitForJobs(t, workers, 1)
+			var prefetch *worker.Job
+
+			for _, j := range jobs {
+				if j.Kind == worker.JobPrefetch {
+					prefetch = j
+				}
+			}
+
+			if prefetch == nil {
+				t.Fatalf("no prefetch job enqueued: %+v", jobs)
+			}
+
+			if len(prefetch.MessageIDs) != 1 || prefetch.MessageIDs[0] != messageID {
+				t.Errorf("prefetch ids = %v, want [%d]", prefetch.MessageIDs, messageID)
+			}
+		})
 	}
 }

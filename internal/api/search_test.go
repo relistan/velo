@@ -200,6 +200,43 @@ func TestSearchViewSubmitsOnePass(t *testing.T) {
 	}
 }
 
+// TestSearchViewSchedulesPrefetchForUncachedHit proves the search view also
+// prefetches its first-page uncached message bodies ahead of background sync,
+// like every other view (velo-39k). It uses a header-only query so no server
+// search pass is submitted and the prefetch job is the only job enqueued.
+func TestSearchViewSchedulesPrefetchForUncachedHit(t *testing.T) {
+	t.Parallel()
+
+	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
+	workers := &fakeWorkers{}
+	h, c := newAPITestServer(t, accounts, workers)
+
+	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+	id := seedDetailAPIMessage(t, c, inbox, 1, "hit@test", "Search hit", nil, "none", 0)
+
+	rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=search&q=is%3Aunread", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	jobs := waitForJobs(t, workers, 1)
+	var prefetch *worker.Job
+
+	for _, j := range jobs {
+		if j.Kind == worker.JobPrefetch {
+			prefetch = j
+		}
+	}
+
+	if prefetch == nil {
+		t.Fatalf("no prefetch job enqueued: %+v", jobs)
+	}
+
+	if len(prefetch.MessageIDs) != 1 || prefetch.MessageIDs[0] != id {
+		t.Errorf("prefetch ids = %v, want the uncached search hit %d", prefetch.MessageIDs, id)
+	}
+}
+
 // seedSearchRow ingests one message with a subject for a search handler test.
 func seedSearchRow(t *testing.T, c *store.Cache, folder store.CachedFolder, messageID, subject string, uid uint32) {
 	t.Helper()

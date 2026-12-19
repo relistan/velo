@@ -111,6 +111,12 @@ type worker struct {
 	prefetch     *prefetchQueue
 	prefetchWake chan struct{}
 
+	// syncCheckpoint is the active sync pass's yield hook (velo-39k), set only
+	// while syncPassWith runs on the loop goroutine. Sync calls yieldSync before
+	// each IMAP command so pending user work preempts the pass at command
+	// boundaries without a second connection.
+	syncCheckpoint func()
+
 	// unselectable holds the folders the server lists but will not open: the
 	// \Noselect and \NonExistent containers (Gmail's "[Gmail]") and any folder a
 	// STATUS or SELECT found missing. syncFolders rebuilds it every pass, on the
@@ -370,6 +376,15 @@ func (w *worker) run() {
 			continue
 		}
 
+		// Prefetch is user-initiated work for the visible page: fetch it ahead
+		// of any background sync pass (velo-39k). The on-open body path stores
+		// it without marking it read.
+		if w.runNextPrefetch() {
+			w.markActivity()
+
+			continue
+		}
+
 		if st.pendingSync && (st.nextRetry.IsZero() || !now.Before(st.nextRetry)) {
 			err := w.syncOnce(w.ctx, pool)
 			w.notify(err)
@@ -398,15 +413,6 @@ func (w *worker) run() {
 
 				w.log.Warn("worker: sync failed", "user_hash", w.hash, "error", err)
 			}
-
-			continue
-		}
-
-		// Prefetch is the lowest priority: run one queued body only once user
-		// jobs, sends and any due sync pass have had their turn (velo-c25,
-		// velo-qin). The on-open path fetches it without marking it read.
-		if w.runNextPrefetch() {
-			w.markActivity()
 
 			continue
 		}
@@ -488,13 +494,43 @@ func (w *worker) drainJobs() bool {
 	}
 }
 
-// drainJobsDuringSync is the sync-pass checkpoint (016 §2.7): it runs any queued
-// job between fetch/backfill windows so an on-open body fetch is not stuck
-// behind a long backfill pass. It runs on the loop goroutine (syncOnly is
-// called from the loop), so it never races drainJobs; a fetch-body job still
-// runs on the foreground lane, only its scheduling moves.
+// drainJobsDuringSync is the sync-pass checkpoint (016 §2.7, velo-39k): it runs
+// any queued user job and pending prefetch bodies between sync commands so an
+// on-open body fetch or visible-page prefetch is never stuck behind a long
+// background pass. It runs on the loop goroutine (syncOnce is called from the
+// loop), so it never races drainJobs or the prefetch queue; the fetches still
+// run on the foreground lane, only their scheduling moves.
 func (w *worker) drainJobsDuringSync() {
-	_ = w.drainJobs()
+	for {
+		didWork := w.drainJobs()
+
+		if w.runNextPrefetch() {
+			didWork = true
+		}
+
+		if !didWork {
+			return
+		}
+
+		w.markActivity()
+	}
+}
+
+// yieldSync runs the active sync pass's checkpoint before the next sync IMAP
+// command when user work (a queued job or prefetched body) is pending, so user
+// work preempts the pass at command boundaries (velo-39k). With nothing
+// pending it does nothing, so a sync pass with no user work has no checkpoint
+// overhead.
+func (w *worker) yieldSync() {
+	if w.syncCheckpoint == nil {
+		return
+	}
+
+	if len(w.jobs) == 0 && (w.prefetch == nil || w.prefetch.len() == 0) {
+		return
+	}
+
+	w.syncCheckpoint()
 }
 
 // wake is what ended a wait.

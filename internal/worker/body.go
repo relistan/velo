@@ -29,6 +29,10 @@ const maxRawMessageBytes = 2 << 20 // 2 MiB
 // cancelled: runJob writes the reply, and nothing here reads the request
 // context's deadline beyond the IMAP call itself.
 func (w *worker) fetchBody(ctx context.Context, messageID int64) JobResult {
+	// Opening a message whose body is still queued promotes it ahead of older
+	// prefetch work (velo-39k).
+	w.promotePrefetch(messageID)
+
 	msg, err := w.cache.Message(ctx, messageID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -314,6 +318,8 @@ func (w *worker) attachmentCap() int64 {
 // (or the whole raw message when part is empty), returning the decoded bytes on
 // the reply. Over-cap and vanished-message cases map to the closed sentinels.
 func (w *worker) fetchPart(ctx context.Context, messageID int64, part string) JobResult {
+	w.promotePrefetch(messageID)
+
 	msg, err := w.cache.Message(ctx, messageID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

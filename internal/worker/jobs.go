@@ -84,9 +84,10 @@ const (
 	// the foreground lane, ingesting and text-storing unknown hits, then
 	// publishing `search_more` (029, SPEC §11.2).
 	JobSearch
-	// JobPrefetch queues a bounded, cancelling set of message bodies to fetch in
-	// the background for the visible list page or the Drafts folder
-	// (velo-c25, velo-qin). It never marks anything read.
+	// JobPrefetch queues a bounded, cancelling set of message bodies to fetch for
+	// the visible list page (up to its first 25 uncached messages) ahead of
+	// background sync (velo-c25, velo-qin, velo-39k). It never marks anything
+	// read.
 	JobPrefetch
 )
 
@@ -275,8 +276,9 @@ func NewSearchJob(query string) *Job {
 }
 
 // NewPrefetchJob builds a prefetch request for the given message row ids
-// (velo-c25, velo-qin). The worker replaces its pending prefetch set with them,
-// so a later page or folder cancels the previous view's outstanding work.
+// (velo-c25, velo-qin, velo-39k). The worker replaces its pending prefetch set
+// with the uncached ids, so a later page or folder cancels the previous view's
+// outstanding work.
 func NewPrefetchJob(ids []int64) *Job {
 	j := newJob(JobPrefetch)
 	j.MessageIDs = append([]int64(nil), ids...)
