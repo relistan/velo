@@ -1,5 +1,5 @@
 import { expect, test } from "../fixtures";
-import { signIn } from "../helpers";
+import { openFolders, signIn } from "../helpers";
 import { strings } from "../../web/src/app/strings";
 
 // Folder-management journeys (TESTING §12.6, SPEC §8.2, §19): create, rename,
@@ -22,12 +22,14 @@ test.describe("folders", () => {
     await dialog.getByRole("button", { name: strings.shell.newFolder }).click();
 
     await expect(page.getByRole("status").filter({ hasText: strings.shell.folderCreated })).toBeVisible();
+    await openFolders(page);
     await expect(page.getByRole("link", { name: "Projects", exact: true })).toBeVisible();
   });
 
   test("renames the open folder", async ({ page, velo }) => {
     await signIn(page, velo);
     // Open the seeded Bulk folder so the rename/delete actions target it.
+    await openFolders(page);
     await page.getByRole("link", { name: "Bulk", exact: true }).click();
     await expect(page.getByRole("grid", { name: strings.shell.listLabel })).toContainText("Bulk message 01");
 
@@ -48,6 +50,7 @@ test.describe("folders", () => {
     const create = page.getByRole("dialog", { name: strings.shell.foldersActions });
     await create.getByRole("textbox").fill("Scratch");
     await create.getByRole("button", { name: strings.shell.newFolder }).click();
+    await openFolders(page);
     await page.getByRole("link", { name: "Scratch", exact: true }).click();
 
     const deleteMenu = await openFolderActions(page);
@@ -57,12 +60,14 @@ test.describe("folders", () => {
     await confirm.getByRole("button", { name: strings.shell.deleteFolder }).click();
 
     await expect(page.getByRole("status").filter({ hasText: strings.shell.folderDeleted })).toBeVisible();
+    await openFolders(page);
     await expect(page.getByRole("link", { name: "Scratch", exact: true })).toHaveCount(0);
   });
 
   test("names the count and deletes nothing before a non-empty folder is confirmed", async ({ page, velo }) => {
     await signIn(page, velo);
     // Bulk carries 30 seeded messages.
+    await openFolders(page);
     await page.getByRole("link", { name: "Bulk", exact: true }).click();
     await expect(page.getByRole("grid", { name: strings.shell.listLabel })).toContainText("Bulk message 01");
 
@@ -83,6 +88,7 @@ test.describe("folders", () => {
     await expect.poll(() => prompt).toBe(strings.shell.deleteFolderNonEmptyConfirm.replace("{count}", "30"));
 
     // Nothing was deleted: the folder and its mail are still there.
+    await openFolders(page);
     await page.getByRole("link", { name: "Bulk", exact: true }).click();
     await expect(page.getByRole("grid", { name: strings.shell.listLabel })).toContainText("Bulk message 01");
   });

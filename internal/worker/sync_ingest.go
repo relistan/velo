@@ -67,6 +67,10 @@ func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoin
 	idx := newStoreIndex(ctx, w.cache)
 	now := w.cfg.Clock.Now()
 
+	w.logSyncStart(len(ordered))
+
+	ingested := 0
+
 	tracker := newPassTracker()
 	tracker.markCounterChanges(before, folders)
 	w.passChanges = tracker
@@ -76,7 +80,14 @@ func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoin
 
 	first := !w.synced
 	if first {
-		w.publishSync("syncing", 0, len(ordered))
+		total := 0
+		for _, f := range ordered {
+			total += f.Total
+		}
+
+		w.syncTotal = total
+		w.syncDone = 0
+		w.publishSync("syncing", folderNameOf(ordered, 0), 0, total)
 	}
 
 	// Steps 3–4 per folder, inbox-first: resync the already-known messages
@@ -89,15 +100,30 @@ func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoin
 		}
 
 		if err := w.resyncFolder(ctx, sess, f, baseline[f.ID]); err != nil {
+			w.logSyncFolderFailed(f.Name, err)
+
 			return err
 		}
 
 		if err := w.ingestNew(ctx, sess, f, idx, now, checkpoint); err != nil {
+			w.logSyncFolderFailed(f.Name, err)
+
 			return err
 		}
 
-		if first {
-			w.publishSync("syncing", i+1, len(ordered))
+		if cached, cerr := w.cache.CountFolderMessages(ctx, f.ID); cerr == nil {
+			ingested += cached
+			w.logSyncFolder(f, cached)
+
+			if first {
+				w.syncDone += cached
+				next := f.Name
+				if i+1 < len(ordered) {
+					next = ordered[i+1].Name
+				}
+
+				w.publishSync("syncing", next, w.syncDone, w.syncTotal)
+			}
 		}
 	}
 
@@ -108,15 +134,19 @@ func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoin
 		}
 
 		if err := w.ingestBackfill(ctx, sess, f, idx, now, checkpoint); err != nil {
+			w.logSyncFolderFailed(f.Name, err)
+
 			return err
 		}
 	}
 
 	w.synced = true
 
+	w.logSyncDone(len(ordered), ingested)
+
 	// Publish once on success, never per message (plan §2).
 	if first {
-		w.publishSync("done", len(ordered), len(ordered))
+		w.publishSync("done", "", w.syncTotal, w.syncTotal)
 	}
 
 	w.publishCounts(ctx)
@@ -154,6 +184,15 @@ func orderFolders(folders []store.CachedFolder) []store.CachedFolder {
 	})
 
 	return out
+}
+
+// folderNameOf returns the name of the folder at index i, or "" when empty.
+func folderNameOf(folders []store.CachedFolder, i int) string {
+	if i < 0 || i >= len(folders) {
+		return ""
+	}
+
+	return folders[i].Name
 }
 
 // ingestNew fetches the headers above a folder's highest cached UID. On a
@@ -372,10 +411,70 @@ func (w *worker) selectFolder(ctx context.Context, sess imapc.Session, folder st
 	return sel, true, nil
 }
 
+// redialer is a session that can replace itself after a malformed server
+// response tears the connection down (velo-4og). syncOnce's redialSession
+// implements it; a test can supply one to prove the recovery path.
+type redialer interface {
+	redial(ctx context.Context) error
+}
+
 // fetchAndIngest fetches one inclusive UID window, sorts it newest-first and
 // ingests each message. It checks ctx between windows at the caller.
+//
+// A BODYSTRUCTURE the server sends in a shape go-imap cannot parse (a NIL where
+// the grammar requires a list) kills the connection inside the library. That
+// must not fail the whole sync: the window falls back to a header-only fetch
+// plus one BODYSTRUCTURE per message, and any structure that still cannot be
+// parsed is logged once and ingested with a minimal (nil) structure (velo-4og).
 func (w *worker) fetchAndIngest(ctx context.Context, sess imapc.Session, folder store.CachedFolder, idx *storeIndex, start, stop uint32, now time.Time) error {
 	msgs, err := sess.Fetch(ctx, imapc.RangeUIDs(imapc.UID(start), imapc.UID(stop)), headerFetchOptions())
+	if err != nil {
+		if errors.Is(err, imapc.ErrFolderNotFound) {
+			return nil
+		}
+
+		if errors.Is(err, imapc.ErrMalformedResponse) {
+			return w.fetchAndIngestResilient(ctx, sess, folder, idx, start, stop, now)
+		}
+
+		return err
+	}
+
+	return w.ingestWindow(ctx, folder, idx, msgs, now)
+}
+
+// ingestWindow sorts a fetched window newest-first and ingests each message.
+func (w *worker) ingestWindow(ctx context.Context, folder store.CachedFolder, idx *storeIndex, msgs []imapc.Message, now time.Time) error {
+	sort.SliceStable(msgs, func(i, j int) bool { return msgs[i].UID > msgs[j].UID })
+
+	for _, msg := range msgs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		if err := w.ingestOne(ctx, folder, idx, msg, now); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// fetchAndIngestResilient is the fallback for a window whose bulk
+// BODYSTRUCTURE decode failed: redial, re-select, then fetch headers without a
+// structure and each message's structure individually. A message whose
+// structure still cannot be parsed is logged (UID, folder, error; never content)
+// and ingested with a nil structure so the pass continues and the cursor moves
+// past it.
+func (w *worker) fetchAndIngestResilient(ctx context.Context, sess imapc.Session, folder store.CachedFolder, idx *storeIndex, start, stop uint32, now time.Time) error {
+	if err := w.recoverSession(ctx, sess, folder); err != nil {
+		return err
+	}
+
+	opts := headerFetchOptions()
+	opts.BodyStructure = false
+
+	msgs, err := sess.Fetch(ctx, imapc.RangeUIDs(imapc.UID(start), imapc.UID(stop)), opts)
 	if err != nil {
 		if errors.Is(err, imapc.ErrFolderNotFound) {
 			return nil
@@ -391,9 +490,69 @@ func (w *worker) fetchAndIngest(ctx context.Context, sess imapc.Session, folder 
 			return err
 		}
 
+		body, berr := w.fetchOneStructure(ctx, sess, folder, msg.UID)
+		if berr != nil {
+			if !errors.Is(berr, imapc.ErrMalformedResponse) {
+				if errors.Is(berr, imapc.ErrFolderNotFound) {
+					return nil
+				}
+
+				return berr
+			}
+
+			w.log.Warn("worker: body structure unparseable", "user_hash", w.hash,
+				"folder", folder.Name, "uid", uint32(msg.UID), "error", berr)
+
+			if rerr := w.recoverSession(ctx, sess, folder); rerr != nil {
+				return rerr
+			}
+		}
+
+		msg.Body = body
+
 		if err := w.ingestOne(ctx, folder, idx, msg, now); err != nil {
 			return err
 		}
+	}
+
+	return nil
+}
+
+// fetchOneStructure fetches one message's BODYSTRUCTURE.
+func (w *worker) fetchOneStructure(ctx context.Context, sess imapc.Session, folder store.CachedFolder, uid imapc.UID) (*imapc.BodyStructure, error) {
+	msgs, err := sess.Fetch(ctx, imapc.UIDs(uid), &imapc.FetchOptions{BodyStructure: true})
+	if err != nil {
+		return nil, err
+	}
+
+	if len(msgs) != 1 {
+		return nil, nil
+	}
+
+	return msgs[0].Body, nil
+}
+
+// recoverSession swaps a dead connection for a fresh one and re-selects folder.
+// A session without redial support (a test fake) cannot recover, so the caller's
+// malformed error is surfaced by redial itself returning nil only when the
+// session can be replaced.
+func (w *worker) recoverSession(ctx context.Context, sess imapc.Session, folder store.CachedFolder) error {
+	r, ok := sess.(redialer)
+	if !ok {
+		return imapc.ErrMalformedResponse
+	}
+
+	if err := r.redial(ctx); err != nil {
+		return err
+	}
+
+	_, selected, err := w.selectFolder(ctx, sess, folder)
+	if err != nil {
+		return err
+	}
+
+	if !selected {
+		return imapc.ErrFolderNotFound
 	}
 
 	return nil
@@ -575,9 +734,10 @@ func canonicalSystemFlag(flag string) string {
 }
 
 // partsFromBody derives a message's part listing and has_attachment from its
-// body structure (SPEC §9.2). A part is an attachment when it has a filename or
-// an "attachment" disposition; multipart containers and a plain text body are
-// not.
+// body structure (SPEC §9.2). The listing is the attachment set the reader can
+// offer: a part with a filename or an attachment/inline disposition, excluding
+// the body sections and multipart containers. Inline parts keep their
+// Content-ID so cid: references can still be resolved.
 func partsFromBody(bs *imapc.BodyStructure) ([]store.Part, bool) {
 	if bs == nil {
 		return nil, false
@@ -589,14 +749,21 @@ func partsFromBody(bs *imapc.BodyStructure) ([]store.Part, bool) {
 	)
 
 	for _, p := range bs.Parts {
-		if len(p.Path) == 0 && strings.HasPrefix(p.MediaType, "multipart/") {
+		if strings.HasPrefix(p.MediaType, "multipart/") {
 			continue
 		}
 
 		partID := partPath(p.Path)
 
-		attachment := p.Disposition == "attachment" || p.Filename != ""
-		inline := p.Disposition == "inline" || (p.ContentID != "" && !attachment)
+		disposition := strings.ToLower(strings.TrimSpace(p.Disposition))
+		filename := strings.TrimSpace(p.Filename)
+		attachment := disposition == "attachment" || filename != ""
+		bodyText := !attachment && (p.MediaType == "text/plain" || p.MediaType == "text/html")
+		inline := !bodyText && (disposition == "inline" || (p.ContentID != "" && !attachment))
+
+		if !attachment && !inline {
+			continue
+		}
 
 		if attachment && !inline {
 			hasAttach = true
@@ -604,7 +771,7 @@ func partsFromBody(bs *imapc.BodyStructure) ([]store.Part, bool) {
 
 		parts = append(parts, store.Part{
 			Part:        partID,
-			Filename:    p.Filename,
+			Filename:    filename,
 			ContentType: p.MediaType,
 			Size:        int64(p.Size),
 			ContentID:   p.ContentID,

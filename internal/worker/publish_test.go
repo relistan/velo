@@ -118,6 +118,25 @@ func TestSyncPassPublishesCountsChangedAndSync(t *testing.T) {
 		t.Errorf("final sync = %+v, want done with Done == Total", last)
 	}
 
+	// A progress frame names the folder being synced and carries message counts,
+	// so the SPA can show "Syncing Inbox: N of M messages" (velo-r7h).
+	progress, ok := syncs[0].Data.(events.Sync)
+	if !ok {
+		t.Fatalf("first sync payload type = %T, want events.Sync", syncs[0].Data)
+	}
+
+	if progress.Folder != "INBOX" {
+		t.Errorf("first progress folder = %q, want INBOX", progress.Folder)
+	}
+
+	if progress.Done != 0 || progress.Total != 1 {
+		t.Errorf("first progress counts = %d/%d, want 0/1", progress.Done, progress.Total)
+	}
+
+	if last.Folder != "" {
+		t.Errorf("done frame folder = %q, want empty", last.Folder)
+	}
+
 	// A second pass has no new mail: still one counts, and no changed (nothing
 	// moved) and no sync progress (only the first sync reports it).
 	pub.events = nil
@@ -187,5 +206,5 @@ func TestWorkerPublishWithoutPublisherDoesNotPanic(t *testing.T) {
 
 	w := &worker{cfg: Config{}, params: StartParams{UserID: 1}}
 	w.publish(events.Event{Name: events.NameCounts})
-	w.publishSync("syncing", 0, 0)
+	w.publishSync("syncing", "INBOX", 0, 0)
 }

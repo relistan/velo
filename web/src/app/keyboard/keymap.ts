@@ -106,7 +106,6 @@ export const keyRows: readonly KeyRow[] = [
     dispatch: "binding",
   },
   { command: { kind: "delete" }, keys: [[key("#")]], display: "#", aria: "#", label: kb.labels.delete, dispatch: "binding" },
-  { command: { kind: "reportSpam" }, keys: [[key("!")]], display: "!", aria: "!", label: kb.labels.reportSpam, dispatch: "binding" },
   { command: { kind: "star" }, keys: [[key("s")]], display: "s", aria: "s", label: kb.labels.star, dispatch: "binding" },
   { command: { kind: "select" }, keys: [[key("x")]], display: "x", aria: "x", label: kb.labels.select, dispatch: "binding" },
   { command: { kind: "undo" }, keys: [[key("z")]], display: "z", aria: "z", label: kb.labels.undo, dispatch: "binding" },

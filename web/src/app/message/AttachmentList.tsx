@@ -7,7 +7,7 @@ import {
   isImagePart,
   isPDFPart,
   openLightbox,
-  partURL,
+  partDownloadURL,
   rawURL,
   type LightboxState,
   type PartMeta,
@@ -46,30 +46,27 @@ export function AttachmentList(props: AttachmentListProps): JSX.Element {
               {part.size > 0 ? <span class="attachments__size">{attachmentSize(part.size)}</span> : null}
             </span>
             <span class="attachments__actions">
-            {isImagePart(part) ? (
-              <button
-                type="button"
-                class="attachments__action"
-                onClick={() => setLightbox(openLightbox(part))}
-              >
-                {strings.message.openImage}
-              </button>
-            ) : (
-              <>
-                {isPDFPart(part) ? (
-                  <button
-                    type="button"
-                    class="attachments__action"
-                    onClick={() => setPDF(part)}
-                  >
-                    {strings.message.previewPDF}
-                  </button>
-                ) : null}
-                <a class="attachments__action" href={partURL(messageId, part.part)} download>
-                  {strings.message.downloadAttachment}
-                </a>
-              </>
-            )}
+              {isImagePart(part) ? (
+                <button
+                  type="button"
+                  class="attachments__action"
+                  onClick={() => setLightbox(openLightbox(part))}
+                >
+                  {strings.message.openImage}
+                </button>
+              ) : null}
+              {isPDFPart(part) ? (
+                <button
+                  type="button"
+                  class="attachments__action"
+                  onClick={() => setPDF(part)}
+                >
+                  {strings.message.previewPDF}
+                </button>
+              ) : null}
+              <a class="attachments__action" href={partDownloadURL(messageId, part.part)} download>
+                {strings.message.downloadAttachment}
+              </a>
             </span>
           </li>
         ))}

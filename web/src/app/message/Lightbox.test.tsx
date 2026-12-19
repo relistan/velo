@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { strings } from "../strings";
 import { AttachmentList } from "./AttachmentList";
 import { Lightbox } from "./Lightbox";
-import { isPDFPart, partURL, previewURL, rawURL, type PartMeta } from "./attachments";
+import { isPDFPart, partDownloadURL, partURL, previewURL, rawURL, type PartMeta } from "./attachments";
 
 // The lightbox and attachments affordance (017, plan §5): an image part uses the
 // part helper URL, never a sender URL; Escape and the backdrop close it; the raw
@@ -55,13 +55,17 @@ describe("AttachmentList", () => {
 
     const img = screen.getByRole("img") as HTMLImageElement;
     expect(img.getAttribute("src")).toBe(partURL(7, "1.2"));
+
+    const downloads = screen.getAllByText(strings.message.downloadAttachment) as HTMLAnchorElement[];
+    expect(downloads[0]!.getAttribute("href")).toBe(partDownloadURL(7, "1.2"));
+    expect(downloads[0]!.hasAttribute("download")).toBe(true);
   });
 
   it("links a non-image part and the raw message via the helpers", () => {
     render(<AttachmentList messageId={7} parts={[pdfPart]} />);
 
     const download = screen.getByText(strings.message.downloadAttachment) as HTMLAnchorElement;
-    expect(download.getAttribute("href")).toBe(partURL(7, "1.3"));
+    expect(download.getAttribute("href")).toBe(partDownloadURL(7, "1.3"));
 
     const original = screen.getByText(strings.message.showOriginal) as HTMLAnchorElement;
     expect(original.getAttribute("href")).toBe(rawURL(7, false));
@@ -90,6 +94,8 @@ describe("AttachmentList", () => {
     fireEvent.error(screen.getByTitle("report.pdf"));
 
     expect(screen.getByText(strings.message.pdfPreviewFallback)).toBeTruthy();
+    const links = screen.getAllByText(strings.message.downloadAttachment) as HTMLAnchorElement[];
+    expect(links.every((link) => link.getAttribute("href") === partDownloadURL(7, "1.3"))).toBe(true);
   });
 
   it("keeps a non-PDF, non-image part download-only and off the viewer", () => {

@@ -94,10 +94,22 @@ type worker struct {
 	// synced reports whether this worker has completed a sync pass, so `sync`
 	// progress is published only for the first one (020, plan §2). passChanges
 	// accumulates the folders and threads the current pass touched, so the
-	// worker publishes one `changed` hint on success (plan §2). Both are written
-	// only on the loop goroutine.
+	// worker publishes one `changed` hint on success (plan §2). syncLog holds
+	// the pass's throttled progress logging (velo-r7h). All are written only on
+	// the loop goroutine.
 	synced      bool
 	passChanges *passTracker
+	syncLog     syncLog
+	// syncTotal and syncDone hold the first-sync message progress published on
+	// the `sync` event (velo-r7h), written only on the loop goroutine.
+	syncTotal int
+	syncDone  int
+
+	// prefetch is the shared body-prefetch queue (velo-c25, velo-qin) and
+	// prefetchWake wakes the loop for it. Both are written only on the loop
+	// goroutine.
+	prefetch     *prefetchQueue
+	prefetchWake chan struct{}
 
 	// unselectable holds the folders the server lists but will not open: the
 	// \Noselect and \NonExistent containers (Gmail's "[Gmail]") and any folder a
@@ -179,6 +191,7 @@ func newWorker(cfg Config, p StartParams, cache *store.Cache) *worker {
 		sendDone:        make(chan sendOutcome, 16),
 		sendNotify:      make(chan struct{}, 1),
 		flushCh:         make(chan flushRequest),
+		prefetchWake:    make(chan struct{}, 1),
 		smtpSet:         p.SMTPPasswordSet,
 	}
 
@@ -389,6 +402,15 @@ func (w *worker) run() {
 			continue
 		}
 
+		// Prefetch is the lowest priority: run one queued body only once user
+		// jobs, sends and any due sync pass have had their turn (velo-c25,
+		// velo-qin). The on-open path fetches it without marking it read.
+		if w.runNextPrefetch() {
+			w.markActivity()
+
+			continue
+		}
+
 		wakeAt := idleDeadline
 		if st.pendingSync && !st.nextRetry.IsZero() && st.nextRetry.Before(wakeAt) {
 			wakeAt = st.nextRetry
@@ -523,6 +545,8 @@ func (w *worker) wait(wakeAt time.Time) wake {
 		return wakeSync
 	case <-w.jobNotify:
 		return wakeJob
+	case <-w.prefetchWake:
+		return wakeJob
 	case <-w.sendNotify:
 		return wakeSend
 	case req := <-w.flushCh:
@@ -555,11 +579,14 @@ func (w *worker) syncOnce(ctx context.Context, pool *imapc.Pool) error {
 		return err
 	}
 
-	defer lease.Release()
+	sess := newRedialSession(pool, lease)
+	defer sess.release()
 
-	if err := w.syncPassWith(ctx, lease.Session(), w.drainJobsDuringSync); err != nil {
+	if err := w.syncPassWith(ctx, sess, w.drainJobsDuringSync); err != nil {
 		// Poison so the next acquire redials a questionable connection.
-		lease.Poison()
+		if sess.lease != nil {
+			sess.lease.Poison()
+		}
 
 		return err
 	}

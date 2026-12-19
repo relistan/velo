@@ -58,14 +58,41 @@
 }
 
 .conversation__divider {
-  margin: 4px 0 10px;
-  text-align: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 4px auto 10px;
+  padding: 4px 14px 4px 8px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-hover);
+  color: var(--color-text-soft);
+  cursor: pointer;
   font-size: var(--text-sm);
-  color: var(--color-text-muted);
+  font-weight: 600;
+  text-align: center;
+}
+
+.conversation__divider:hover {
+  background: var(--color-accent-muted);
+  color: var(--color-accent-strong);
+}
+
+.conversation__divider[aria-expanded="true"] {
+  background: var(--color-accent-muted);
+}
+
+.conversation__divider .icon {
+  transition: transform 120ms ease;
+}
+
+.conversation__divider[aria-expanded="true"] .icon {
+  transform: rotate(180deg);
 }
 
 .conversation-message {
   margin-bottom: 10px;
+  scroll-margin-top: 68px;
   border: 1.5px solid var(--color-divider);
   border-radius: var(--radius-xl);
   overflow: hidden;
@@ -117,7 +144,24 @@
 }
 
 .conversation-message--collapsed .conversation-message__header {
+  padding: 0;
+}
+
+.conversation-message__toggle {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
   padding: 8px 18px 8px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.conversation-message__toggle:hover {
+  background: var(--color-hover);
 }
 
 .conversation-message--collapsed .avatar {
@@ -161,6 +205,31 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+  padding: 10px 0 14px;
+}
+
+.conversation__primary,
+.conversation__secondary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Keep the controls in reach while a long conversation scrolls. The sticky
+ * wrapper sits inside the independently-scrolling shell pane, so it never
+ * covers the message header or changes the pane's own scroll behaviour. */
+.conversation__toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  margin: 0 -36px 8px -28px;
+  padding: 0 36px 0 28px;
+  background: var(--color-surface);
+  box-shadow: 0 1px 0 var(--color-divider);
+}
+
+.conversation__toolbar .conversation__actions {
   padding: 10px 0 14px;
 }
 
@@ -283,7 +352,33 @@
   }
 
   .conversation__actions {
+    display: contents;
+  }
+
+  .conversation__primary {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     gap: var(--space-1);
+    margin: 0 calc(var(--space-3) * -1);
+    padding: 8px var(--space-3);
+    background: var(--color-surface);
+    box-shadow: 0 1px 0 var(--color-divider);
+  }
+
+  .conversation__secondary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1);
+    padding: 8px 0 10px;
+  }
+
+  .conversation__toolbar {
+    display: contents;
   }
 
   .conversation-message__header {

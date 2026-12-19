@@ -84,6 +84,10 @@ const (
 	// the foreground lane, ingesting and text-storing unknown hits, then
 	// publishing `search_more` (029, SPEC §11.2).
 	JobSearch
+	// JobPrefetch queues a bounded, cancelling set of message bodies to fetch in
+	// the background for the visible list page or the Drafts folder
+	// (velo-c25, velo-qin). It never marks anything read.
+	JobPrefetch
 )
 
 // Job is one state-changing folder command routed to a user's worker (013, plan
@@ -114,6 +118,10 @@ type Job struct {
 	// resolves the selection, the worker fills Folders, Caps and WholeFolder from
 	// its live session (021, plan §2).
 	Action *mailbox.Request
+	// ActionID is an optional id the API minted before dispatching an async
+	// action, so the response and the worker's undo registry use the same id
+	// (velo-e1m). Empty lets the worker mint one synchronously.
+	ActionID string
 	// UndoID is the action id JobUndo inverts (021).
 	UndoID string
 	// Draft carries a draft save (JobDraftSave) or the identity a discard
@@ -197,6 +205,16 @@ func NewActionJob(req *mailbox.Request) *Job {
 	return j
 }
 
+// NewActionJobWithID builds an optimistic action job whose id was minted by the
+// API before an asynchronous response was sent (velo-e1m). The worker registers
+// any undo entry under that same id.
+func NewActionJobWithID(req *mailbox.Request, actionID string) *Job {
+	j := NewActionJob(req)
+	j.ActionID = actionID
+
+	return j
+}
+
 // NewUndoJob builds an undo job for a previously minted action id (021).
 func NewUndoJob(actionID string) *Job {
 	j := newJob(JobUndo)
@@ -256,6 +274,16 @@ func NewSearchJob(query string) *Job {
 	return j
 }
 
+// NewPrefetchJob builds a prefetch request for the given message row ids
+// (velo-c25, velo-qin). The worker replaces its pending prefetch set with them,
+// so a later page or folder cancels the previous view's outstanding work.
+func NewPrefetchJob(ids []int64) *Job {
+	j := newJob(JobPrefetch)
+	j.MessageIDs = append([]int64(nil), ids...)
+
+	return j
+}
+
 // enqueue hands j to the loop and pokes its wake channel. It reports false only
 // when the worker has stopped, so the caller can fail the request rather than
 // block forever (013, plan §3).
@@ -291,7 +319,7 @@ func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
 	case JobMarkRead:
 		return w.markRead(ctx, j.MessageIDs)
 	case JobAction:
-		return w.executeAction(ctx, j.Action)
+		return w.executeAction(ctx, j.Action, j.ActionID)
 	case JobUndo:
 		return w.undoAction(ctx, j.UndoID)
 	case JobDraftSave:
@@ -306,6 +334,10 @@ func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
 		return w.undoSend(j.SendID)
 	case JobSearch:
 		return w.runSearchPass(ctx, j.SearchQuery)
+	case JobPrefetch:
+		w.queuePrefetch(j.MessageIDs)
+
+		return JobResult{}
 	default:
 		return JobResult{Err: fmt.Errorf("worker: unknown job kind %d", j.Kind)}
 	}

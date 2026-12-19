@@ -47,12 +47,14 @@ type Changed struct {
 	Folders []int64  `json:"folders"`
 }
 
-// Sync reports first-sync progress: phase, how many folders are done and the
-// total (SPEC §14.3).
+// Sync reports first-sync progress: phase, the folder being synced, and how
+// many messages have been cached out of the total (SPEC §14.3). Folder is
+// omitted on the terminal "done" frame.
 type Sync struct {
-	Phase string `json:"phase"`
-	Done  int    `json:"done"`
-	Total int    `json:"total"`
+	Phase  string `json:"phase"`
+	Done   int    `json:"done"`
+	Total  int    `json:"total"`
+	Folder string `json:"folder,omitempty"`
 }
 
 // ActionFailed reports a refused action (021 produces it; the shape is pinned

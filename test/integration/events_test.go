@@ -96,6 +96,13 @@ func (sseWorkers) Submit(
 	return worker.JobResult{}, worker.ErrNoWorker
 }
 
+// Enqueue is unused by the events route; it reports no worker.
+func (sseWorkers) Enqueue(
+	_ context.Context, _ int64, _ *worker.Job, _ func(context.Context) error,
+) error {
+	return worker.ErrNoWorker
+}
+
 // TestEventStreamOverHTTP proves /api/events streams a published event over a
 // real socket and tears down cleanly when the hub closes (020, plan §5).
 func TestEventStreamOverHTTP(t *testing.T) {

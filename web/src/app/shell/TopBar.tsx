@@ -3,6 +3,7 @@ import { Icon } from "../../design/IconSprite";
 import { useState } from "preact/hooks";
 import type { SessionResponse } from "../api/types";
 import type { Clock } from "../clock";
+import { formatCount } from "../format";
 import { strings } from "../strings";
 import { SearchBar } from "./SearchBar";
 import { ariaKeyshortcuts, shortcutTooltip } from "../keyboard/keymap";
@@ -16,16 +17,34 @@ export function TopBar({
   store,
   session,
   clock,
+  locale,
 }: {
   readonly store: ShellStore;
   readonly session: SessionResponse;
   readonly clock: Clock;
+  readonly locale: string;
 }): JSX.Element {
   const [menuOpen, setMenuOpen] = useState(false);
   // The menu button reports whether the fuller navigation shape (labels and
   // folders) is shown: in the rail band that is only true once expanded, and
   // below 768 px it follows the drawer (033, SPEC §15.9).
   const navExpanded = store.navExpanded.value;
+  const sync = store.syncProgress.value;
+
+  // The first-sync status lives in the top bar so it never pushes the list or
+  // the sheet (velo-r7h). It is a polite status region with clear wording, and
+  // it disappears entirely when nothing is syncing.
+  const syncLabel = sync === null
+    ? ""
+    : (sync.folder !== undefined && sync.folder !== ""
+      ? strings.shell.syncingProgress
+      : strings.shell.syncingGeneric)
+      .replace("{folder}", sync.folder ?? "")
+      .replace("{done}", formatCount(sync.done, locale))
+      .replace("{total}", formatCount(sync.total, locale));
+  const syncPercent = sync !== null && sync.total > 0
+    ? Math.min(100, Math.max(0, Math.round((sync.done / sync.total) * 100)))
+    : 0;
 
   return (
     <header class="topbar">
@@ -61,6 +80,14 @@ export function TopBar({
       >
         <Icon name="settings" />
       </button>
+      {sync !== null ? (
+        <div class="topbar__sync" role="status" aria-live="polite" title={syncLabel}>
+          <span class="topbar__sync-text">{syncLabel}</span>
+          <span class="topbar__sync-track" aria-hidden="true">
+            <span class="topbar__sync-fill" style={{ width: `${syncPercent}%` }} />
+          </span>
+        </div>
+      ) : null}
       <div class="topbar__account">
         <button
           type="button"

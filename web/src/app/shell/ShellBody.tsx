@@ -41,7 +41,6 @@ export function ShellBody({ store, session, api, clock, locale, timeZone, onThem
   // The single `keydown` seam for every shortcut in SPEC §15.6 (032 plan §1).
   useShortcuts(store);
 
-  const sync = store.syncProgress.value;
   const route = store.route.value;
   const currentSession = store.session.value ?? session;
   const settings = currentSession.settings;
@@ -61,7 +60,7 @@ export function ShellBody({ store, session, api, clock, locale, timeZone, onThem
       <a class="skip-link" href="#velo-main">
         {strings.shell.skipToContent}
       </a>
-      <TopBar store={store} session={currentSession} clock={clock} />
+      <TopBar store={store} session={currentSession} clock={clock} locale={locale} />
       {pending !== null ? (
         <p class="shell__pending" role="status" aria-live="polite">
           {strings.keyboard.pendingPrefix}
@@ -90,11 +89,6 @@ export function ShellBody({ store, session, api, clock, locale, timeZone, onThem
           )}
         </main>
       </div>
-      {sync !== null ? (
-        <p class="shell__sync" role="status" aria-live="polite">
-          {strings.shell.syncingProgress.replace("{done}", String(sync.done)).replace("{total}", String(sync.total))}
-        </p>
-      ) : null}
       {/* Only open windows take a dock slot: a closed entry left in the
           collection (sent or dismissed without removal) must not push the
           remaining windows left and leave a hole (038 review B2). */}

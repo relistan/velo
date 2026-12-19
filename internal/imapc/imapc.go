@@ -94,6 +94,11 @@ var (
 	// ErrNoSTARTTLS reports that the server did not offer STARTTLS when it was
 	// required (SPEC.md §6.1). Nothing is sent on the plaintext connection.
 	ErrNoSTARTTLS = errors.New("imapc: server does not support STARTTLS")
+	// ErrMalformedResponse reports that a server response could not be decoded
+	// (a BODYSTRUCTURE with a NIL field where a list is required, for example).
+	// The go-imap client tears the connection down on a decode error, so the
+	// lane must be redialled before the next command (velo-4og).
+	ErrMalformedResponse = errors.New("imapc: malformed server response")
 )
 
 // CheckRequired applies the SPEC.md §6.4 gate to a server's capabilities: it

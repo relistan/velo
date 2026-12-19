@@ -31,6 +31,7 @@ func TestMapError(t *testing.T) {
 		{"alreadyexists", &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeAlreadyExists}, ErrFolderExists},
 		{"transport passthrough", transport, transport},
 		{"context passthrough", ctxErr, ctxErr},
+		{"malformed bodystructure", errors.New(`in response-data: in body-type-mpart: imapwire: expected '(', got "N"`), ErrMalformedResponse},
 	}
 
 	for _, tt := range tests {

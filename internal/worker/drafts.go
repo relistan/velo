@@ -10,6 +10,7 @@ import (
 	"hash/fnv"
 
 	"velo/internal/compose"
+	"velo/internal/events"
 	"velo/internal/imapc"
 	"velo/internal/store"
 )
@@ -32,6 +33,11 @@ import (
 // draftAutosaveDefaultBytes is the fallback draft_autosave_mb cap (1 MiB) when
 // cmd/velo does not inject one (SPEC §4 default).
 const draftAutosaveDefaultBytes = 1 << 20
+
+// draftDiscardFailedMessage is the opaque refusal text published when a queued
+// draft discard fails on the mail server (velo-e1m, P2: the server's own text is
+// never forwarded).
+const draftDiscardFailedMessage = "The mail server couldn't discard that draft. Please try again."
 
 // Draft sentinels the API classifies to its closed error codes.
 var (
@@ -585,6 +591,12 @@ func (w *worker) discardDraft(ctx context.Context, claim DraftIdentity) JobResul
 		return derr
 	})
 	if err != nil {
+		// The API answered 204 when the discard was queued, so the SPA only
+		// learns of an IMAP failure from the event stream (velo-e1m).
+		w.publish(events.Event{Name: events.NameActionFailed, Data: events.ActionFailed{
+			Message: draftDiscardFailedMessage,
+		}})
+
 		return JobResult{Err: classifyFolderError(err)}
 	}
 

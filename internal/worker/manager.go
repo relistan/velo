@@ -388,6 +388,45 @@ func (m *Manager) Submit(
 	return JobResult{}, ErrNoWorker
 }
 
+// Enqueue hands j to the user's worker without waiting for it to run
+// (velo-e1m). It starts the worker when none is live and retries once if the
+// worker stopped between lookup and enqueue, exactly as Submit does. Returning
+// once the job is in the worker's queue means the caller can answer the HTTP
+// request knowing the intent is recorded and any later Submit (such as an
+// immediate Undo) is ordered behind it. The job's buffered reply is dropped.
+func (m *Manager) Enqueue(
+	ctx context.Context, userID int64, j *Job, ensure func(context.Context) error,
+) error {
+	for attempt := 0; attempt < 2; attempt++ {
+		w := m.liveWorker(userID)
+
+		if w == nil {
+			if ensure == nil {
+				return ErrNoWorker
+			}
+
+			if err := ensure(ctx); err != nil {
+				return err
+			}
+
+			w = m.liveWorker(userID)
+			if w == nil {
+				return ErrNoWorker
+			}
+		}
+
+		if !w.enqueue(j) {
+			j = cloneJob(j)
+
+			continue
+		}
+
+		return nil
+	}
+
+	return ErrNoWorker
+}
+
 // liveWorker returns the user's worker if one exists and has not stopped.
 func (m *Manager) liveWorker(userID int64) *worker {
 	m.mu.Lock()
@@ -418,6 +457,7 @@ func cloneJob(j *Job) *Job {
 	clone.Part = j.Part
 	clone.MessageIDs = append([]int64(nil), j.MessageIDs...)
 	clone.Action = j.Action
+	clone.ActionID = j.ActionID
 	clone.UndoID = j.UndoID
 	clone.Draft = j.Draft
 	clone.DraftClaim = j.DraftClaim

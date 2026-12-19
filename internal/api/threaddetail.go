@@ -250,6 +250,10 @@ func detailMessageToJSON(m store.DetailMessage) detailMessageJSON {
 
 	parts := make([]detailPartJSON, 0, len(m.Parts))
 	for _, p := range m.Parts {
+		if !isAttachmentPart(p) {
+			continue
+		}
+
 		parts = append(parts, detailPartJSON{
 			Part: p.Part, Filename: p.Filename, ContentType: p.ContentType,
 			Size: p.Size, ContentID: p.ContentID, Inline: p.Inline,
@@ -274,4 +278,31 @@ func detailMessageToJSON(m store.DetailMessage) detailMessageJSON {
 		HasAttachment: m.HasAttachment,
 		Parts:         parts,
 	}
+}
+
+// isAttachmentPart reports whether a stored part belongs in the detail API's
+// attachment list. It re-checks here, as well as at ingest, so mail cached by
+// older versions does not keep exposing body sections and multipart containers.
+func isAttachmentPart(p store.Part) bool {
+	// cid:-referenced inline parts belong to the HTML body, not to the
+	// attachment list. Other inline parts (for example a real inline image
+	// with no Content-ID) stay listable so the user can save them.
+	if p.Inline && p.ContentID != "" {
+		return false
+	}
+
+	contentType := strings.ToLower(strings.TrimSpace(p.ContentType))
+	if semicolon := strings.IndexByte(contentType, ';'); semicolon >= 0 {
+		contentType = strings.TrimSpace(contentType[:semicolon])
+	}
+
+	if strings.HasPrefix(contentType, "multipart/") {
+		return false
+	}
+
+	if strings.TrimSpace(p.Filename) == "" && (contentType == "text/plain" || contentType == "text/html") {
+		return false
+	}
+
+	return true
 }

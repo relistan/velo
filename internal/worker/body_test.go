@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"velo/internal/imapc"
+	"velo/internal/mailbox"
 	"velo/internal/store"
 	"velo/internal/testsupport"
 )
@@ -552,5 +553,21 @@ func TestFetchPartJobKeepsFieldsOnRetry(t *testing.T) {
 	clone := cloneJob(NewFetchPartJob(99, "1.2"))
 	if clone.MessageID != 99 || clone.Part != "1.2" || clone.Kind != JobFetchPart {
 		t.Errorf("clone = %+v, want FetchPart(99, 1.2)", clone)
+	}
+}
+
+// TestActionJobKeepsActionIDOnRetry proves cloneJob copies the API-minted
+// action id, so a retry after a stopped worker still registers the same undo
+// entry the response already named (velo-e1m).
+func TestActionJobKeepsActionIDOnRetry(t *testing.T) {
+	t.Parallel()
+
+	clone := cloneJob(NewActionJobWithID(&mailbox.Request{}, "api-id-1"))
+	if clone.ActionID != "api-id-1" {
+		t.Errorf("clone.ActionID = %q, want api-id-1", clone.ActionID)
+	}
+
+	if clone.Kind != JobAction {
+		t.Errorf("clone.Kind = %v, want JobAction", clone.Kind)
 	}
 }

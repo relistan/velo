@@ -30,6 +30,7 @@ import type { ConfirmFn } from "../confirm";
 import type { RandomSource } from "../random";
 import type { Viewport } from "../viewport";
 import { createComposeStore, type ComposeSeed, type ComposeStore } from "../../compose/state";
+import { clampComposeSizeToViewport, type ComposeSize } from "../../compose/resize";
 import { seedForward, seedReply } from "../../compose/seed";
 import { plainCarriage } from "../../compose/plain";
 import type { DetailMessage } from "../api/types";
@@ -49,6 +50,7 @@ import type { SelectFilter } from "../keyboard/commands";
 import { clampIndex, step as stepIndex } from "../keyboard/rovingFocus";
 import { baseRequest } from "./actionRequest";
 import { canDrop } from "./listInteractions";
+import { createReadStateEvents, type ReadStateEffect, type ReadStateUpdate } from "./readState";
 
 // draftAttachments maps a parsed draft's in-place parts and pending uploads onto
 // the compose store's attachment list. A reopened draft must carry both, or its
@@ -84,11 +86,13 @@ export type ListState =
   | { readonly kind: "syncing"; readonly message: string }
   | { readonly kind: "error"; readonly message: string };
 
-/** SyncProgress is the first-sync footer indicator (SPEC §14.3). */
+/** SyncProgress is the first-sync status indicator (SPEC §14.3). */
 export interface SyncProgress {
   readonly phase: string;
   readonly done: number;
   readonly total: number;
+  /** folder names the folder being synced, when the worker reported one. */
+  readonly folder?: string;
 }
 
 /** FocusTarget names a control the keyboard asked to receive focus (032). */
@@ -191,7 +195,11 @@ export interface ShellStore {
    * default and the menu button's first press expands it (033, SPEC §15.9).
    */
   readonly rail: Signal<boolean>;
-  /** syncProgress is the first-sync footer indicator, or null when idle. */
+  /** folderSectionOpen is the Folders section's manual expand state (default collapsed). */
+  readonly folderSectionOpen: Signal<boolean>;
+  /** expandedFolders is the set of folder ids whose children are manually expanded. */
+  readonly expandedFolders: Signal<ReadonlySet<number>>;
+  /** syncProgress is the first-sync status indicator, or null when idle. */
   readonly syncProgress: Signal<SyncProgress | null>;
   /**
    * announce is the last view-change message for the polite live region (033,
@@ -325,6 +333,10 @@ export interface ShellStore {
   toggleNav(): void;
   /** closeNav closes the drawer (a link, the backdrop or Esc); a no-op wide. */
   closeNav(): void;
+  /** toggleFolderSection flips the Folders section's expanded state. */
+  toggleFolderSection(): void;
+  /** toggleFolder flips one folder node's expanded state. */
+  toggleFolder(id: number): void;
   /** createFolder makes a folder and reloads the navigation tree (037). */
   createFolder(name: string): Promise<boolean>;
   /** renameFolder renames a folder in place and reloads the tree (037). */
@@ -415,6 +427,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // Below 768 px the navigation is a drawer: closed until the menu button opens
   // it, unlike the wide rail which is present by default (SPEC §15.9).
   const drawerOpen = signal(false);
+  // The Folders section and each parent folder start collapsed (051, SPEC
+  // §15.2); the Navigation component derives the route-forces-open state.
+  const folderSectionOpen = signal(false);
+  const expandedFolders = signal<ReadonlySet<number>>(new Set());
   // The resolved visibility the chrome renders. Wide: the rail follows the
   // override (expanded unless collapsed). Narrow: only an open drawer shows.
   // navOpen is whole-nav visibility: a narrow screen shows it only while the
@@ -445,6 +461,24 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   const compose = signal<ComposeStore | null>(null);
   const inlineReply = signal<ComposeStore | null>(null);
   const inlineReplyThread = signal<string | null>(null);
+  // The last docked-window size chosen this session is the default for new
+  // windows (velo-ql7). It is per-shell UI state, never persisted on the server;
+  // a remembered size is still clamped to the current viewport on open.
+  let rememberedComposeSize: ComposeSize | undefined;
+  const composeViewport = (): { width: number; height: number } => ({
+    width: deps.viewport?.width() ?? 1024,
+    height: deps.viewport?.height() ?? 768,
+  });
+  const composeSize = (): ComposeSize | undefined => {
+    if (rememberedComposeSize === undefined) {
+      return undefined;
+    }
+
+    return clampComposeSizeToViewport(rememberedComposeSize, composeViewport());
+  };
+  const rememberComposeSize = (next: ComposeSize): void => {
+    rememberedComposeSize = clampComposeSizeToViewport(next, composeViewport());
+  };
 
   // composeWindowCap bounds simultaneously docked windows; past it the oldest
   // still-open window is minimized rather than dropped (038 plan §3).
@@ -586,6 +620,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       clock: deps.clock,
       signature: session.value?.settings.signature ?? "",
       onSendAccepted: (res) => acceptSend(store, res),
+      size: composeSize(),
+      viewport: composeViewport(),
+      onResize: rememberComposeSize,
+      onDiscardFailed: (message) => showToast(message, { tone: "error" }),
     });
     addComposeWindow(store);
   };
@@ -620,6 +658,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       clock: deps.clock,
       signature: session.value?.settings.signature ?? "",
       onSendAccepted: (res) => acceptSend(current, res),
+      size: composeSize(),
+      viewport: composeViewport(),
+      onResize: rememberComposeSize,
+      onDiscardFailed: (message) => showToast(message, { tone: "error" }),
     });
     inlineReply.value = current;
     inlineReplyThread.value = route.value.threadKey ?? null;
@@ -647,6 +689,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
     inlineReply.value = null;
     inlineReplyThread.value = null;
+    current.prepareDockedSize();
     addComposeWindow(current);
   };
 
@@ -785,6 +828,367 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     syncTitle();
   };
 
+  // readState is the per-store read-state event bus (velo-2dn). The mark-read
+  // path emits one update; this subscriber is the list store's application of
+  // it: rows in the visible page, every cached page, the open conversation and
+  // its cached copies, and folder unread counts/title all move together, so
+  // Back reads the cached page already marked read with no refetch. It returns
+  // an undo handle that restores exactly the cells this update changed when
+  // the action fails (velo-2dn review).
+  const readState = createReadStateEvents();
+
+  type ListRowChange = { readonly match: (item: ThreadSummary | MessageSummary) => boolean; readonly from: boolean };
+  type DetailChange = { readonly id: number; readonly from: boolean };
+
+  // unambiguousFolderIDs picks the folder chips whose unread count a message
+  // transition certainly affects. A folder unread count counts messages, so a
+  // union of copies across folders (e.g. INBOX and Sent) or several candidate
+  // folders is ambiguous: rely on the server counts hint instead of guessing
+  // and decrementing the wrong folder (velo-2dn review).
+  const unambiguousFolderIDs = (folders: readonly { id: number; role: string | null }[]): number[] => {
+    const unique = [...new Map(folders.map((f) => [f.id, f])).values()];
+    if (unique.length === 0) {
+      return [];
+    }
+
+    if (unique.length === 1) {
+      return [unique[0]!.id];
+    }
+
+    // Outbound folders normally hold copies that are already read when a
+    // conversation is opened/marked read; if exactly one inbound folder
+    // remains, it is the affected one.
+    const inbound = unique.filter((f) => f.role !== "sent" && f.role !== "drafts");
+    return inbound.length === 1 ? [inbound[0]!.id] : [];
+  };
+
+  const applyReadState = (update: ReadStateUpdate): ReadStateEffect | null => {
+    const threadKeys = new Set(update.threads);
+    const messageIDs = new Set(update.messages ?? []);
+    if (threadKeys.size === 0 && messageIDs.size === 0) {
+      return null;
+    }
+
+    const direction = update.unread ? 1 : -1;
+    const folderDeltas = new Map<number, number>();
+    // counted dedupes one transition per row identity across the cache, the
+    // visible page and the open conversation, so no folder is adjusted twice.
+    const counted = new Set<string>();
+    const undos: (() => boolean)[] = [];
+
+    const addFolderDelta = (key: string, folderIDs: readonly number[]): boolean => {
+      if (counted.has(key) || folderIDs.length === 0) {
+        return false;
+      }
+
+      counted.add(key);
+      for (const id of new Set(folderIDs)) {
+        folderDeltas.set(id, (folderDeltas.get(id) ?? 0) + direction);
+      }
+
+      return true;
+    };
+
+    // threadRowFolderIDs returns the delta targets for a list row when no
+    // detail is cached. A multi-message thread's row only says it is unread
+    // somewhere; count that case from the detail or the server hint. A
+    // mark_unread over a thread flags one message, so the folder is exact.
+    const threadRowFolderIDs = (item: ThreadSummary): number[] => {
+      const folders = unambiguousFolderIDs(item.folders);
+      if (folders.length === 0 || (!update.unread && item.messageCount !== 1)) {
+        return [];
+      }
+
+      return folders;
+    };
+
+    const rowMatches = (item: ThreadSummary | MessageSummary): boolean =>
+      "key" in item ? threadKeys.has(item.key) : messageIDs.has(item.id) || threadKeys.has(item.threadKey);
+
+    const updateList = (
+      response: ThreadsResponse,
+    ): { readonly response: ThreadsResponse; readonly changes: readonly ListRowChange[] } => {
+      const changes: ListRowChange[] = [];
+      const items = response.items.map((item) => {
+        if (!rowMatches(item) || item.unread === update.unread) {
+          return item;
+        }
+
+        const from = item.unread;
+        if ("key" in item) {
+          changes.push({ match: (candidate) => "key" in candidate && candidate.key === item.key, from });
+          addFolderDelta(`thread:${item.key}`, threadRowFolderIDs(item));
+        } else {
+          changes.push({ match: (candidate) => !("key" in candidate) && candidate.id === item.id, from });
+          addFolderDelta(`message:${item.id}`, [item.folder.id]);
+        }
+
+        return { ...item, unread: update.unread };
+      });
+
+      return {
+        response: changes.length > 0 ? { ...response, items } : response,
+        changes,
+      };
+    };
+
+    const revertList = (response: ThreadsResponse, changes: readonly ListRowChange[]): ThreadsResponse => {
+      let touched = false;
+      const items = response.items.map((item) => {
+        if (item.unread !== update.unread) {
+          return item;
+        }
+
+        const change = changes.find((candidate) => candidate.match(item));
+        if (change === undefined || change.from === item.unread) {
+          return item;
+        }
+
+        touched = true;
+        return { ...item, unread: change.from };
+      });
+
+      return touched ? { ...response, items } : response;
+    };
+
+    const updateDetail = (
+      detail: ThreadDetail,
+    ): { readonly detail: ThreadDetail; readonly changes: readonly DetailChange[] } => {
+      const wholeThread = threadKeys.has(detail.key);
+      if (!wholeThread && !detail.messages.some((m) => messageIDs.has(m.id))) {
+        return { detail, changes: [] };
+      }
+
+      let targets: DetailMessage[];
+      if (wholeThread && update.unread) {
+        // mark_unread over a whole thread flags only the newest message
+        // (oldest-first detail order; the server's planFlagNewest). If it is
+        // already unread the server plan is a no-op.
+        const newest = detail.messages.at(-1);
+        targets = newest !== undefined && newest.unread !== update.unread ? [newest] : [];
+      } else if (wholeThread) {
+        // mark_read runs over every unread message in the conversation.
+        targets = detail.messages.filter((m) => m.unread !== update.unread);
+      } else {
+        targets = detail.messages.filter((m) => messageIDs.has(m.id) && m.unread !== update.unread);
+      }
+
+      if (targets.length === 0) {
+        return { detail, changes: [] };
+      }
+
+      const changes: DetailChange[] = [];
+      let countedThread = false;
+      for (const m of targets) {
+        changes.push({ id: m.id, from: m.unread });
+        const folders = m.folders.length > 0 ? m.folders : detail.folders;
+        if (addFolderDelta(`message:${m.id}`, unambiguousFolderIDs(folders))) {
+          countedThread = true;
+        }
+      }
+
+      if (wholeThread && countedThread) {
+        counted.add(`thread:${detail.key}`);
+      }
+
+      const targetIDs = new Set(targets.map((m) => m.id));
+      const messages = detail.messages.map((m) => (targetIDs.has(m.id) ? { ...m, unread: update.unread } : m));
+
+      return {
+        detail: { ...detail, messages, unread: messages.some((m) => m.unread) },
+        changes,
+      };
+    };
+
+    const revertDetail = (detail: ThreadDetail, changes: readonly DetailChange[]): ThreadDetail => {
+      const prior = new Map(changes.map((change) => [change.id, change.from]));
+      let touched = false;
+      const messages = detail.messages.map((m) => {
+        const from = prior.get(m.id);
+        if (from === undefined || m.unread !== update.unread) {
+          return m;
+        }
+
+        touched = true;
+        return { ...m, unread: from };
+      });
+
+      if (!touched) {
+        return detail;
+      }
+
+      return { ...detail, messages, unread: messages.some((m) => m.unread) };
+    };
+
+    const detail = detailState.value;
+    if (detail.kind === "ready") {
+      const next = updateDetail(detail.detail);
+      if (next.detail !== detail.detail) {
+        detailState.value = { kind: "ready", detail: next.detail };
+        const key = detail.detail.key;
+        undos.push(() => {
+          const current = detailState.value;
+          if (current.kind !== "ready" || current.detail.key !== key) {
+            return false;
+          }
+
+          const reverted = revertDetail(current.detail, next.changes);
+          if (reverted === current.detail) {
+            return false;
+          }
+
+          detailState.value = { kind: "ready", detail: reverted };
+          return true;
+        });
+      }
+    }
+
+    for (const [key, cached] of [...detailCache]) {
+      const next = updateDetail(cached);
+      if (next.detail !== cached) {
+        detailCache.set(key, next.detail);
+        undos.push(() => {
+          const current = detailCache.get(key);
+          if (current === undefined) {
+            return false;
+          }
+
+          const reverted = revertDetail(current, next.changes);
+          if (reverted === current) {
+            return false;
+          }
+
+          detailCache.set(key, reverted);
+          return true;
+        });
+      }
+    }
+
+    for (const [key, response] of [...cache]) {
+      const next = updateList(response);
+      if (next.response !== response) {
+        cache.set(key, next.response);
+        undos.push(() => {
+          const current = cache.get(key);
+          if (current === undefined) {
+            return false;
+          }
+
+          const reverted = revertList(current, next.changes);
+          if (reverted === current) {
+            return false;
+          }
+
+          cache.set(key, reverted);
+          return true;
+        });
+      }
+    }
+
+    const list = listState.value;
+    if (list.kind === "ready") {
+      const next = updateList(list.response);
+      if (next.response !== list.response) {
+        listState.value = { kind: "ready", response: next.response };
+        undos.push(() => {
+          const current = listState.value;
+          if (current.kind !== "ready") {
+            return false;
+          }
+
+          const reverted = revertList(current.response, next.changes);
+          if (reverted === current.response) {
+            return false;
+          }
+
+          listState.value = { kind: "ready", response: reverted };
+          return true;
+        });
+      }
+    }
+
+    // Folder counts are adjusted by the delta actually applied after clamping
+    // at zero, so reverting a failed action cannot invent an extra unread
+    // message (e.g. mark-read from zero then fail stays zero).
+    const currentFolders = folders.value;
+    if (currentFolders !== null && folderDeltas.size > 0) {
+      const applied: [number, number][] = [];
+      const nextFolders = currentFolders.folders.map((f) => {
+        const delta = folderDeltas.get(f.id);
+        if (delta === undefined || delta === 0) {
+          return f;
+        }
+
+        const unread = Math.max(0, f.unread + delta);
+        if (unread === f.unread) {
+          return f;
+        }
+
+        applied.push([f.id, unread - f.unread]);
+        return { ...f, unread };
+      });
+
+      if (applied.length > 0) {
+        folders.value = { ...currentFolders, folders: nextFolders };
+        syncTitle();
+        undos.push(() => {
+          const current = folders.value;
+          if (current === null) {
+            return false;
+          }
+
+          let touched = false;
+          const reverted = current.folders.map((f) => {
+            const entry = applied.find(([id]) => id === f.id);
+            if (entry === undefined) {
+              return f;
+            }
+
+            const unread = Math.max(0, f.unread - entry[1]);
+            if (unread === f.unread) {
+              return f;
+            }
+
+            touched = true;
+            return { ...f, unread };
+          });
+
+          if (!touched) {
+            return false;
+          }
+
+          folders.value = { ...current, folders: reverted };
+          syncTitle();
+          return true;
+        });
+      }
+    }
+
+    if (undos.length === 0) {
+      return null;
+    }
+
+    let reverted = false;
+    return {
+      revert: () => {
+        if (reverted) {
+          return false;
+        }
+
+        reverted = true;
+        let changed = false;
+        for (let i = undos.length - 1; i >= 0; i--) {
+          if (undos[i]!()) {
+            changed = true;
+          }
+        }
+
+        return changed;
+      },
+    };
+  };
+  const unsubscribeReadState = readState.subscribe(applyReadState);
+
   // refetchIfAffected refreshes the visible page or conversation only when the
   // changed hint names it (SPEC §14.3). Folders are compared by id, threads by
   // key, and an empty affected set means "everything" (a broad pass).
@@ -910,7 +1314,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         return;
       }
       case "sync": {
-        const payload = parseJSON<{ phase: string; done: number; total: number }>(data);
+        const payload = parseJSON<{ phase: string; done: number; total: number; folder?: string }>(data);
         if (payload === null) {
           return;
         }
@@ -924,19 +1328,29 @@ export function createShellStore(deps: ShellDeps): ShellStore {
           // appears without a manual refresh (037, SPEC §8.1).
           void recoverFromEmptyFirstSync();
         } else {
-          syncProgress.value = { phase: payload.phase, done: payload.done, total: payload.total };
+          syncProgress.value = {
+            phase: payload.phase,
+            done: payload.done,
+            total: payload.total,
+            ...(payload.folder !== undefined && payload.folder !== "" ? { folder: payload.folder } : {}),
+          };
         }
 
         return;
       }
       case "action_failed": {
-        const payload = parseJSON<{ message?: string }>(data);
+        const payload = parseJSON<{ action_id?: string; message?: string }>(data);
+        const message = payload?.message ?? strings.actions.failed;
         // The worker publishes this before the HTTP response reaches the acting
         // tab, so an in-flight action's own failure is toasted by performAction
         // instead; other tabs (or a later event) still get the toast. The
         // refresh runs either way so the screen returns to the truth.
         if (inFlight === 0) {
-          showToast(payload?.message ?? strings.actions.failed, { tone: "error" });
+          showToast(message, { tone: "error" });
+        } else {
+          // Hold it until the reply arrives: a delete answers 200 before the
+          // worker runs, so its failure cannot be replaced by an HTTP error.
+          pendingFailures.push({ id: payload?.action_id ?? "", message });
         }
 
         void refresh();
@@ -1150,10 +1564,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     return resolved === undefined ? base : { ...base, folder: resolved };
   };
 
-  const loadDetail = async (current: Route, useCache: boolean): Promise<void> => {
+  const loadDetail = async (current: Route, useCache: boolean): Promise<ThreadDetail | null> => {
     const key = current.threadKey;
     if (key === undefined) {
-      return;
+      return null;
     }
 
     const query = detailQueryFor(current);
@@ -1167,7 +1581,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     if (cached !== undefined) {
       detailState.value = { kind: "ready", detail: cached };
       if (!prefetchedDetails.has(cacheKey)) {
-        return;
+        return null;
       }
     } else {
       detailState.value = { kind: "loading" };
@@ -1178,7 +1592,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     try {
       const detail = await deps.api.thread(key, query);
       if (generation !== gen) {
-        return;
+        return null;
       }
 
       // 029 answers a merged/renamed key with the conversation's canonical key.
@@ -1204,12 +1618,14 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       }
 
       detailState.value = { kind: "ready", detail };
+      return detail;
     } catch (err) {
       if (generation !== gen) {
-        return;
+        return null;
       }
 
       handleDetailError(err);
+      return null;
     }
   };
 
@@ -1362,7 +1778,18 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
 
     if (next.threadKey !== undefined) {
-      await loadDetail(next, useCache);
+      const opened = await loadDetail(next, useCache);
+      // Opening a conversation marks it read through the normal action path,
+      // once per navigation. A prefetch, refresh or failed load never reaches
+      // here with a ready detail, and a later Mark unread is not undone by a
+      // re-render because this runs only for the navigation itself.
+      if (opened !== null && opened.unread) {
+        void performAction({
+          op: "mark_read",
+          ...baseRequest(route.value, folders.value, [opened.key]),
+        });
+      }
+
       return;
     }
 
@@ -1453,6 +1880,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // suppresses the duplicate toast while an action is in flight instead (plan
   // review note). The refresh still runs.
   let inFlight = 0;
+  // pendingFailures holds action_failed events seen while an action is in
+  // flight, so a reply can claim its own error (velo-e1m: an async delete
+  // answers 200, leaving the event as its only failure signal).
+  let pendingFailures: { id: string; message: string }[] = [];
 
   const applyOptimistic = (req: ActionRequest): void => {
     const keys = new Set(req.threads ?? []);
@@ -1462,15 +1893,14 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       req.op === "delete" ||
       req.op === "delete_forever" ||
       req.op === "move" ||
-      req.op === "report_spam" ||
       req.op === "not_spam" ||
       req.op === "empty_trash" ||
       req.op === "empty_junk";
     const starred = req.op === "star" ? true : req.op === "unstar" ? false : undefined;
-    const unread = req.op === "mark_unread" ? true : req.op === "mark_read" ? false : undefined;
+    const empties = req.op === "empty_trash" || req.op === "empty_junk";
 
-    const matchesThread = (key: string): boolean => keys.has(key);
-    const matchesMessage = (id: number, threadKey: string): boolean => ids.has(id) || keys.has(threadKey);
+    const matchesThread = (key: string): boolean => empties || keys.has(key);
+    const matchesMessage = (id: number, threadKey: string): boolean => empties || ids.has(id) || keys.has(threadKey);
 
     const list = listState.value;
     if (list.kind === "ready") {
@@ -1484,7 +1914,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
           return [];
         }
 
-        return [{ ...item, starred: starred ?? item.starred, unread: unread ?? item.unread }];
+        return [{ ...item, starred: starred ?? item.starred }];
       });
       const removed = list.response.items.length - items.length;
       listState.value = {
@@ -1503,23 +1933,107 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
 
     const detail = detailState.value;
-    if (detail.kind === "ready" && route.value.threadKey !== undefined) {
-      const messages = detail.detail.messages.map((m) =>
-        starred === undefined && unread === undefined ? m : { ...m, starred: starred ?? m.starred, unread: unread ?? m.unread },
-      );
-      detailState.value = { kind: "ready", detail: { ...detail.detail, messages } };
+    if (detail.kind === "ready" && route.value.threadKey !== undefined && starred !== undefined) {
+      const messages = detail.detail.messages.map((m) => ({ ...m, starred: starred ?? m.starred }));
+      const next: ThreadDetail = { ...detail.detail, messages };
+      detailState.value = { kind: "ready", detail: next };
+      for (const [key, cached] of detailCache) {
+        if (cached.key === detail.detail.key) {
+          detailCache.set(key, next);
+        }
+      }
     }
+  };
+
+  const isDeleteAction = (op: ActionKind): boolean =>
+    op === "delete" || op === "delete_forever" || op === "empty_trash" || op === "empty_junk";
+
+  // deleteSnapshot captures the pre-delete screen so a failed delete can put
+  // the row and an open conversation back immediately (velo-e1m). It also keeps
+  // the page cache in step: returning from a conversation reads the cached list,
+  // so a deleted row must leave both the visible list and the cache.
+  const applyOptimisticDelete = (
+    req: ActionRequest,
+  ): {
+    list: ListState;
+    detail: DetailState;
+    active: number;
+    selection: ReadonlySet<string>;
+    cache: Map<string, ThreadsResponse>;
+  } => {
+    const snapshot = {
+      list: listState.value,
+      detail: detailState.value,
+      active: activeIndex.value,
+      selection: selection.value,
+      cache: new Map(cache),
+    };
+
+    applyOptimistic(req);
+
+    // Drop the deleted rows from cached list pages too, so Back is instant and
+    // does not resurrect what the optimistic removal just hid. An empty action
+    // applies to the current role view only, never to every cached page.
+    for (const [key, response] of cache) {
+      if ((req.op === "empty_trash" || req.op === "empty_junk") && !key.startsWith(`${req.view}|`)) {
+        continue;
+      }
+
+      const items = response.items.filter((item) => {
+        if (req.op === "empty_trash" || req.op === "empty_junk") {
+          return false;
+        }
+
+        if ("key" in item) {
+          return !(req.threads ?? []).includes(item.key);
+        }
+
+        return !(req.messages ?? []).includes(item.id) && !(req.threads ?? []).includes(item.threadKey);
+      });
+      if (items.length !== response.items.length) {
+        setCache(key, { ...response, total: Math.max(0, response.total - (response.items.length - items.length)), items });
+      }
+    }
+
+    if (route.value.threadKey !== undefined) {
+      backToList();
+    }
+
+    return snapshot;
   };
 
   const performAction = async (req: ActionRequest): Promise<void> => {
     cancelPrefetch();
     endDrag();
-    applyOptimistic(req);
+    // A read/unread action changes state through the read-state event bus: the
+    // list store subscribes and applies the row flags, cached pages, folder
+    // unread counts and title (velo-2dn). It is emitted from here, the code path
+    // that issues the mark-read call, and reverted if the call fails.
+    const readUpdate: ReadStateUpdate | undefined =
+      req.op === "mark_read" || req.op === "mark_unread"
+        ? {
+            threads: req.threads ?? [],
+            ...(req.messages !== undefined ? { messages: req.messages } : {}),
+            unread: req.op === "mark_unread",
+          }
+        : undefined;
+    const deleteSnapshot = isDeleteAction(req.op) ? applyOptimisticDelete(req) : undefined;
+    if (deleteSnapshot === undefined && readUpdate === undefined) {
+      applyOptimistic(req);
+    }
+    const readEffect = readUpdate === undefined ? null : readState.emit(readUpdate);
     inFlight++;
 
     try {
       const reply = await deps.api.performAction(req);
-      if (reply.undoable) {
+      const failed = takePendingFailure(reply.action_id);
+      if (failed !== null) {
+        // A worker failure settled before the reply (an async delete answers
+        // 200), so the event is this action's outcome, not a second report.
+        // Revert any optimistic read-state change before showing the failure.
+        readEffect?.revert();
+        showToast(failed, { tone: "error" });
+      } else if (reply.undoable) {
         showToast(actionDoneLabel(req.op), { undo: () => void undoAction(reply.action_id) });
       }
     } catch (err) {
@@ -1529,13 +2043,71 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         return;
       }
 
-      // Never restore the pre-action snapshot: the plan may have partially
-      // executed. Refetch and render the server's truth (P1).
-      await refresh();
+      // The HTTP outcome names the failure: drop the worker's duplicate event.
+      takePendingFailure("");
+
+      if (readEffect !== null) {
+        // Put the rows (and their folder counts/title) back to their prior
+        // state before refreshing the server's truth.
+        readEffect.revert();
+      }
+
+      if (deleteSnapshot !== undefined) {
+        // A delete failure restores the rows and any open conversation at once,
+        // then refreshes the server's truth in the background (velo-e1m).
+        listState.value = deleteSnapshot.list;
+        detailState.value = deleteSnapshot.detail;
+        activeIndex.value = deleteSnapshot.active;
+        selection.value = deleteSnapshot.selection;
+        cache.clear();
+        for (const [key, value] of deleteSnapshot.cache) {
+          cache.set(key, value);
+        }
+        void refresh();
+      } else {
+        await refresh();
+      }
       showToast(apiErr.message ?? strings.actions.failed, { tone: "error" });
     } finally {
-      inFlight--;
+      finishInFlight();
     }
+  };
+
+  // finishInFlight settles the in-flight count and reports any worker failure
+  // that no reply claimed (a failure for another tab, or one that arrived after
+  // its reply was already gone).
+  const finishInFlight = (): void => {
+    inFlight--;
+    if (inFlight > 0 || pendingFailures.length === 0) {
+      return;
+    }
+
+    const leftovers = pendingFailures;
+    pendingFailures = [];
+    for (const failure of leftovers) {
+      showToast(failure.message, { tone: "error" });
+    }
+  };
+
+  // takePendingFailure claims the pending action_failed event for a reply. An
+  // empty id claims the newest (an HTTP error has no id to match); it returns
+  // null when nothing is waiting.
+  const takePendingFailure = (actionID: string): string | null => {
+    if (pendingFailures.length === 0) {
+      return null;
+    }
+
+    const index =
+      actionID === ""
+        ? pendingFailures.length - 1
+        : pendingFailures.findIndex((failure) => failure.id === actionID);
+    if (index < 0) {
+      return null;
+    }
+
+    const [failure] = pendingFailures.splice(index, 1);
+
+    return failure?.message ?? null;
   };
 
   const undoAction = async (id: string): Promise<void> => {
@@ -1552,7 +2124,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       const apiErr = err as Partial<ApiError>;
       showToast(apiErr.message ?? strings.actions.undoFailed, { tone: "error" });
     } finally {
-      inFlight--;
+      finishInFlight();
     }
 
     await refresh();
@@ -1983,6 +2555,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     navOpen,
     navExpanded,
     rail,
+    folderSectionOpen,
+    expandedFolders,
     syncProgress,
     announce,
     toasts,
@@ -2070,6 +2644,19 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         drawerOpen.value = false;
       }
     },
+    toggleFolderSection: () => {
+      folderSectionOpen.value = !folderSectionOpen.value;
+    },
+    toggleFolder: (id) => {
+      const next = new Set(expandedFolders.value);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+
+      expandedFolders.value = next;
+    },
     createFolder,
     renameFolder,
     deleteFolder,
@@ -2088,6 +2675,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       unsubscribe = undefined;
       unsubscribeViewport?.();
       unsubscribeViewport = undefined;
+      unsubscribeReadState();
       eventSource?.close();
       eventSource = undefined;
       clearSearchNotice();
@@ -2299,8 +2887,6 @@ function actionDoneLabel(op: ActionRequest["op"]): string {
     case "empty_trash":
     case "empty_junk":
       return strings.actions.emptied;
-    case "report_spam":
-      return strings.actions.reportedSpam;
     case "not_spam":
       return strings.actions.notSpam;
     case "star":

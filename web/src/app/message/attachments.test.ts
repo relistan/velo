@@ -5,6 +5,7 @@ import {
   closeLightbox,
   isImagePart,
   openLightbox,
+  partDownloadURL,
   partURL,
   rawURL,
   type PartMeta,
@@ -26,6 +27,7 @@ describe("attachment helpers", () => {
   it("builds part URLs from the message id and cached part", () => {
     expect(partURL(7, "1.2")).toBe("/api/messages/7/parts/1.2");
     expect(partURL(7, "a/b")).toBe("/api/messages/7/parts/a%2Fb");
+    expect(partDownloadURL(7, "1.2")).toBe("/api/messages/7/parts/1.2?download=1");
   });
 
   it("builds raw URLs with the download flag only when asked", () => {

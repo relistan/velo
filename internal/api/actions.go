@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -19,8 +21,9 @@ import (
 // POST /api/actions and POST /api/actions/{id}/undo. The handler resolves the
 // selection from the cache (thread keys / message ids to rows visible in the
 // current view, P4) and hands a partly-filled mailbox.Request to the worker,
-// which plans against its live session and executes on the foreground lane. The
-// POST waits for the round-trip so a fast Undo cannot 404 (plan §2).
+// which plans against its live session and executes on the foreground lane.
+// Non-delete actions wait for the round-trip so a fast Undo cannot 404 (plan
+// §2); delete-family actions queue the intent and answer at once (velo-e1m).
 
 // defaultActionTimeout bounds the HTTP wait for an action's IMAP round-trip. It
 // bounds only the handler's wait, not the foreground lane (plan §2, §18).
@@ -37,7 +40,8 @@ type actionRequest struct {
 }
 
 // actionResponse is the POST /api/actions answer: the minted action id and
-// whether the SPA should offer Undo (021).
+// whether the SPA should offer Undo (021). For an async delete Undo is offered
+// when the worker will register an entry for a plain delete (velo-e1m).
 type actionResponse struct {
 	ActionID string `json:"action_id"`
 	Undoable bool   `json:"undoable"`
@@ -119,6 +123,32 @@ func (s *server) postAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Deletes are asynchronous (velo-e1m): the response returns once the intent
+	// is accepted and the worker performs the IMAP move/expunge in the
+	// background, the same way mark-read and search passes already do. The
+	// action id is minted here so the response and the worker's undo registry
+	// share it; Undo works once the worker has registered the action.
+	if isAsyncDelete(action) {
+		actionID, err := s.mintActionID()
+		if err != nil {
+			s.writeInternal(w, r, err)
+
+			return
+		}
+
+		j := worker.NewActionJobWithID(req, actionID)
+		if !s.enqueueAction(w, r, sess, user, j) {
+			return
+		}
+
+		writeJSON(w, s.apiLogger(), http.StatusOK, actionResponse{
+			ActionID: actionID,
+			Undoable: action == mailbox.ActionDelete,
+		})
+
+		return
+	}
+
 	j := worker.NewActionJob(req)
 
 	res, err := s.submitAction(w, r, sess, user, j)
@@ -127,6 +157,76 @@ func (s *server) postAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, s.apiLogger(), http.StatusOK, actionResponse{ActionID: res.ActionID, Undoable: res.Undoable})
+}
+
+// isAsyncDelete reports whether action performs delete-family IMAP work that
+// should run after the HTTP response (velo-e1m).
+func isAsyncDelete(action mailbox.ActionKind) bool {
+	switch action {
+	case mailbox.ActionDelete, mailbox.ActionDeleteForever,
+		mailbox.ActionEmptyTrash, mailbox.ActionEmptyJunk:
+		return true
+	default:
+		return false
+	}
+}
+
+// mintActionID returns an opaque action id from the injected random source.
+func (s *server) mintActionID() (string, error) {
+	if s.deps.Rand == nil {
+		return "", errors.New("api: random source unavailable")
+	}
+
+	buf := make([]byte, 16)
+	if _, err := io.ReadFull(s.deps.Rand, buf); err != nil {
+		return "", err
+	}
+
+	return hex.EncodeToString(buf), nil
+}
+
+// enqueueAction queues j on the worker without waiting for its IMAP work, so an
+// async delete can answer once the intent is accepted (velo-e1m). It maps a
+// submit failure onto the wire and reports whether the handler should continue.
+// Once queued, any later Undo job is ordered behind the delete, so a fast Undo
+// still finds its registry entry. A job that fails publishes action_failed and
+// the SPA refetches server truth.
+func (s *server) enqueueAction(
+	w http.ResponseWriter, r *http.Request, sess authResult, user store.User, j *worker.Job,
+) bool {
+	ctx, cancel := clockwork.WithTimeout(r.Context(), s.deps.Clock, s.actionTimeout())
+	defer cancel()
+
+	ensure := func(ctx context.Context) error {
+		return s.deps.Workers.Ensure(ctx, s.startParams(user, sess.auth))
+	}
+
+	if err := s.deps.Workers.Enqueue(ctx, user.ID, j, ensure); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return false
+		}
+
+		if errors.Is(err, context.DeadlineExceeded) {
+			writeFailure(w, s.apiLogger(), Failure{
+				Status: http.StatusBadGateway, Code: "mail_server_error",
+				Message: actionErrorText,
+			})
+
+			return false
+		}
+
+		if errors.Is(err, worker.ErrNoWorker) {
+			s.writeSyncing(w, r)
+
+			return false
+		}
+
+		s.writeInternal(w, r, err)
+
+		return false
+	}
+
+	return true
 }
 
 // postUndo handles POST /api/actions/{id}/undo (021, SPEC §8.5).

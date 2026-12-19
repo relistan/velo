@@ -98,6 +98,45 @@
   position: relative;
 }
 
+/* The first-sync status (velo-r7h). It sits between the controls and the
+ * account menu, never in the list or sheet flow, so it cannot shift either.
+ * The text shrinks/ellipses first and the thin track carries progress at narrow
+ * widths. */
+.topbar__sync {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 0 1 220px;
+  min-width: 48px;
+  max-width: 220px;
+}
+
+.topbar__sync-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  text-align: right;
+}
+
+.topbar__sync-track {
+  display: block;
+  height: 3px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-border) 35%, transparent);
+  overflow: hidden;
+}
+
+.topbar__sync-fill {
+  display: block;
+  height: 100%;
+  min-width: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  transition: width var(--motion);
+}
+
 .topbar__account-button {
   border: none;
   background: transparent;
@@ -459,10 +498,36 @@
 }
 
 .nav__heading {
+  margin: 20px 0 6px;
+}
+
+.nav__folders-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px 0 4px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-muted);
   font-size: 13px;
   font-weight: 700;
-  color: var(--color-text-muted);
-  margin: 20px 16px 6px;
+  cursor: pointer;
+}
+
+.nav__folders-toggle:hover {
+  background: color-mix(in srgb, var(--color-accent) 8%, transparent);
+  color: var(--color-text-soft);
+}
+
+.nav__folders-toggle .icon {
+  transition: transform var(--motion);
+}
+
+.nav__folders-toggle[aria-expanded="false"] .icon {
+  transform: rotate(-90deg);
 }
 
 .nav__tree .nav__link {
@@ -470,15 +535,66 @@
   font-size: 13px;
 }
 
+.nav__folder-row {
+  display: flex;
+  align-items: center;
+}
+
+.nav__folder-row .nav__link {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.nav__folder-toggle,
+.nav__folder-toggle-spacer {
+  flex: none;
+  width: 22px;
+  height: 22px;
+}
+
+.nav__folder-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.nav__folder-toggle:hover {
+  background: color-mix(in srgb, var(--color-accent) 8%, transparent);
+  color: var(--color-text-soft);
+}
+
+.nav__folder-toggle .icon {
+  transition: transform var(--motion);
+}
+
+.nav__folder-toggle[aria-expanded="false"] .icon {
+  transform: rotate(-90deg);
+}
+
 .shell__main {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  margin: 0 14px 14px 0;
+  margin: 0 var(--sheet-gutter) var(--sheet-gutter) 0;
   border-radius: var(--radius-xl);
   background: var(--color-surface);
   box-shadow: 0 1px 3px color-mix(in srgb, var(--color-accent-strong) 10%, transparent);
   overflow: auto;
+}
+
+/* When the navigation is collapsed to zero width the sheet keeps the same
+ * gutter on the left as on the right and between panes (SPEC §15.2). Below
+ * 768 px the sheet is full-bleed, so this only applies above the drawer. */
+@media (min-width: 768px) {
+  .shell:has(.nav--collapsed) .shell__main {
+    margin-left: var(--sheet-gutter);
+  }
 }
 
 .list,
@@ -494,24 +610,25 @@
   padding: 0 12px;
 }
 
-/* Two-line rows (Meadow): check, star, avatar, sender/date, subject/snippet.
- * The height is the density token plus the 26 px the second line needs, so
- * default is 66 px, comfortable 74 px and compact 58 px. */
+/* One-line rows at wide widths: check, star, avatar, a fixed-width sender
+ * column, then subject+snippet with the labels at the end. Below 768 px the
+ * row falls back to two lines (SPEC §15.3, §15.9). The height is the density
+ * token plus the 10 px the single line needs, so default is 50 px, comfortable
+ * 58 px and compact 42 px. */
 .row {
   display: grid;
   position: relative;
   align-items: center;
-  height: calc(var(--row-height) + 26px);
+  height: calc(var(--row-height) + 10px);
   margin: 1px 0;
   padding: 0 16px 0 8px;
   border-radius: var(--radius-lg);
   cursor: pointer;
-  grid-template-columns: 30px 34px 48px minmax(0, 1fr) auto;
-  grid-template-rows: auto auto;
+  grid-template-columns: 30px 34px 48px var(--list-sender-w) minmax(0, 1fr) auto;
+  grid-template-rows: auto;
   column-gap: 4px;
-  grid-template-areas:
-    "check star avatar who date"
-    "check star avatar subj subj";
+  grid-template-areas: "check star avatar who subj date";
+  line-height: 1.25;
 }
 
 .row td {
@@ -608,29 +725,58 @@
   align-self: center;
 }
 
-.row__participants {
+/* Keep the avatar and its 4 px unread ring inside the shorter row at every
+ * density, without changing the density tokens (SPEC §15.7). */
+.row__avatar .avatar {
+  width: min(40px, calc(var(--row-height) - 2px));
+  height: min(40px, calc(var(--row-height) - 2px));
+  font-size: 13px;
+}
+
+.row td.row__participants {
   grid-area: who;
-  align-self: end;
+  align-self: center;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   width: auto;
   max-width: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: 14px;
   color: var(--color-text-soft);
 }
 
-/* Row content: line one is sender + date, line two subject + snippet. */
-.row__subject {
-  grid-area: subj;
-  align-self: start;
-  width: auto;
-  max-width: none;
+.row__participants-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Subject + snippet take the remaining width; the folder labels and paperclip
+ * trail at the end of the line (SPEC §15.3, 051). */
+.row td.row__subject {
+  grid-area: subj;
+  align-self: center;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  width: auto;
+  max-width: none;
   font-size: 14px;
   color: var(--color-text-muted);
+}
+
+.row__line {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row__subject-text,
+.row__snippet {
+  white-space: nowrap;
 }
 
 .row__subject-text {
@@ -645,6 +791,7 @@
 
 .row__attachment {
   display: inline-flex;
+  flex: none;
   vertical-align: middle;
   margin-left: var(--space-2);
   color: var(--color-orange);
@@ -652,7 +799,7 @@
 
 .row__date {
   grid-area: date;
-  align-self: end;
+  align-self: center;
   position: relative;
   width: auto;
   padding: 0;
@@ -692,7 +839,8 @@
 /* The count after a participant is a small sand pill, not inline text. */
 .row__count {
   display: inline-block;
-  margin-left: 6px;
+  flex: none;
+  margin-left: 0;
   padding: 0 7px;
   border-radius: 8px;
   background: var(--color-sand);
@@ -702,27 +850,39 @@
   vertical-align: baseline;
 }
 
-/* Folder chips are sand pills. */
+/* Folder labels are quiet, small pills at the end of the row, just before the
+ * paperclip and date (051). */
 .row__folders {
   display: inline-flex;
+  flex: none;
   vertical-align: middle;
-  margin-right: var(--space-2);
+  margin-left: var(--space-2);
+  gap: var(--space-1);
 }
 
 .row__folders .row__folder {
   margin-left: 0;
-  margin-right: var(--space-1);
+  margin-right: 0;
 }
 
 .row__folder {
   display: inline-block;
-  padding: 1px 10px;
+  max-width: 120px;
+  padding: 0 6px;
   border-radius: var(--radius-pill);
-  font-weight: 600;
+  font-weight: 500;
   vertical-align: middle;
-  background: var(--color-chip-bg);
-  color: var(--color-chip-text);
-  font-size: 12px;
+  background: var(--color-surface-muted);
+  color: var(--color-text-muted);
+  font-size: 11px;
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row__folder--more {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Hover (or focus-within) swaps the date for a floating action pill. */
@@ -781,6 +941,29 @@
   .row__hover-actions {
     display: none !important;
   }
+
+  /* Below 768 px the row falls back to two lines so the sender and subject
+   * keep their full width (SPEC §15.9, 051). */
+  .row {
+    height: calc(var(--row-height) + 26px);
+    grid-template-columns: 30px 34px 48px minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    grid-template-areas:
+      "check star avatar who date"
+      "check star avatar subj subj";
+  }
+
+  .row td.row__participants {
+    align-self: end;
+  }
+
+  .row td.row__subject {
+    align-self: start;
+  }
+
+  .row__date {
+    align-self: end;
+  }
 }
 
 .row--dragging > td {
@@ -790,12 +973,12 @@
 /* Drag and drop onto folders (034, SPEC §15.2). A target that accepts the
  * current drag and the hovered one are both visibly marked, not by colour
  * alone: the droppable node gets an outline, the hovered node a filled tint. */
-.nav__folder-node--droppable > .nav__link {
+.nav__folder-node--droppable .nav__folder-row > .nav__link {
   outline: 1px dashed var(--color-accent);
   outline-offset: -1px;
 }
 
-.nav__folder-node--drop > .nav__link {
+.nav__folder-node--drop .nav__folder-row > .nav__link {
   background: color-mix(in srgb, var(--color-accent) 18%, transparent);
 }
 
@@ -1132,6 +1315,21 @@
 
   .topbar__account {
     margin-left: 0;
+  }
+
+  .topbar__sync {
+    flex: 0 0 48px;
+  }
+
+  .topbar__sync-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
 }
 

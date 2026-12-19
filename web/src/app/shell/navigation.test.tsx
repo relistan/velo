@@ -44,6 +44,32 @@ function app(options: { viewport?: FakeViewport; path?: string } = {}) {
   return renderApp({ api, signedIn: true, path: options.path ?? "/inbox", viewport: options.viewport });
 }
 
+const treeFolders = {
+  folders: [
+    { id: 1, name: "INBOX", parentId: null, role: "inbox", total: 2, unread: 2 },
+    { id: 2, name: "Archive", parentId: null, role: null, total: 0, unread: 0 },
+    { id: 4, name: "Projects", parentId: null, role: null, total: 0, unread: 3 },
+    { id: 5, name: "Projects/Velo", parentId: 4, role: null, total: 0, unread: 0 },
+    { id: 6, name: "Work", parentId: null, role: null, total: 0, unread: 0 },
+    { id: 7, name: "Work/Reports", parentId: 6, role: null, total: 0, unread: 0 },
+  ],
+  delim: "/",
+};
+
+function treeApp(path = "/inbox") {
+  const api = new FakeApi().onSession(session).onFolders(treeFolders).onThreads("inbox", emptyInbox);
+  // happy-dom is 1024 px wide, so the CSS applies the icon-rail media query and
+  // hides the folder tree until the rail is expanded (033 B2).
+  return renderApp({ api, signedIn: true, path, viewport: new FakeViewport(false, true) });
+}
+
+async function expandRail(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  const menu = await screen.findByRole("button", { name: strings.shell.menuButton });
+  if (menu.getAttribute("aria-expanded") === "false") {
+    await user.click(menu);
+  }
+}
+
 /** shellReady waits for the first load to finish, so a route change cannot reset the nav mid-test. */
 async function shellReady(): Promise<void> {
   await screen.findByText(strings.shell.empty);
@@ -113,7 +139,8 @@ describe("navigation rail and drawer (033)", () => {
     await user.click(menu);
     await waitFor(() => expect(menu.getAttribute("aria-expanded")).toBe("true"));
     expect(nav.classList.contains("nav--expanded")).toBe(true);
-    // The folder tree is reachable once expanded.
+    // The folder tree is revealed once expanded and its section opened.
+    await user.click(within(nav).getByRole("button", { name: strings.shell.foldersHeading }));
     await waitFor(() => expect(screen.queryByRole("link", { name: /Archive/ })).not.toBeNull());
 
     // A second press returns to the icon rail, still visible (not collapsed).
@@ -231,6 +258,77 @@ describe("navigation rail and drawer (033)", () => {
 });
 
 describe("accessibility pass (033)", () => {
+  it("hides the Folders section by default and toggles it from the keyboard", async () => {
+    const user = userEvent.setup({ delay: null });
+    treeApp();
+    await shellReady();
+    await expandRail(user);
+
+    const nav = screen.getByRole("navigation", { name: strings.shell.navLabel });
+    const toggle = await within(nav).findByRole("button", { name: strings.shell.foldersHeading });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.getAttribute("aria-controls")).toBe("velo-folders");
+    expect(document.getElementById("velo-folders")?.hidden).toBe(true);
+    expect(within(nav).queryByRole("link", { name: "Archive" })).toBeNull();
+
+    // Keyboard-operable: focus and Enter opens the section and reveals the tree.
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+    expect(document.getElementById("velo-folders")?.hidden).toBe(false);
+    expect(within(nav).getByRole("link", { name: "Archive" })).toBeTruthy();
+
+    // A second press collapses it again.
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("false"));
+    expect(within(nav).queryByRole("link", { name: "Archive" })).toBeNull();
+  });
+
+  it("expands and collapses folder parents independently with a chevron", async () => {
+    const user = userEvent.setup({ delay: null });
+    treeApp();
+    await shellReady();
+    await expandRail(user);
+
+    const nav = screen.getByRole("navigation", { name: strings.shell.navLabel });
+    await user.click(await within(nav).findByRole("button", { name: strings.shell.foldersHeading }));
+
+    const projects = within(nav).getByRole("button", { name: strings.shell.expandFolder.replace("{folder}", "Projects") });
+    const work = within(nav).getByRole("button", { name: strings.shell.expandFolder.replace("{folder}", "Work") });
+    expect(projects.getAttribute("aria-expanded")).toBe("false");
+    expect(work.getAttribute("aria-expanded")).toBe("false");
+    expect(within(nav).queryByRole("link", { name: "Velo" })).toBeNull();
+    expect(within(nav).queryByRole("link", { name: "Reports" })).toBeNull();
+
+    await user.click(projects);
+    await waitFor(() => expect(projects.getAttribute("aria-expanded")).toBe("true"));
+    expect(within(nav).getByRole("link", { name: "Velo" })).toBeTruthy();
+    // The sibling parent is untouched: expansion is independent.
+    expect(work.getAttribute("aria-expanded")).toBe("false");
+    expect(within(nav).queryByRole("link", { name: "Reports" })).toBeNull();
+
+    // Enter on a focused chevron collapses the parent again.
+    projects.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(projects.getAttribute("aria-expanded")).toBe("false"));
+    expect(within(nav).queryByRole("link", { name: "Velo" })).toBeNull();
+  });
+
+  it("keeps the open folder visible when the route points into a collapsed section", async () => {
+    treeApp("/folder/Projects%2FVelo");
+    await expandRail(userEvent.setup({ delay: null }));
+
+    const nav = await screen.findByRole("navigation", { name: strings.shell.navLabel });
+    // The route forces both the section and its parent open.
+    const toggle = await within(nav).findByRole("button", { name: strings.shell.foldersHeading });
+    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+    const velo = await within(nav).findByRole("link", { name: "Velo" });
+    expect(velo.getAttribute("aria-current")).toBe("page");
+    expect(within(nav).getByRole("button", { name: strings.shell.collapseFolder.replace("{folder}", "Projects") })).toBeTruthy();
+    // The other parent is not forced open.
+    expect(within(nav).getByRole("button", { name: strings.shell.expandFolder.replace("{folder}", "Work") })).toBeTruthy();
+  });
+
   it("offers a skip link that jumps to main", async () => {
     app();
     await shellReady();

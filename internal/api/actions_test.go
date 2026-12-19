@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
 	"velo/internal/mailbox"
 	"velo/internal/store"
+	"velo/internal/testsupport"
 	"velo/internal/worker"
 
 	"github.com/jonboulle/clockwork"
@@ -88,6 +91,61 @@ func TestPostActionResolvesThreadKey(t *testing.T) {
 	if len(jobs[0].Action.Selection.Messages) != 1 {
 		t.Errorf("selection resolved %d messages, want 1", len(jobs[0].Action.Selection.Messages))
 	}
+}
+
+// TestPostActionDeleteReturnsBeforeWorker proves a delete response does not wait
+// for the worker's IMAP round-trip (velo-e1m): the handler answers 200 while the
+// scripted job is still blocked, with the same action id the worker will own.
+func TestPostActionDeleteReturnsBeforeWorker(t *testing.T) {
+	t.Parallel()
+
+	block := make(chan struct{})
+	var release sync.Once
+	releaseBlock := func() { release.Do(func() { close(block) }) }
+	t.Cleanup(releaseBlock)
+
+	started := make(chan *worker.Job, 1)
+	workers := &fakeWorkers{exec: func(j *worker.Job) worker.JobResult {
+		started <- j
+		<-block
+
+		return worker.JobResult{ActionID: "ignored", Undoable: true}
+	}}
+	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
+	h, c := newAPITestServer(t, accounts, workers)
+
+	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+	seedAPIFolder(t, c, "Trash", store.RoleTrash)
+	seedActionMessage(t, c, inbox, "thread-delete", 1, "m1@test")
+
+	body := `{"op":"delete","threads":["thread-delete"],"view":"inbox"}`
+	recCh := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recCh <- authedRequest(t, h, http.MethodPost, "/api/actions", body, mutationHeaders())
+	}()
+
+	rec := testsupport.Await(t, recCh, testsupport.DefaultTimeout)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	var got actionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	if got.ActionID == "" || !got.Undoable {
+		t.Errorf("response = %+v, want a minted undoable action id", got)
+	}
+
+	// The queued job carries the response's action id and is still blocked in
+	// the scripted IMAP work when the HTTP response arrived.
+	job := testsupport.Await(t, started, testsupport.DefaultTimeout)
+	if job.ActionID != got.ActionID {
+		t.Errorf("job.ActionID = %q, want response id %q", job.ActionID, got.ActionID)
+	}
+
+	releaseBlock()
 }
 
 // TestPostActionUnknownOpIs400 proves an unknown op is 400 invalid_request.

@@ -40,7 +40,7 @@ function detail(key: string, overrides: Partial<ThreadDetail> = {}): ThreadDetai
     key,
     subject: "Hello there",
     folders: [{ id: 1, name: "INBOX", role: "inbox" }],
-    unread: true,
+    unread: false,
     starred: false,
     hasAttachment: false,
     messages: [
@@ -54,7 +54,7 @@ function detail(key: string, overrides: Partial<ThreadDetail> = {}): ThreadDetai
         snippet: "new",
         date: "2024-03-04T14:14:00Z",
         folders: [{ id: 1, name: "INBOX", role: "inbox" }],
-        unread: true,
+        unread: false,
         starred: false,
         hasAttachment: false,
         parts: [],
@@ -67,6 +67,58 @@ function detail(key: string, overrides: Partial<ThreadDetail> = {}): ThreadDetai
 const emptyInbox: ThreadsResponse = { total: 0, items: [] };
 
 describe("ActionToolbar", () => {
+  it("offers Mark unread and dispatches mark_unread", async () => {
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", emptyInbox)
+      .onThreadDetail("k1", detail("k1"));
+
+    renderApp({ api, signedIn: true, path: "/inbox/k1" });
+
+    const markUnread = await screen.findByRole("button", { name: strings.conversation.markUnread });
+    await userEvent.click(markUnread);
+
+    await waitFor(() => expect(api.actionCalls()).toHaveLength(1));
+    expect(api.actionCalls()[0]).toMatchObject({ op: "mark_unread", threads: ["k1"], view: "inbox" });
+  });
+
+  it("does not offer Report spam in Inbox", async () => {
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", emptyInbox)
+      .onThreadDetail("k1", detail("k1"));
+
+    renderApp({ api, signedIn: true, path: "/inbox/k1" });
+
+    await screen.findByRole("button", { name: strings.actions.archive });
+    expect(screen.queryByRole("button", { name: "Report spam" })).toBeNull();
+  });
+
+  it("keeps Not spam in the Spam view and dispatches not_spam", async () => {
+    const spamFolders = {
+      folders: [
+        { id: 1, name: "INBOX", parentId: null, role: "inbox", total: 0, unread: 0 },
+        { id: 5, name: "Spam", parentId: null, role: "junk", total: 1, unread: 1 },
+      ],
+      delim: "/",
+    };
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(spamFolders)
+      .onThreads("spam", emptyInbox)
+      .onThreadDetail("s1", detail("s1", { folders: [{ id: 5, name: "Spam", role: "junk" }] }));
+
+    renderApp({ api, signedIn: true, path: "/spam/s1" });
+
+    const notSpam = await screen.findByRole("button", { name: strings.actions.notSpamLabel });
+    await userEvent.click(notSpam);
+
+    await waitFor(() => expect(api.actionCalls()).toHaveLength(1));
+    expect(api.actionCalls()[0]).toMatchObject({ op: "not_spam", threads: ["s1"], view: "spam" });
+  });
+
   it("dispatches archive with the thread key and current view", async () => {
     const api = new FakeApi()
       .onSession(session)

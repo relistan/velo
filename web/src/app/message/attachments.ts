@@ -17,6 +17,12 @@ export function partURL(messageId: number, part: string): string {
   return `/api/messages/${encodeURIComponent(String(messageId))}/parts/${encodeURIComponent(part)}`;
 }
 
+/** partDownloadURL builds the parts URL with the explicit attachment flag, so
+ * even an image part is served with Content-Disposition: attachment. */
+export function partDownloadURL(messageId: number, part: string): string {
+  return `${partURL(messageId, part)}?download=1`;
+}
+
 /** rawURL builds /api/messages/{id}/raw, with ?download=1 for the .eml. */
 export function rawURL(messageId: number, download: boolean): string {
   const base = `/api/messages/${encodeURIComponent(String(messageId))}/raw`;

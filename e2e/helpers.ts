@@ -17,6 +17,17 @@ export async function signIn(page: Page, velo: Velo, username = velo.username): 
   await expect(page.getByRole("grid", { name: strings.shell.listLabel })).toBeVisible();
 }
 
+/** openFolders expands the Folders section when it is collapsed. */
+export async function openFolders(page: Page): Promise<void> {
+  const nav = page.getByRole("navigation", { name: strings.shell.navLabel });
+  const toggle = nav.getByRole("button", { name: strings.shell.foldersHeading });
+  if ((await toggle.getAttribute("aria-expanded")) === "false") {
+    await toggle.click();
+  }
+
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+}
+
 /** clockLeadMs is how far before epoch the page clock starts before load. */
 const clockLeadMs = 1_000;
 

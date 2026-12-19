@@ -57,6 +57,9 @@ type Workers interface {
 	Submit(
 		ctx context.Context, userID int64, j *worker.Job, ensure func(context.Context) error,
 	) (worker.JobResult, error)
+	// Enqueue records a job on the worker's queue without waiting for its IMAP
+	// work, so an async delete can answer once the intent is accepted (velo-e1m).
+	Enqueue(ctx context.Context, userID int64, j *worker.Job, ensure func(context.Context) error) error
 	// SetSMTPCredentials updates a live worker's SMTP password so PUT/DELETE
 	// /api/smtp_credentials takes effect without a restart (025, SPEC §5.6).
 	SetSMTPCredentials(userID int64, password string, set bool)

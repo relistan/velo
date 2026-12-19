@@ -1,7 +1,7 @@
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { strings } from "../strings";
-import { attachmentLabel, partURL, previewURL, type PartMeta } from "./attachments";
+import { attachmentLabel, partDownloadURL, previewURL, type PartMeta } from "./attachments";
 import "./message.css";
 
 // PdfPreview shows a PDF in the browser's own viewer (038, SPEC §13.5). The
@@ -53,7 +53,7 @@ export function PdfPreview(props: PdfPreviewProps): JSX.Element {
       <div class="pdf-preview__panel">
         <div class="pdf-preview__bar">
           <span class="pdf-preview__name">{label}</span>
-          <a class="pdf-preview__download" href={partURL(messageId, part.part)} download>
+          <a class="pdf-preview__download" href={partDownloadURL(messageId, part.part)} download>
             {strings.message.downloadAttachment}
           </a>
           <button ref={closeRef} type="button" class="pdf-preview__close" onClick={onClose}>
@@ -63,7 +63,7 @@ export function PdfPreview(props: PdfPreviewProps): JSX.Element {
         {failed ? (
           <p class="pdf-preview__fallback" role="alert">
             {strings.message.pdfPreviewFallback}{" "}
-            <a href={partURL(messageId, part.part)} download>
+            <a href={partDownloadURL(messageId, part.part)} download>
               {strings.message.downloadAttachment}
             </a>
           </p>

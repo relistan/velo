@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 
 	"velo/internal/search"
 	"velo/internal/store"
+	"velo/internal/worker"
 )
 
 // This file is the read endpoints of the cache-reading API (013, SPEC §8.3,
@@ -242,8 +244,11 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 		}
 
 		items := make([]any, 0, len(page.Items))
+		prefetch := make([]int64, 0, len(page.Items))
+
 		for _, t := range page.Items {
 			items = append(items, threadToJSON(t))
+			prefetch = append(prefetch, t.UnreadMessageIDs...)
 		}
 
 		resp := threadsResponse{Total: page.Total, Items: items}
@@ -252,6 +257,7 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 			resp.Query = searchQuery.Input()
 		}
 
+		s.schedulePrefetch(user, sess, prefetch, view)
 		writeJSON(w, s.apiLogger(), http.StatusOK, resp)
 
 		return
@@ -265,8 +271,15 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 	}
 
 	items := make([]any, 0, len(pageMsgs.Items))
+	prefetch := make([]int64, 0, len(pageMsgs.Items))
+
 	for _, m := range pageMsgs.Items {
 		items = append(items, messageToJSON(m))
+		// Drafts are prefetched so opening one is immediate (velo-c25); other
+		// views prefetch only the unread rows visible on this page (velo-qin).
+		if view.Kind == store.ViewDrafts || m.Unread {
+			prefetch = append(prefetch, m.ID)
+		}
 	}
 
 	resp := threadsResponse{Total: pageMsgs.Total, Items: items}
@@ -275,7 +288,30 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 		resp.Query = searchQuery.Input()
 	}
 
+	s.schedulePrefetch(user, sess, prefetch, view)
 	writeJSON(w, s.apiLogger(), http.StatusOK, resp)
+}
+
+// schedulePrefetch asks the worker to prefetch the given visible message
+// bodies in the background (velo-c25, velo-qin). It never blocks the list
+// response: the request is enqueued off the request path on a background
+// context, so a navigation cancels the worker's previous pending set the moment
+// the next list load arrives. It never marks anything read.
+func (s *server) schedulePrefetch(user store.User, sess authResult, ids []int64, view store.View) {
+	if view.Kind == store.ViewSearch {
+		return
+	}
+
+	j := worker.NewPrefetchJob(ids)
+	ensure := func(ctx context.Context) error {
+		return s.deps.Workers.Ensure(ctx, s.startParams(user, sess.auth))
+	}
+
+	go func() {
+		if err := s.deps.Workers.Enqueue(context.Background(), user.ID, j, ensure); err != nil {
+			s.apiLogger().Warn("api: prefetch enqueue failed", "error", err)
+		}
+	}()
 }
 
 // parseView decodes the view query, writing a 400 invalid_request on a bad

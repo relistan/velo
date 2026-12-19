@@ -1,5 +1,5 @@
 import { expect, test } from "../fixtures";
-import { expectCanaryIntact, installCanary, signIn } from "../helpers";
+import { expectCanaryIntact, installCanary, openFolders, signIn } from "../helpers";
 import { strings } from "../../web/src/app/strings";
 
 // Hostile-mail journeys (TESTING §6.4, §12.6; SPEC §13, §19, P3). Every message
@@ -17,6 +17,7 @@ test.describe("hostile mail", () => {
     expect(hostile.length).toBeGreaterThan(0);
     expect(hostile.every((subject) => subject.startsWith("Hostile: "))).toBe(true);
 
+    await openFolders(page);
     await page.getByRole("link", { name: "Hostile", exact: true }).click();
     const grid = page.getByRole("grid", { name: strings.shell.listLabel });
     await expect(grid).toContainText(hostile[0] ?? "");

@@ -290,7 +290,11 @@ func (s *server) deleteDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, ok := s.submitDraft(w, r, sess, user, worker.NewDraftDiscardJob(claim)); !ok {
+	// Draft discard is asynchronous (velo-e1m): accept the intent and let the
+	// worker delete the Drafts copy in the background, like other deletes. The
+	// response is 204 as soon as the intent is queued on the worker.
+	j := worker.NewDraftDiscardJob(claim)
+	if !s.enqueueAction(w, r, sess, user, j) {
 		return
 	}
 

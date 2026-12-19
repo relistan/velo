@@ -104,6 +104,10 @@ describe("Shell chrome", () => {
 
     const nav = await screen.findByRole("navigation", { name: strings.shell.navLabel });
     await user.click(screen.getByRole("button", { name: strings.shell.menuButton }));
+    // The Folders section starts collapsed; open it and then the parent to
+    // reach the nested child.
+    await user.click(within(nav).getByRole("button", { name: strings.shell.foldersHeading }));
+    await user.click(within(nav).getByRole("button", { name: strings.shell.expandFolder.replace("{folder}", "Projects") }));
     await waitFor(() => expect(within(nav).queryByRole("link", { name: /Velo/ })).not.toBeNull());
     const velo = within(nav).getByRole("link", { name: /Velo/ });
     // Velo is a child of Projects: its link sits inside the outer list item.
@@ -162,6 +166,26 @@ describe("Shell chrome", () => {
     expect(menu.getAttribute("aria-expanded")).toBe("false");
     expect(nav.hasAttribute("inert")).toBe(true);
     expect(screen.queryByRole("navigation", { name: strings.shell.navLabel })).toBeNull();
+  });
+
+  it("shows a polite top-bar sync status that clears when sync finishes", async () => {
+    // The stray footer text is gone; the first-sync indicator lives in the top
+    // bar, names the folder and message counts, and disappears when done
+    // (velo-r7h).
+    const api = new FakeApi().onSession(session).onFolders(folders).onThreads("inbox", inboxPage([]));
+    const { eventSource } = renderApp({ api, signedIn: true, path: "/inbox" });
+
+    await screen.findByRole("navigation", { name: strings.shell.navLabel });
+    await waitFor(() => expect(eventSource.sources).toHaveLength(1));
+    expect(screen.queryByText(/Syncing/)).toBeNull();
+
+    eventSource.last()?.push("sync", { phase: "syncing", folder: "Inbox", done: 120, total: 5400 });
+
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Syncing Inbox: 120 of 5,400 messages"));
+    expect(screen.getByRole("status").getAttribute("aria-live")).toBe("polite");
+
+    eventSource.last()?.push("sync", { phase: "done", done: 5400, total: 5400 });
+    await waitFor(() => expect(screen.queryByText(/Syncing/)).toBeNull());
   });
 });
 
@@ -235,6 +259,32 @@ describe("Message list", () => {
     const row = within(table).getAllByRole("row")[0];
     expect(row?.getAttribute("data-unread")).toBe("true");
     expect(row?.textContent).toContain(strings.shell.unreadLabel);
+  });
+
+  it("places folder labels at the end of the row, capped at two plus a +N chip", async () => {
+    const many = [
+      { id: 1, name: "INBOX", role: "inbox" },
+      { id: 2, name: "Projects", role: null },
+      { id: 3, name: "Work", role: null },
+      { id: 4, name: "Receipts", role: null },
+      { id: 5, name: "Travel", role: null },
+    ];
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", inboxPage([thread("k1", "Lunch Friday", { folders: many })]));
+    signedInApp(api);
+
+    const table = await screen.findByRole("grid", { name: strings.shell.listLabel });
+    const subject = within(table).getByText("Lunch Friday");
+    const chips = table.querySelector(".row__folders") as HTMLElement;
+    // Labels trail the subject text, not precede it (051).
+    expect(subject.compareDocumentPosition(chips) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Two chips plus a +N overflow chip naming the remaining count and the full text.
+    expect(chips.querySelectorAll(".row__folder:not(.row__folder--more)")).toHaveLength(2);
+    const more = chips.querySelector(".row__folder--more") as HTMLElement;
+    expect(more.textContent).toBe("+3");
+    expect(more.getAttribute("title")).toBe(`${strings.shell.folderMarker}: Work, Receipts, Travel`);
   });
 
   it("renders message rows when conversation view is off", async () => {

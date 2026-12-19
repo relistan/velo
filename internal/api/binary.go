@@ -6,8 +6,10 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"velo/internal/auth"
 	"velo/internal/store"
@@ -118,6 +120,15 @@ func (s *server) serveMessagePart(w http.ResponseWriter, r *http.Request) {
 
 	ct := http.DetectContentType(res.Bytes)
 	disposition := "attachment"
+
+	// An explicit ?download=1 always forces an attachment disposition, even for
+	// an image, so the toolbar's "Download" never just opens the image inline
+	// (SPEC §13.5).
+	if r.URL.Query().Get("download") == "1" {
+		s.writeBytes(w, r, res.Bytes, ct, contentDisposition(disposition, attachmentName(meta, part)))
+
+		return
+	}
 
 	// A PDF opens in the browser's own viewer only through ?preview=1, where the
 	// response itself is the sandbox: application/pdf inline with binaryCSP and
@@ -332,6 +343,7 @@ func (s *server) writeBytes(
 // filename, so a non-ASCII name becomes filename* and a sender filename can
 // never inject a header line (plan §2.5).
 func contentDisposition(kind, name string) string {
+	name = sanitizeFilename(name)
 	if name == "" {
 		return kind
 	}
@@ -339,10 +351,36 @@ func contentDisposition(kind, name string) string {
 	return mime.FormatMediaType(kind, map[string]string{"filename": name})
 }
 
+// sanitizeFilename strips path separators and control characters from a sender
+// filename so a hostile name cannot escape the browser's download directory or
+// corrupt the header. Dots alone are harmless; empty and "."/".." names are
+// refused so the caller falls back to its fixed name.
+func sanitizeFilename(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+
+	name = strings.ReplaceAll(name, "\\", "/")
+	base := path.Base(name)
+	if base == "." || base == ".." || base == "/" {
+		return ""
+	}
+
+	return strings.TrimSpace(base)
+}
+
 // attachmentName returns the cached filename or a fixed safe fallback.
 func attachmentName(meta store.Part, part string) string {
-	if strings.TrimSpace(meta.Filename) != "" {
-		return meta.Filename
+	if name := sanitizeFilename(meta.Filename); name != "" {
+		return name
 	}
 
 	return "part-" + strings.ReplaceAll(part, ".", "-")

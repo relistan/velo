@@ -4,7 +4,14 @@ import { FakeClock } from "../../testing/FakeClock";
 import { FakeEventSourceFactory } from "../../testing/FakeEventSource";
 import { FakeNavigation } from "../../testing/FakeNavigation";
 import { createShellStore } from "./store";
-import type { SessionResponse, ThreadDetail, ThreadsResponse } from "../api/types";
+import type {
+  DetailMessage,
+  MessageSummary,
+  SessionResponse,
+  ThreadDetail,
+  ThreadSummary,
+  ThreadsResponse,
+} from "../api/types";
 
 // The shell store owns the session, folders and the bounded page cache (014,
 // plan §2.4). These are direct unit tests: navigation, caching, out-of-order
@@ -46,7 +53,12 @@ function page(total: number, subject: string): ThreadsResponse {
   };
 }
 
-function newStore(api: FakeApi, nav: FakeNavigation, onSignedOut: () => void = () => undefined) {
+function newStore(
+  api: FakeApi,
+  nav: FakeNavigation,
+  onSignedOut: () => void = () => undefined,
+  events?: FakeEventSourceFactory,
+) {
   const store = createShellStore({
     api,
     navigation: nav,
@@ -54,6 +66,7 @@ function newStore(api: FakeApi, nav: FakeNavigation, onSignedOut: () => void = (
     locale: "en-US",
     timeZone: "UTC",
     onSignedOut,
+    eventSource: events?.open,
   });
   store.setSession(session);
   return store;
@@ -311,6 +324,519 @@ describe("createShellStore conversation detail", () => {
     await store.start();
 
     expect(store.detailState.value.kind).toBe("error");
+    store.dispose();
+  });
+
+  it("marks an unread conversation read once when it is genuinely opened", async () => {
+    const api = new FakeApi()
+      .onFolders({ folders: [], delim: "/" })
+      .onThreadDetail("k1", {
+        key: "k1",
+        subject: "Subject",
+        folders: [],
+        unread: true,
+        starred: false,
+        hasAttachment: false,
+        messages: [
+          {
+            id: 7,
+            from: { name: "Ann", addr: "[REDACTED_EMAIL]" },
+            to: [],
+            cc: [],
+            replyTo: "",
+            subject: "Subject",
+            snippet: "",
+            date: "2024-03-04T14:14:00Z",
+            folders: [],
+            unread: true,
+            starred: false,
+            hasAttachment: false,
+            parts: [],
+          },
+        ],
+      });
+    const store = newStore(api, new FakeNavigation("/inbox"));
+
+    await store.showRoute({ view: "inbox", page: 1, threadKey: "k1" });
+
+    await until(() => api.actionCalls().length === 1);
+    expect(api.actionCalls()[0]).toMatchObject({ op: "mark_read", threads: ["k1"], view: "inbox" });
+    if (store.detailState.value.kind !== "ready") {
+      throw new Error("expected ready detail");
+    }
+
+    expect(store.detailState.value.detail.unread).toBe(false);
+    expect(store.detailState.value.detail.messages[0]?.unread).toBe(false);
+
+    // Reopening a cached conversation is not a new navigation that re-marks it.
+    await store.showRoute({ view: "inbox", page: 1 });
+    await store.showRoute({ view: "inbox", page: 1, threadKey: "k1" });
+    expect(api.actionCalls()).toHaveLength(1);
+    store.dispose();
+  });
+
+  it("does not mark read on a hover prefetch or a failed open", async () => {
+    const api = new FakeApi()
+      .onFolders({ folders: [], delim: "/" })
+      .onThreadDetailError({ status: 404, code: "not_found", message: "gone" });
+    const clock = new FakeClock();
+    const store = createShellStore({
+      api,
+      navigation: new FakeNavigation("/inbox"),
+      clock,
+      locale: "en-US",
+      timeZone: "UTC",
+      onSignedOut: () => undefined,
+    });
+    store.setSession(session);
+
+    store.prefetch("k1");
+    clock.advance(150);
+    await flush();
+    expect(api.actionCalls()).toHaveLength(0);
+
+    await store.showRoute({ view: "inbox", page: 1, threadKey: "k1" });
+    expect(store.detailState.value.kind).toBe("error");
+    expect(api.actionCalls()).toHaveLength(0);
+    store.dispose();
+  });
+});
+
+describe("createShellStore read-state updates (velo-2dn)", () => {
+  const inboxChip = { id: 1, name: "INBOX", role: "inbox" };
+  const projectsChip = { id: 2, name: "Projects", role: null };
+  const sentChip = { id: 3, name: "Sent", role: "sent" };
+
+  function row(
+    key: string,
+    subject: string,
+    unread: boolean,
+    folders: readonly { id: number; name: string; role: string | null }[] = [inboxChip],
+    messageCount = 1,
+  ): ThreadSummary {
+    return {
+      key,
+      subject,
+      participants: [{ name: "Ann", addr: "[REDACTED_EMAIL]" }],
+      messageCount,
+      snippet: "s",
+      date: "2024-03-04T14:14:00Z",
+      folders: [...folders],
+      unread,
+      starred: false,
+      hasAttachment: false,
+    };
+  }
+
+  function detailMessage(
+    id: number,
+    unread: boolean,
+    folders: readonly { id: number; name: string; role: string | null }[] = [inboxChip],
+  ): DetailMessage {
+    return {
+      id,
+      from: { name: "Ann", addr: "[REDACTED_EMAIL]" },
+      to: [],
+      cc: [],
+      replyTo: "",
+      subject: "Thread",
+      snippet: "",
+      date: "2024-03-04T14:14:00Z",
+      folders: [...folders],
+      unread,
+      starred: false,
+      hasAttachment: false,
+      parts: [],
+    };
+  }
+
+  function detail(key: string, messages: readonly DetailMessage[]): ThreadDetail {
+    const folders = new Map<number, { id: number; name: string; role: string | null }>();
+    for (const m of messages) {
+      for (const f of m.folders) {
+        folders.set(f.id, f);
+      }
+    }
+
+    return {
+      key,
+      subject: "Thread",
+      folders: [...folders.values()],
+      messages: [...messages],
+      unread: messages.some((m) => m.unread),
+      starred: false,
+      hasAttachment: false,
+    };
+  }
+
+  function unreadDetail(key: string): ThreadDetail {
+    return detail(key, [detailMessage(7, true)]);
+  }
+
+  function folderUnread(store: ReturnType<typeof newStore>, id = 1): number | undefined {
+    return store.folders.value?.folders.find((f) => f.id === id)?.unread;
+  }
+
+  function readyListRow(store: ReturnType<typeof newStore>, index = 0): boolean | undefined {
+    const state = store.listState.value;
+    if (state.kind !== "ready") {
+      throw new Error("expected ready list");
+    }
+
+    return state.response.items[index]?.unread;
+  }
+
+  it("marks the cached row read and updates folder counts and title with no refetch", async () => {
+    const api = new FakeApi()
+      .onFolders({
+        folders: [{ id: 1, name: "INBOX", parentId: null, role: "inbox", total: 2, unread: 2 }],
+        delim: "/",
+      })
+      .onThreads("inbox", { total: 2, items: [row("k1", "Unread one", true), row("k2", "Unread two", true)] })
+      .onThreadDetail("k1", unreadDetail("k1"));
+    const nav = new FakeNavigation("/inbox");
+    const store = newStore(api, nav);
+
+    await store.start();
+    expect(nav.titleText()).toBe("Inbox (2) – Velo");
+
+    await store.showRoute({ view: "inbox", page: 1, threadKey: "k1" });
+    await until(() => store.toasts.value.length > 0 && store.toasts.value[0]?.undo !== undefined);
+
+    // The read-state update moved the folder count and title before any refetch.
+    expect(folderUnread(store)).toBe(1);
+    expect(nav.titleText()).toBe("Inbox (1) – Velo");
+    if (store.detailState.value.kind !== "ready") {
+      throw new Error("expected ready detail");
+    }
+
+    expect(store.detailState.value.detail.unread).toBe(false);
+    expect(store.detailState.value.detail.messages[0]?.unread).toBe(false);
+
+    // Returning to the list is a cache hit: no second threads request, and the
+    // cached page already shows the opened row read.
+    await store.showRoute({ view: "inbox", page: 1 });
+    expect(api.calls.filter((c) => c.kind === "threads")).toHaveLength(1);
+    expect(readyListRow(store)).toBe(false);
+
+    // Reopening uses the cached read detail and does not mark-read again.
+    await store.showRoute({ view: "inbox", page: 1, threadKey: "k1" });
+    expect(api.threadCalls()).toHaveLength(1);
+    expect(api.actionCalls()).toHaveLength(1);
+    if (store.detailState.value.kind !== "ready") {
+      throw new Error("expected ready detail");
+    }
+
+    expect(store.detailState.value.detail.messages[0]?.unread).toBe(false);
+    store.dispose();
+  });
+
+  it("shows the optimistic read, then reverts the row, detail and folder count when mark-read fails", async () => {
+    const api = new FakeApi()
+      .onFolders({
+        folders: [{ id: 1, name: "INBOX", parentId: null, role: "inbox", total: 1, unread: 1 }],
+        delim: "/",
+      })
+      .onThreads("inbox", { total: 1, items: [row("k1", "Unread one", true)] })
+      .onThreadDetail("k1", unreadDetail("k1"))
+      .onActionError({ status: 502, code: "mail_server_error", message: "The mail server couldn't complete that change." })
+      .holdActions();
+    const nav = new FakeNavigation("/inbox");
+    const store = newStore(api, nav);
+
+    await store.start();
+    await store.showRoute({ view: "inbox", page: 1, threadKey: "k1" });
+    await until(() => api.heldActionCount === 1);
+
+    // Optimistic state while the request is in flight.
+    expect(folderUnread(store)).toBe(0);
+    expect(nav.titleText()).toBe("Inbox – Velo");
+    expect(readyListRow(store)).toBe(false);
+    if (store.detailState.value.kind !== "ready") {
+      throw new Error("expected ready detail");
+    }
+
+    expect(store.detailState.value.detail.unread).toBe(false);
+    expect(store.detailState.value.detail.messages[0]?.unread).toBe(false);
+
+    api.releaseActions();
+    await until(() => store.toasts.value.length > 0);
+
+    expect(api.actionCalls()).toHaveLength(1);
+    expect(folderUnread(store)).toBe(1);
+    expect(nav.titleText()).toBe("Inbox (1) – Velo");
+    if (store.detailState.value.kind !== "ready") {
+      throw new Error("expected ready detail");
+    }
+
+    expect(store.detailState.value.detail.unread).toBe(true);
+    expect(store.detailState.value.detail.messages[0]?.unread).toBe(true);
+
+    await store.showRoute({ view: "inbox", page: 1 });
+    expect(readyListRow(store)).toBe(true);
+    store.dispose();
+  });
+
+  it("reverts only the unread rows of a mixed bulk mark-read on failure", async () => {
+    const api = new FakeApi()
+      .onFolders({
+        folders: [{ id: 1, name: "INBOX", parentId: null, role: "inbox", total: 2, unread: 1 }],
+        delim: "/",
+      })
+      .onThreads("inbox", {
+        total: 2,
+        items: [row("k1", "Unread one", true), row("k2", "Already read", false)],
+      })
+      .onActionError({ status: 502, code: "mail_server_error", message: "Refused." })
+      .holdActions();
+    const nav = new FakeNavigation("/inbox");
+    const store = newStore(api, nav);
+
+    await store.start();
+    const pending = store.performAction({ op: "mark_read", threads: ["k1", "k2"], view: "inbox" });
+    await until(() => api.heldActionCount === 1);
+    expect(readyListRow(store, 0)).toBe(false);
+    expect(readyListRow(store, 1)).toBe(false);
+    expect(folderUnread(store)).toBe(0);
+
+    api.releaseActions();
+    await pending;
+    await flush();
+
+    // k1 was unread so it comes back; k2 was already read and must stay read.
+    expect(readyListRow(store, 0)).toBe(true);
+    expect(readyListRow(store, 1)).toBe(false);
+    expect(folderUnread(store)).toBe(1);
+    expect(nav.titleText()).toBe("Inbox (1) – Velo");
+    store.dispose();
+  });
+
+  it("reverts only the messages that were unread in a multi-message conversation", async () => {
+    const api = new FakeApi()
+      .onFolders({
+        folders: [{ id: 1, name: "INBOX", parentId: null, role: "inbox", total: 2, unread: 1 }],
+        delim: "/",
+      })
+      .onThreads("inbox", {
+        total: 1,
+        items: [row("k1", "Thread", true, [inboxChip], 2)],
+      })
+      .onThreadDetail("k1", detail("k1", [detailMessage(7, true), detailMessage(8, false)]))
+      .onActionError({ status: 502, code: "mail_server_error", message: "Refused." })
+      .holdActions();
+    const nav = new FakeNavigation("/inbox");
+    const store = newStore(api, nav);
+
+    await store.start();
+    await store.showRoute({ view: "inbox", page: 1, threadKey: "k1" });
+    await until(() => api.heldActionCount === 1);
+
+    if (store.detailState.value.kind !== "ready") {
+      throw new Error("expected ready detail");
+    }
+
+    expect(store.detailState.value.detail.messages.map((m) => m.unread)).toEqual([false, false]);
+    expect(folderUnread(store)).toBe(0);
+
+    api.releaseActions();
+    await until(() => store.toasts.value.length > 0);
+
+    if (store.detailState.value.kind !== "ready") {
+      throw new Error("expected ready detail");
+    }
+
+    // The already-read second message must not flip to unread on revert.
+    expect(store.detailState.value.detail.messages.map((m) => m.unread)).toEqual([true, false]);
+    expect(store.detailState.value.detail.unread).toBe(true);
+    expect(folderUnread(store)).toBe(1);
+    expect(nav.titleText()).toBe("Inbox (1) – Velo");
+    store.dispose();
+  });
+
+  it("marks only the newest message unread and counts its folder", async () => {
+    const api = new FakeApi()
+      .onFolders({
+        folders: [
+          { id: 1, name: "INBOX", parentId: null, role: "inbox", total: 1, unread: 0 },
+          { id: 2, name: "Projects", parentId: null, role: null, total: 1, unread: 0 },
+        ],
+        delim: "/",
+      })
+      .onThreads("inbox", {
+        total: 1,
+        items: [row("k1", "Thread", false, [inboxChip, projectsChip], 2)],
+      })
+      .onThreadDetail("k1", detail("k1", [detailMessage(7, false, [projectsChip]), detailMessage(8, false)]));
+    const nav = new FakeNavigation("/inbox");
+    const store = newStore(api, nav);
+
+    await store.start();
+    await store.showRoute({ view: "inbox", page: 1, threadKey: "k1" });
+    await store.performAction({ op: "mark_unread", threads: ["k1"], view: "inbox" });
+
+    if (store.detailState.value.kind !== "ready") {
+      throw new Error("expected ready detail");
+    }
+
+    // The newest message (last in oldest-first order) is in INBOX; the older
+    // message in Projects stays read and Projects' count is untouched.
+    expect(store.detailState.value.detail.messages.map((m) => m.unread)).toEqual([false, true]);
+    expect(folderUnread(store, 1)).toBe(1);
+    expect(folderUnread(store, 2)).toBe(0);
+    expect(readyListRow(store)).toBe(true);
+    expect(nav.titleText()).toBe("Inbox (1) – Velo");
+    store.dispose();
+  });
+
+  it("counts each unread message once across detail, cached copies and the list", async () => {
+    const api = new FakeApi()
+      .onFolders({
+        folders: [{ id: 1, name: "INBOX", parentId: null, role: "inbox", total: 5, unread: 5 }],
+        delim: "/",
+      })
+      .onThreads("inbox", {
+        total: 2,
+        items: [row("k1", "Thread", true, [inboxChip], 2), row("k2", "Other", true, [inboxChip], 1)],
+      })
+      .onThreadDetail("k1", detail("k1", [detailMessage(7, true), detailMessage(8, true)]));
+    const nav = new FakeNavigation("/inbox");
+    const store = newStore(api, nav);
+
+    await store.start();
+    await store.showRoute({ view: "inbox", page: 1, threadKey: "k1" });
+    await until(() => api.actionCalls().length === 1 && store.folders.value?.folders[0]?.unread === 3);
+
+    // Two unread messages decrease the folder count by two (not once per
+    // list row, detail state and cached copy) and the unrelated row stays put.
+    expect(folderUnread(store)).toBe(3);
+    if (store.detailState.value.kind !== "ready") {
+      throw new Error("expected ready detail");
+    }
+
+    expect(store.detailState.value.detail.messages.map((m) => m.unread)).toEqual([false, false]);
+    await flush();
+    expect(folderUnread(store)).toBe(3);
+    expect(nav.titleText()).toBe("Inbox (3) – Velo");
+    store.dispose();
+  });
+
+  it("does not decrement Sent when marking a multi-folder conversation read from the list", async () => {
+    const api = new FakeApi()
+      .onFolders({
+        folders: [
+          { id: 1, name: "INBOX", parentId: null, role: "inbox", total: 1, unread: 1 },
+          { id: 3, name: "Sent", parentId: null, role: "sent", total: 5, unread: 5 },
+        ],
+        delim: "/",
+      })
+      .onThreads("inbox", {
+        total: 1,
+        items: [row("k1", "Thread", true, [inboxChip, sentChip])],
+      });
+    const nav = new FakeNavigation("/inbox");
+    const store = newStore(api, nav);
+
+    await store.start();
+    await store.performAction({ op: "mark_read", threads: ["k1"], view: "inbox" });
+
+    expect(readyListRow(store)).toBe(false);
+    expect(folderUnread(store, 1)).toBe(0);
+    expect(folderUnread(store, 3)).toBe(5);
+    expect(nav.titleText()).toBe("Inbox – Velo");
+    store.dispose();
+  });
+
+  it("does not increment a zero folder count when a clamped mark-read fails", async () => {
+    const api = new FakeApi()
+      .onFolders({
+        folders: [{ id: 1, name: "INBOX", parentId: null, role: "inbox", total: 1, unread: 0 }],
+        delim: "/",
+      })
+      .onThreads("inbox", { total: 1, items: [row("k1", "Unread one", true)] })
+      .onActionError({ status: 502, code: "mail_server_error", message: "Refused." })
+      .holdActions();
+    const nav = new FakeNavigation("/inbox");
+    const store = newStore(api, nav);
+
+    await store.start();
+    const pending = store.performAction({ op: "mark_read", threads: ["k1"], view: "inbox" });
+    await until(() => api.heldActionCount === 1);
+    expect(readyListRow(store)).toBe(false);
+    expect(folderUnread(store)).toBe(0);
+
+    api.releaseActions();
+    await pending;
+    await flush();
+
+    expect(readyListRow(store)).toBe(true);
+    expect(folderUnread(store)).toBe(0);
+    store.dispose();
+  });
+
+  it("reverts a read update when action_failed arrives before a 200 reply", async () => {
+    const api = new FakeApi()
+      .onFolders({
+        folders: [{ id: 1, name: "INBOX", parentId: null, role: "inbox", total: 1, unread: 1 }],
+        delim: "/",
+      })
+      .onThreads("inbox", { total: 1, items: [row("k1", "Unread one", true)] })
+      .holdActions();
+    const events = new FakeEventSourceFactory();
+    const nav = new FakeNavigation("/inbox");
+    const store = newStore(api, nav, () => undefined, events);
+
+    await store.start();
+    const pending = store.performAction({ op: "mark_read", threads: ["k1"], view: "inbox" });
+    await until(() => api.heldActionCount === 1);
+    expect(readyListRow(store)).toBe(false);
+    expect(folderUnread(store)).toBe(0);
+    expect(nav.titleText()).toBe("Inbox – Velo");
+
+    events.last()?.push("action_failed", { action_id: "action-1", message: "The mail server couldn't complete that change." });
+    api.releaseActions();
+    await pending;
+    await until(() => store.toasts.value.length > 0 && readyListRow(store) === true);
+
+    expect(store.toasts.value[0]?.message).toBe("The mail server couldn't complete that change.");
+    expect(readyListRow(store)).toBe(true);
+    expect(folderUnread(store)).toBe(1);
+    expect(nav.titleText()).toBe("Inbox (1) – Velo");
+    store.dispose();
+  });
+
+  it("updates a message row and its folder count for mark_read and mark_unread", async () => {
+    const messageRow: MessageSummary = {
+      id: 9,
+      threadKey: "k1",
+      from: { name: "Ann", addr: "[REDACTED_EMAIL]" },
+      subject: "One message",
+      snippet: "s",
+      date: "2024-03-04T14:14:00Z",
+      folder: { id: 1, name: "INBOX", role: "inbox" },
+      unread: true,
+      starred: false,
+      hasAttachment: false,
+    };
+    const api = new FakeApi()
+      .onFolders({
+        folders: [{ id: 1, name: "INBOX", parentId: null, role: "inbox", total: 1, unread: 1 }],
+        delim: "/",
+      })
+      .onThreads("inbox", { total: 1, items: [messageRow] });
+    const nav = new FakeNavigation("/inbox");
+    const store = newStore(api, nav);
+    store.setSession({ ...session, settings: { ...session.settings, conversationView: false } });
+
+    await store.start();
+    await store.performAction({ op: "mark_read", messages: [9], view: "inbox" });
+    expect((store.listState.value.kind === "ready" ? store.listState.value.response.items[0] : null)?.unread).toBe(false);
+    expect(folderUnread(store)).toBe(0);
+    expect(nav.titleText()).toBe("Inbox – Velo");
+
+    await store.performAction({ op: "mark_unread", messages: [9], view: "inbox" });
+    expect((store.listState.value.kind === "ready" ? store.listState.value.response.items[0] : null)?.unread).toBe(true);
+    expect(folderUnread(store)).toBe(1);
+    expect(nav.titleText()).toBe("Inbox (1) – Velo");
     store.dispose();
   });
 });
