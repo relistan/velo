@@ -6,7 +6,9 @@
 #   - seeds .backlog/state.json from the step files (keeping statuses it knows),
 #   - keeps an in-progress step, else picks the first pending one,
 #   - sets decision=final when no pending step remains,
-#   - publishes the decision for the `route` node's edge conditions.
+#   - publishes the decision for the `route` node's edge conditions,
+#   - marks the current phase's beads in progress (idempotent, best effort; the
+#     commit step closes them).
 # Always exits 0.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -96,4 +98,14 @@ json.dump(
 )
 print(f"backlog-router: decision={state['decision']} current={state['current']} iteration={state['iteration']}")
 PY
+
+# Mark the current phase's beads in progress. A bd failure never fails the router.
+if command -v bd >/dev/null 2>&1 && [ -f .backlog/state.json ]; then
+  beads=$(python3 -c 'import json;s=json.load(open(".backlog/state.json"));c=s.get("current");print(" ".join(next((it.get("beads",[]) for it in s["items"] if it["id"]==c),[])))')
+  for b in $beads; do
+    bd update "$b" --status in_progress >/dev/null 2>&1 \
+      && echo "backlog-router: $b in progress" \
+      || echo "backlog-router: could not mark $b in progress (ignored)"
+  done
+fi
 exit 0

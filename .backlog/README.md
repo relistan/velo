@@ -46,7 +46,7 @@ preflight would otherwise check.
 | `../fix-backlog.config.md` | Pipeline-layer config (git-ignored). |
 | `steps/01-*.md` .. `04-*.md` | One file per phase: the beads, what to build, how it is judged. |
 | `IMPLEMENTER.md`, `REVIEWER.md` | Role instructions the agents read; edit these to change behaviour without touching the graph. |
-| `router.sh` | Seeds `state.json` from the step files, picks the current phase, publishes the routing decision. |
+| `router.sh` | Seeds `state.json` from the step files, picks the current phase, publishes the routing decision, and marks the phase's beads in progress. |
 | `commit.sh` | Commits the phase after review (product paths only; no trailers), closes the phase's beads with `bd close`, marks the phase done. |
 | `check.sh` | The gate: gofmt (changed files only), go vet, the Go unit tier (`make test-go`), web typecheck, eslint, vitest, build, the integration tier for phases marked `integration: true`, and hygiene. |
 
@@ -72,7 +72,7 @@ agents' `changes.md` and `review.md`), `FINAL_REVIEW.md`.
 
 `--workspace-kind git` puts the run on a `silkroad/<run-id>` branch with snapshot
 commits; the phase commits land on it. Review with `git log`, then merge. Beads
-are closed by `commit.sh` as each phase is committed, so merge or abandon the
+are marked in progress by `router.sh` when their phase starts and closed by `commit.sh` as each phase is committed, so merge or abandon the
 branch with that in mind. There is no supervisor: a stage that cannot make
 progress becomes a question for you (`unhandled_failure=escalate`), so check
 `silkroad status <run>` if the run goes quiet. Resume with `silkroad resume`.
