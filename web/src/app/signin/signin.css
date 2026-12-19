@@ -1,0 +1,118 @@
+/* Sign-in page styles (SPEC.md §15.7, §15.9). The full responsive and dark-theme
+ * pass is 033; these are the calm, neutral essentials the skeleton needs. */
+
+.signin {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-5);
+  background: var(--color-bg);
+}
+
+.signin__card {
+  width: 100%;
+  max-width: 360px;
+  padding: var(--space-6);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+}
+
+.signin__title {
+  margin: 0 0 var(--space-5);
+  font-size: var(--text-title);
+  font-weight: 600;
+}
+
+.signin__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.signin__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.signin__label {
+  font-weight: 600;
+}
+
+.signin__input {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-bg);
+}
+
+.signin__remember {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.signin__submit {
+  padding: var(--space-2) var(--space-4);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  color: var(--color-accent-text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.signin__submit:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.signin__error {
+  color: var(--color-danger);
+  background: var(--color-danger-bg);
+  border-radius: var(--radius);
+  min-height: 0;
+}
+
+/* The error region stays mounted and in the accessibility tree even when empty,
+ * so its `aria-live="assertive"` announcement fires the moment text arrives
+ * (033, SPEC §15.8). `display: none` would remove it from the tree and silence
+ * the announcement, so an empty region just collapses its colours instead. */
+.signin__error:empty {
+  background: none;
+  padding: 0;
+}
+
+.signin__advanced {
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-3);
+}
+
+.signin__advanced-summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.signin__advanced-hint,
+.signin__hint {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.signin__servers {
+  margin: var(--space-3) 0 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.signin__servers legend {
+  padding: 0 var(--space-1);
+  font-weight: 600;
+}

@@ -1,0 +1,20 @@
+X-Velo-Attack: CSS exfiltration through a resource function carried inside a custom property (or a use-site fallback, or a pure indirection chain): image-set(var(--y) 1x) with --y a bare relative/traversal filename reaches a plain or resource use site, and an escaped function name (backslash-6-9-space mage-set) hides the same shape from a literal matcher
+X-Velo-Safe: a custom-property value that is itself a resource reference is substituted at declaration time, and a var() whose value (or fallback) holds a decoded resource function is force-routed, so every bare relative/traversal filename is removed and counted in HiddenImages; the escaped function name is decoded before the resource check, in the renderer and in the output oracle; the <style> body carries no "<"
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><head>
+<style>
+p { --a: image-set(var(--y) 1x); --y: "nested-bare.gif"; background: var(--a); }
+q { --x: var(--y2); --y2: image-set(var(--z) 1x); --z: "chain.gif"; background: var(--x); }
+r { --n: image-set(var(--a3, var(--b3, "nested-fallback.gif")) 1x); background: var(--n); }
+s { --y3: "use-fallback.gif"; background: var(--missing, image-set(var(--y3) 1x)); }
+t { --c: cross-fade(var(--y4), 50%); --y4: "cross-fade-indirect.gif"; background: var(--c); }
+u { --sc: src(var(--y5)); --y5: "src-indirect.gif"; background: var(--sc); }
+v { --e: "escaped.gif"; background: \69 mage-set(var(--e) 1x); }
+b { --accent: #336699; color: var(--accent); }
+</style>
+</head><body>
+<p style="--w: image-set(var(--x2) 1x); --x2: 'inline-indirect.gif'; background: var(--w)">resource function in a custom property in a style= attribute</p>
+<p>Harmless visible text.</p>
+</body></html>

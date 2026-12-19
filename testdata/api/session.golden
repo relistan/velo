@@ -1,0 +1,25 @@
+{
+  "method": "GET",
+  "path": "/api/session",
+  "request": null,
+  "status": 200,
+  "content_type": "application/json",
+  "response": {
+    "user": {
+      "id": 42,
+      "username": "[REDACTED_EMAIL]"
+    },
+    "settings": {
+      "signature": "",
+      "senderName": "",
+      "conversationView": true,
+      "density": "default",
+      "pageSize": 50,
+      "undoSendSeconds": 5,
+      "images": "ask",
+      "theme": "system",
+      "shortcuts": true
+    },
+    "smtpCredentialsSet": false
+  }
+}

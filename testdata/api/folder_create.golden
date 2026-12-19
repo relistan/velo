@@ -1,0 +1,19 @@
+{
+  "method": "POST",
+  "path": "/api/folders",
+  "request": {
+    "name": "Projects"
+  },
+  "status": 201,
+  "content_type": "application/json",
+  "response": {
+    "folder": {
+      "id": 3,
+      "name": "Projects",
+      "parentId": null,
+      "role": null,
+      "total": 0,
+      "unread": 0
+    }
+  }
+}

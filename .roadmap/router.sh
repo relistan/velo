@@ -151,6 +151,11 @@ stage_dir = os.environ.get("SILKROAD_STAGE_DIR") or root
 with open(os.path.join(stage_dir, "context_updates.json"), "w") as f:
     json.dump({"roadmap_decision": state.get("decision", "plan"),
                "roadmap_current": state.get("current") or "",
+               # Overwrite the per-item keys stages publish, so a finished
+               # item's id never survives into the next item's context.
+               "roadmap.item": state.get("current") or "",
+               "plan_review.item": state.get("current") or "",
+               "review.item": state.get("current") or "",
                "roadmap_iteration": state.get("iteration", 0)}, f)
     f.write("\n")
 

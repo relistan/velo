@@ -1,0 +1,1 @@
+((NOT EXISTS (SELECT 1 FROM json_each(m.flags) j WHERE j.value = '\Seen'))) AND ((f.role IS NULL OR f.role NOT IN ('junk', 'trash'))) []

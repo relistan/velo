@@ -1,0 +1,6 @@
+map[string]string{
+	"complete": "true", "criteria": `OR (HEADER From "ann") (TEXT "hello")`,
+	"dropped": "",
+	"pass":    "true",
+	"scope":   "default",
+}

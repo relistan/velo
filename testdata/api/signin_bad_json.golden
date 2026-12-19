@@ -1,0 +1,13 @@
+{
+  "method": "POST",
+  "path": "/api/session",
+  "request": "{not json",
+  "status": 400,
+  "content_type": "application/json",
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "The sign-in request couldn't be read."
+    }
+  }
+}

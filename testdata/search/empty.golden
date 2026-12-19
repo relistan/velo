@@ -1,0 +1,1 @@
+(f.role IS NULL OR f.role NOT IN ('junk', 'trash')) []

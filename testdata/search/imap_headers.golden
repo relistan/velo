@@ -1,0 +1,6 @@
+map[string]string{
+	"complete": "true", "criteria": `HEADER From "ann" HEADER To "bob" HEADER Cc "carol" HEADER Bcc "dave" HEADER Subject "report"`,
+	"dropped": "",
+	"pass":    "true",
+	"scope":   "default",
+}

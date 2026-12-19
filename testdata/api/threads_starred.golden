@@ -1,0 +1,37 @@
+{
+  "method": "GET",
+  "path": "/api/threads",
+  "request": {
+    "view": "starred"
+  },
+  "status": 200,
+  "content_type": "application/json",
+  "response": {
+    "total": 1,
+    "items": [
+      {
+        "key": "goldenThreadA",
+        "subject": "Hello there",
+        "participants": [
+          {
+            "name": "Ann",
+            "addr": "[REDACTED_EMAIL]"
+          }
+        ],
+        "messageCount": 1,
+        "snippet": "a snippet",
+        "date": "2023-11-14T22:16:40Z",
+        "folders": [
+          {
+            "id": 1,
+            "name": "INBOX",
+            "role": "inbox"
+          }
+        ],
+        "unread": false,
+        "starred": true,
+        "hasAttachment": false
+      }
+    ]
+  }
+}

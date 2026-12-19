@@ -1,0 +1,15 @@
+{
+  "method": "POST",
+  "path": "/api/uploads",
+  "request": {
+    "file": "notes.txt"
+  },
+  "status": 201,
+  "content_type": "application/json",
+  "response": {
+    "upload_id": "02020202020202020202020202020202",
+    "name": "notes.txt",
+    "size": 13,
+    "type": "application/octet-stream"
+  }
+}

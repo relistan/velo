@@ -1,0 +1,20 @@
+{
+  "method": "POST",
+  "path": "/api/session",
+  "request": {
+    "username": "[REDACTED_EMAIL]",
+    "password": "pw",
+    "remember": true
+  },
+  "status": 200,
+  "content_type": "application/json",
+  "set_cookie": [
+    "velo_session=NORMALIZED; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000"
+  ],
+  "response": {
+    "user": {
+      "id": 42,
+      "username": "[REDACTED_EMAIL]"
+    }
+  }
+}

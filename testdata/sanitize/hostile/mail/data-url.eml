@@ -1,0 +1,9 @@
+X-Velo-Attack: data: URLs in resource and navigation positions, including data:text/html
+X-Velo-Safe: data: is stripped from every resource reference; a data:text/html href is refused (only http/https/mailto/cid navigation survives)
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<img src="data:image/png;base64,AAAA">
+<table background="data:image/png;base64,BBBB"><tr><td>cell</td></tr></table>
+<a href="data:text/html,<script>alert(1)</script>">click</a>
+<a href="javascript:alert(document.cookie)">js link</a>

@@ -1,0 +1,292 @@
+/* The message body frame (016, SPEC §13.4). The body renders on a white "paper"
+ * surface even in dark mode; the frame itself carries its own CSP styling, and
+ * this file only lays out the banner and the frame's default box. */
+.message-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.message-body__banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-surface-muted);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-size: 14px;
+}
+
+.message-body__show,
+.message-body__always {
+  border: none;
+  background: transparent;
+  color: var(--color-link);
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+}
+
+.message-body__always[disabled] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.message-body__error {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+}
+
+.message-body__frame {
+  width: 100%;
+  /* The height is set from the document's own (MessageBody fitFrame); this is
+   * only the size before the first measure. */
+  min-height: 120px;
+  display: block;
+  border: 0;
+  background: var(--color-paper);
+}
+
+/* Lightbox (017, SPEC §13.5): a full-screen image overlay. The image is the
+ * part endpoint, never a sender URL; the backdrop closes it. */
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+}
+
+.lightbox__backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  background: var(--color-scrim-strong);
+  cursor: pointer;
+}
+
+.lightbox__figure {
+  position: relative;
+  margin: 0;
+  max-width: 92vw;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.lightbox__image {
+  max-width: 92vw;
+  max-height: 80vh;
+  object-fit: contain;
+  background: var(--color-paper);
+}
+
+.lightbox__caption {
+  color: var(--color-on-scrim);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.lightbox__close {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--color-on-scrim) 50%, transparent);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-on-scrim);
+  font: inherit;
+  padding: var(--space-2) var(--space-3);
+  cursor: pointer;
+}
+
+/* Attachments (017, Meadow step 05): sand chips with the file icon and size,
+ * and quiet text links for the per-part and raw-message downloads. */
+.attachments {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 0 24px 18px 74px;
+}
+
+.attachments__heading {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-text-soft);
+}
+
+.attachments__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.attachments__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+}
+
+.attachments__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  padding: 8px 16px 8px 12px;
+  border-radius: 14px;
+  background: var(--color-sand);
+  color: var(--color-sand-text);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.attachments__icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--color-sand-text);
+}
+
+.attachments__name {
+  overflow-wrap: anywhere;
+}
+
+.attachments__size {
+  flex: none;
+  font-weight: 400;
+  color: var(--color-text-muted);
+}
+
+.attachments__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-left: var(--space-1);
+}
+
+.attachments__action {
+  border: none;
+  background: transparent;
+  color: var(--color-link);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  /* A 24 px target so the link/button meets WCAG 2.5.8; the PDF overlay's axe
+     scan flags the bare text link otherwise (038 review follow-up). */
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 4px;
+  text-decoration: none;
+}
+
+.attachments__action:hover {
+  text-decoration: underline;
+}
+
+.attachments__raw {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.attachments__raw a {
+  color: var(--color-link);
+  text-decoration: none;
+}
+
+.attachments__raw a:hover {
+  text-decoration: underline;
+}
+
+/* PDF preview (038, SPEC §13.5): a plain iframe hosting the browser's viewer
+ * under the part response's sandbox CSP. No sandbox attribute — Chromium refuses
+ * its viewer there — so the response CSP is the sandbox. */
+.pdf-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+}
+
+.pdf-preview__backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  background: var(--color-scrim-strong);
+  cursor: pointer;
+}
+
+.pdf-preview__panel {
+  position: relative;
+  width: 90vw;
+  height: 88vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  box-shadow: var(--shadow-float);
+}
+
+.pdf-preview__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.pdf-preview__name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.pdf-preview__download {
+  color: var(--color-link);
+}
+
+.pdf-preview__close {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 2px 10px;
+  cursor: pointer;
+}
+
+.pdf-preview__fallback {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  color: var(--color-danger);
+}
+
+.pdf-preview__frame {
+  flex: 1;
+  width: 100%;
+  border: 0;
+  background: var(--color-paper);
+}
+
+@media (max-width: 767.98px) {
+  .attachments {
+    padding: 0 var(--space-3) var(--space-3);
+  }
+}

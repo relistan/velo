@@ -1,0 +1,34 @@
+{
+  "method": "PUT",
+  "path": "/api/drafts/k1",
+  "request": {
+    "to": [
+      {
+        "name": "Bob",
+        "addr": "bob@example.test"
+      }
+    ],
+    "cc": [
+      {
+        "addr": "cy@example.test"
+      }
+    ],
+    "subject": "Hello",
+    "body": {
+      "html": "\u003cp\u003eHi\u003c/p\u003e"
+    },
+    "inReplyTo": "parent-id@example.test",
+    "full": true
+  },
+  "status": 200,
+  "content_type": "application/json",
+  "response": {
+    "draft": {
+      "uid": 3,
+      "uidValidity": 44,
+      "messageId": "draft-id@example.test",
+      "omittedAttachments": false,
+      "duplicate": false
+    }
+  }
+}

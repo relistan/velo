@@ -1,0 +1,27 @@
+Mime-Version: 1.0
+Content-Type: multipart/alternative; boundary=BOUND-1
+References: <parent@example.com> <orig@example.com>
+In-Reply-To: <orig@example.com>
+Message-Id: <msg1@example.com>
+Date: Tue, 03 Mar 2026 14:02:00 +0000
+Subject: Re: Draft review
+To: "Ann Lee" <ann@example.com>
+From: "Ann Lee" <ann@example.com>
+
+--BOUND-1
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/plain; charset=utf-8
+
+On Tue, 3 Mar 2026 at 09:12, Ann Lee <ann@example.com> wrote:
+
+> Could you take a look at the attached draft?
+
+--BOUND-1
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/html; charset=utf-8
+
+<div><br></div><div class=3D"gmail_quote"><div class=3D"gmail_attr">On Tue,=
+ 3 Mar 2026 at 09:12, Ann Lee &lt;ann@example.com&gt; wrote:</div><blockquo=
+te class=3D"gmail_quote" type=3D"cite"><p>Could you take a look at the atta=
+ched draft?</p></blockquote></div>
+--BOUND-1--

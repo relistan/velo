@@ -1,0 +1,324 @@
+import { describe, expect, it } from "vitest";
+import { FakeApi } from "../../testing/FakeApi";
+import { FakeClock } from "../../testing/FakeClock";
+import { FakeEventSourceFactory } from "../../testing/FakeEventSource";
+import { FakeNavigation } from "../../testing/FakeNavigation";
+import { createShellStore } from "./store";
+import type { SessionResponse, ThreadDetail, ThreadsResponse } from "../api/types";
+
+// The shell store's handling of the §14.3 event stream (020, plan §5). Driven by
+// FakeEventSource and FakeClock: push delivers a frame and returns after the
+// handler ran, so every assertion is synchronous and no real timer or socket is
+// involved (TESTING §3.1, §10).
+
+const session: SessionResponse = {
+  user: { id: 42, username: "[REDACTED_EMAIL]" },
+  settings: {
+    signature: "",
+    senderName: "",
+    conversationView: true,
+    density: "default",
+    pageSize: 50,
+    undoSendSeconds: 5,
+    images: "ask",
+    theme: "system",
+    shortcuts: true,
+  },
+  smtpCredentialsSet: false,
+};
+
+const folders = {
+  folders: [
+    { id: 1, name: "INBOX", parentId: null, role: "inbox", total: 3, unread: 2 },
+    { id: 2, name: "Archive", parentId: null, role: null, total: 0, unread: 0 },
+  ],
+  delim: "/",
+};
+
+function page(total: number, subject: string): ThreadsResponse {
+  return {
+    total,
+    items: [
+      {
+        key: `k-${subject}`,
+        subject,
+        participants: [{ name: "Ann", addr: "[REDACTED_EMAIL]" }],
+        messageCount: 1,
+        snippet: "s",
+        date: "2024-03-04T14:14:00Z",
+        folders: [{ id: 1, name: "INBOX", role: "inbox" }],
+        unread: false,
+        starred: false,
+        hasAttachment: false,
+      },
+    ],
+  };
+}
+
+function detail(key: string): ThreadDetail {
+  return {
+    key,
+    subject: "subject",
+    folders: [{ id: 1, name: "INBOX", role: "inbox" }],
+    messages: [],
+    unread: false,
+    starred: false,
+    hasAttachment: false,
+  };
+}
+
+function newStore(
+  api: FakeApi,
+  nav: FakeNavigation,
+  events: FakeEventSourceFactory,
+  clock = new FakeClock(),
+  onSignedOut: () => void = () => undefined,
+) {
+  const store = createShellStore({
+    api,
+    navigation: nav,
+    clock,
+    eventSource: events.open,
+    locale: "en-US",
+    timeZone: "UTC",
+    onSignedOut,
+  });
+  store.setSession(session);
+  return store;
+}
+
+function threadCalls(api: FakeApi): number {
+  return api.calls.filter((c) => c.kind === "threads").length;
+}
+
+/** flush drains the resolved-promise chain the recovery path awaits. */
+async function flush(): Promise<void> {
+  for (let i = 0; i < 8; i++) {
+    await Promise.resolve();
+  }
+}
+
+describe("shell events", () => {
+  it("opens exactly one stream on start and disposes it on dispose", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", page(1, "x"));
+    const nav = new FakeNavigation("/inbox");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    // A second start (a re-render) must not open a duplicate stream.
+    await store.start();
+
+    expect(events.sources).toHaveLength(1);
+    expect(events.sources[0]?.url).toBe("/api/events");
+    expect(events.sources[0]).toBeTruthy();
+
+    store.dispose();
+    expect(events.sources[0]?.closed).toBe(true);
+  });
+
+  it("updates navigation counts and the title from a counts event", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", page(1, "x"));
+    const nav = new FakeNavigation("/inbox");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    expect(nav.titleText()).toBe("Inbox (2) – Velo");
+
+    events.last()?.push("counts", { folders: [{ id: 1, total: 40, unread: 9 }] });
+
+    const inbox = store.folders.value?.folders.find((f) => f.id === 1);
+    expect(inbox?.total).toBe(40);
+    expect(inbox?.unread).toBe(9);
+    expect(nav.titleText()).toBe("Inbox (9) – Velo");
+    store.dispose();
+  });
+
+  it("refetches the visible list only when its folder changed", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", page(1, "x"));
+    const nav = new FakeNavigation("/inbox");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    const before = threadCalls(api);
+
+    // A change to an unrelated folder does not refetch the inbox.
+    events.last()?.push("changed", { threads: [], folders: [2] });
+    expect(threadCalls(api)).toBe(before);
+
+    // A change to the inbox's own folder refetches.
+    events.last()?.push("changed", { threads: [], folders: [1] });
+    expect(threadCalls(api)).toBe(before + 1);
+    store.dispose();
+  });
+
+  it("refetches the Spam view on a change to the junk folder", async () => {
+    // The route view vocabulary is not the folder role vocabulary: /spam is
+    // served by the `junk` role, so a changed hint naming that folder must
+    // refresh the open list (review B2, SPEC §8.3).
+    const spamFolders = {
+      folders: [
+        { id: 1, name: "INBOX", parentId: null, role: "inbox", total: 3, unread: 2 },
+        { id: 3, name: "Junk", parentId: null, role: "junk", total: 0, unread: 0 },
+      ],
+      delim: "/",
+    };
+    const api = new FakeApi().onFolders(spamFolders).onThreads("spam", page(1, "x"));
+    const nav = new FakeNavigation("/spam");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    const before = threadCalls(api);
+
+    // A change to the inbox does not affect Spam.
+    events.last()?.push("changed", { threads: [], folders: [1] });
+    expect(threadCalls(api)).toBe(before);
+
+    // A junk-folder change does.
+    events.last()?.push("changed", { threads: [], folders: [3] });
+    expect(threadCalls(api)).toBe(before + 1);
+    store.dispose();
+  });
+
+  it("refetches Starred and All Mail when a non-junk/trash folder changes", async () => {
+    const mixedFolders = {
+      folders: [
+        { id: 1, name: "INBOX", parentId: null, role: "inbox", total: 3, unread: 2 },
+        { id: 2, name: "Archive", parentId: null, role: null, total: 0, unread: 0 },
+        { id: 3, name: "Junk", parentId: null, role: "junk", total: 0, unread: 0 },
+      ],
+      delim: "/",
+    };
+
+    for (const view of ["starred", "all"] as const) {
+      const api = new FakeApi().onFolders(mixedFolders).onThreads(view, page(1, "x"));
+      const nav = new FakeNavigation(`/${view}`);
+      const events = new FakeEventSourceFactory();
+      const store = newStore(api, nav, events);
+
+      await store.start();
+      const before = threadCalls(api);
+
+      // Junk is outside both aggregate views.
+      events.last()?.push("changed", { threads: [], folders: [3] });
+      expect(threadCalls(api)).toBe(before);
+
+      // A normal folder change is inside both.
+      events.last()?.push("changed", { threads: [], folders: [2] });
+      expect(threadCalls(api)).toBe(before + 1);
+      store.dispose();
+    }
+  });
+
+  it("refetches an open conversation only when its thread key changed", async () => {
+    const api = new FakeApi().onFolders(folders).onThreadDetail("k1", detail("k1"));
+    const nav = new FakeNavigation("/inbox/k1");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    const before = api.calls.filter((c) => c.kind === "thread").length;
+
+    events.last()?.push("changed", { threads: ["other"], folders: [] });
+    expect(api.calls.filter((c) => c.kind === "thread").length).toBe(before);
+
+    events.last()?.push("changed", { threads: ["k1"], folders: [] });
+    expect(api.calls.filter((c) => c.kind === "thread").length).toBe(before + 1);
+    store.dispose();
+  });
+
+  it("shows first-sync progress then clears it on done", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", page(1, "x"));
+    const nav = new FakeNavigation("/inbox");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    expect(store.syncProgress.value).toBeNull();
+
+    events.last()?.push("sync", { phase: "syncing", done: 1, total: 4 });
+    expect(store.syncProgress.value).toEqual({ phase: "syncing", done: 1, total: 4 });
+
+    events.last()?.push("sync", { phase: "done", done: 4, total: 4 });
+    expect(store.syncProgress.value).toBeNull();
+    store.dispose();
+  });
+
+  it("recovers the list when the first sync finishes after an empty first read", async () => {
+    // The sign-in read can race the worker's first sync: folders and threads
+    // answer empty, and a later `changed` hint cannot match an unknown folder.
+    // The sync `done` frame must reload the tree and the visible page (037).
+    const api = new FakeApi().onThreads("inbox", page(1, "x"));
+    const nav = new FakeNavigation("/inbox");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    expect(store.folders.value?.folders).toHaveLength(0);
+    expect(store.listState.value.kind).toBe("ready");
+    const before = threadCalls(api);
+
+    // The sync completes and the cache is now populated.
+    api.onFolders(folders);
+    events.last()?.push("sync", { phase: "done", done: 4, total: 4 });
+    await flush();
+
+    expect(store.folders.value?.folders).toHaveLength(2);
+    expect(threadCalls(api)).toBe(before + 1);
+    expect(store.listState.value.kind).toBe("ready");
+    store.dispose();
+  });
+
+  it("collapses to sign-in on signed_out and closes the stream", async () => {
+    let signedOut = 0;
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", page(1, "x"));
+    const nav = new FakeNavigation("/inbox");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events, new FakeClock(), () => {
+      signedOut++;
+    });
+
+    await store.start();
+    events.last()?.push("signed_out", { reason: "credentials" });
+
+    expect(signedOut).toBe(1);
+    expect(events.sources[0]?.closed).toBe(true);
+    store.dispose();
+  });
+
+  it("shows an error toast for action_failed and send failed, not for sent", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", page(1, "x"));
+    const nav = new FakeNavigation("/inbox");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+
+    events.last()?.push("action_failed", { action_id: "a1", message: "That message is gone." });
+    expect(store.toasts.value).toHaveLength(1);
+    expect(store.toasts.value[0]?.tone).toBe("error");
+    expect(store.toasts.value[0]?.message).toBe("That message is gone.");
+
+    events.last()?.push("send", { send_id: "s1", state: "sent" });
+    expect(store.toasts.value).toHaveLength(1);
+
+    events.last()?.push("send", { send_id: "s2", state: "failed", message: "Bounced." });
+    expect(store.toasts.value).toHaveLength(2);
+    store.dispose();
+  });
+
+  it("ignores a malformed frame without breaking the stream", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", page(1, "x"));
+    const nav = new FakeNavigation("/inbox");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    expect(() => events.last()?.push("counts", "{not json")).not.toThrow();
+    expect(() => events.last()?.push("changed", "[]")).not.toThrow();
+    store.dispose();
+  });
+});

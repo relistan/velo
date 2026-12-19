@@ -1,0 +1,7 @@
+X-Velo-Attack: a truly latin-1 encoded body declared iso-8859-1
+X-Velo-Safe: the declared charset is used and the accented bytes decode correctly, not as UTF-8 replacement chars
+MIME-Version: 1.0
+Content-Type: text/plain; charset=iso-8859-1
+Content-Transfer-Encoding: 8bit
+
+Café naïve résumé

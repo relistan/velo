@@ -1,0 +1,6 @@
+map[string]string{
+	"complete": "true", "criteria": `TEXT "body"`,
+	"dropped": "",
+	"pass":    "true",
+	"scope":   "labels=My Folder",
+}

@@ -1,0 +1,6 @@
+map[string]string{
+	"complete": "true", "criteria": "OR (\\Flagged) (\\Seen)",
+	"dropped": "",
+	"pass":    "true",
+	"scope":   "default",
+}

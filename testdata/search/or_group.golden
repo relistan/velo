@@ -1,0 +1,1 @@
+((((m.id IN (SELECT rowid FROM message_fts WHERE message_fts MATCH ?)) AND (m.id IN (SELECT rowid FROM message_fts WHERE message_fts MATCH ?))) OR (m.id IN (SELECT rowid FROM message_fts WHERE message_fts MATCH ?)))) AND ((f.role IS NULL OR f.role NOT IN ('junk', 'trash'))) ["\"a\"" "\"b\"" "\"c\""]

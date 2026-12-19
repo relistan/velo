@@ -1,0 +1,285 @@
+import { screen, waitFor } from "@testing-library/preact";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { render } from "@testing-library/preact";
+import { FakeApi } from "../testing/FakeApi";
+import { FakeClock } from "../testing/FakeClock";
+import { FakeRandom } from "../testing/FakeRandom";
+import { FakeSystemTheme } from "../testing/FakeSystemTheme";
+import { FakeViewport } from "../testing/FakeViewport";
+import { DepsContext, type Deps } from "../app/deps";
+import { ComposeWindow } from "./ComposeWindow";
+import { createComposeStore, type ComposeSeed } from "./state";
+import { strings } from "../app/strings";
+
+// The compose window's semantic shape and behaviour (026, plan §4): roles and
+// names, Cc/Bcc disclosure, ⌘/Ctrl+Enter, minimise/full-screen, close saves, the
+// formatting bar driving real editor commands, and attachment removal.
+
+function addr(local: string): string {
+  return `${local}@${"example.test"}`;
+}
+
+function deps(api: FakeApi, clock: FakeClock): Deps {
+  return {
+    api,
+    clock,
+    allowCustomServers: true,
+    signedIn: true,
+    navigation: {
+      path: () => "/inbox",
+      push: () => undefined,
+      replace: () => undefined,
+      subscribe: () => () => undefined,
+      setTitle: () => undefined,
+    },
+    locale: "en-US",
+    timeZone: "UTC",
+    eventSource: () => ({
+      addEventListener: () => undefined,
+      close: () => undefined,
+      onerror: null,
+      onopen: null,
+    }),
+    random: new FakeRandom(),
+    confirm: () => true,
+    systemTheme: new FakeSystemTheme(false),
+    viewport: new FakeViewport(false),
+  };
+}
+
+function renderWindow(seed: ComposeSeed = { mode: "new" }, api = new FakeApi(), stackIndex?: number) {
+  const clock = new FakeClock();
+  const store = createComposeStore(seed, { api, clock, random: new FakeRandom() });
+  const d = deps(api, clock);
+
+  const { unmount } = render(
+    <DepsContext.Provider value={d}>
+      <ComposeWindow store={store} api={api} clock={clock} stackIndex={stackIndex} />
+    </DepsContext.Provider>,
+  );
+
+  return { api, clock, store, unmount };
+}
+
+describe("ComposeWindow", () => {
+  it("keeps the dock offset in a custom property, never an inline right (038 B1)", async () => {
+    const user = userEvent.setup({ delay: null });
+    renderWindow({ mode: "new" }, new FakeApi(), 2);
+
+    const section = document.querySelector("section.compose") as HTMLElement;
+    expect(section.style.right).toBe("");
+    expect(section.style.getPropertyValue("--compose-offset")).toBe("1096px");
+
+    // Full screen is a class the stylesheet applies; an inline right would beat
+    // it, so it must stay absent after toggling.
+    await user.click(screen.getByRole("button", { name: strings.compose.fullscreen }));
+    expect(section.classList.contains("compose--fullscreen")).toBe(true);
+    expect(section.style.right).toBe("");
+  });
+
+  it("shows the window controls and the To/Subject fields by role and name", () => {
+    renderWindow();
+
+    expect(screen.getByRole("button", { name: strings.compose.minimize })).toBeTruthy();
+    expect(screen.getByRole("button", { name: strings.compose.fullscreen })).toBeTruthy();
+    expect(screen.getByRole("button", { name: strings.compose.close })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: strings.compose.to })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: strings.compose.subject })).toBeTruthy();
+    expect(screen.getByRole("button", { name: strings.compose.send })).toBeTruthy();
+  });
+
+  it("reveals Cc and Bcc on demand", async () => {
+    const user = userEvent.setup({ delay: null });
+    renderWindow();
+
+    expect(screen.queryByRole("combobox", { name: strings.compose.cc })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: strings.compose.showCc }));
+    expect(screen.getByRole("combobox", { name: strings.compose.cc })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: strings.compose.showBcc }));
+    expect(screen.getByRole("combobox", { name: strings.compose.bcc })).toBeTruthy();
+  });
+
+  it("sends on ⌘/Ctrl+Enter", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { api } = renderWindow({ mode: "new", to: [{ name: "", addr: addr("bob") }], subject: "Hi" });
+
+    await user.click(screen.getByRole("textbox", { name: strings.compose.subject }));
+    await user.keyboard("{Control>}{Enter}{/Control}");
+
+    await waitFor(() => expect(api.sendDraftCalls()).toHaveLength(1));
+    expect(api.sendDraftCalls()[0]!.request.full).toBe(true);
+  });
+
+  it("full-saves and closes on Close", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { api, store } = renderWindow();
+
+    await user.click(screen.getByRole("button", { name: strings.compose.close }));
+
+    await waitFor(() => expect(api.saveDraftCalls()).toHaveLength(1));
+    expect(store.open.value).toBe(false);
+  });
+
+  it("minimise full-saves and collapses the window", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { api, store } = renderWindow();
+
+    await user.click(screen.getByRole("button", { name: strings.compose.minimize }));
+
+    await waitFor(() => expect(api.saveDraftCalls()).toHaveLength(1));
+    expect(store.minimized.value).toBe(true);
+  });
+
+  it("drives real editor formatting commands", async () => {
+    const user = userEvent.setup({ delay: null });
+    renderWindow({ mode: "new", body: "<p>Hello</p>" });
+
+    // The lazy editor loads; wait for the bold button to be usable.
+    const bold = await screen.findByRole("button", { name: strings.compose.bold });
+    expect(bold).toBeTruthy();
+
+    // Wait for the lazily-imported editor to mount, then select the content.
+    const editable = (await waitFor(() => {
+      const el = document.querySelector(".ProseMirror") as HTMLElement | null;
+      if (el === null) {
+        throw new Error("editor not mounted yet");
+      }
+      return el;
+    })) as HTMLElement;
+    editable.focus();
+    const range = document.createRange();
+    range.selectNodeContents(editable);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+
+    await user.click(bold);
+
+    await waitFor(() => expect(document.querySelector(".ProseMirror")?.innerHTML ?? "").toContain("<strong>"));
+  });
+
+  it("shows an attachment and removes it", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { store } = renderWindow();
+
+    const file = new File(["data"], "notes.txt", { type: "text/plain" });
+    await store.addAttachment(file);
+
+    expect(await screen.findByText("notes.txt")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: `${strings.compose.removeAttachment}: notes.txt` }));
+    expect(store.attachments.value).toHaveLength(0);
+  });
+
+  it("renders a quote seeded after the editor mounted", async () => {
+    const { store } = renderWindow({ mode: "reply", subject: "Re: Hello" });
+
+    // Wait for the lazy editor to mount.
+    await waitFor(() => expect(document.querySelector(".ProseMirror")).not.toBeNull());
+
+    // The reply body arrives after mount (the sanitized original is fetched).
+    store.seedQuote('<div class="gmail_quote"><blockquote>Late quote</blockquote></div>');
+
+    await waitFor(() => expect(document.querySelector(".ProseMirror")?.innerHTML ?? "").toContain("Late quote"));
+  });
+
+  it("offers the font-size, colour and insert-link controls", async () => {
+    const { store } = renderWindow({ mode: "new", body: "<p>Hello</p>" });
+
+    await waitFor(() => expect(document.querySelector(".ProseMirror")).not.toBeNull());
+
+    expect(screen.getByRole("combobox", { name: strings.compose.fontSize })).toBeTruthy();
+    expect(screen.getByLabelText(strings.compose.color)).toBeTruthy();
+    expect(screen.getByRole("button", { name: strings.compose.link })).toBeTruthy();
+    expect(store.open.value).toBe(true);
+  });
+
+  it("drives a font-size command onto the selected text", async () => {
+    const user = userEvent.setup({ delay: null });
+    renderWindow({ mode: "new", body: "<p>Hello</p>" });
+
+    const editable = (await waitFor(() => {
+      const el = document.querySelector(".ProseMirror") as HTMLElement | null;
+      if (el === null) {
+        throw new Error("editor not mounted yet");
+      }
+      return el;
+    })) as HTMLElement;
+    editable.focus();
+    const range = document.createRange();
+    range.selectNodeContents(editable);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+
+    const fontSize = screen.getByRole("combobox", { name: strings.compose.fontSize });
+    await user.selectOptions(fontSize, "18px");
+
+    await waitFor(() => expect(document.querySelector(".ProseMirror")?.innerHTML ?? "").toContain("font-size"));
+  });
+
+  it("turns a pasted image into an uploaded attachment", async () => {
+    const { api } = renderWindow();
+
+    const file = new File(["png"], "shot.png", { type: "image/png" });
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", {
+      value: {
+        items: [
+          {
+            kind: "file",
+            type: "image/png",
+            getAsFile: () => file,
+          },
+        ],
+      },
+    });
+
+    document.querySelector(".compose")?.dispatchEvent(paste as unknown as ClipboardEvent);
+
+    await waitFor(() => expect(api.uploadCalls()).toEqual(["shot.png"]));
+  });
+
+  it("posts a delete for the window's key on discard", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = new FakeApi();
+    const clock = new FakeClock();
+    const store = createComposeStore({ mode: "new" }, { api, clock, random: new FakeRandom() });
+    const d = deps(api, clock);
+
+    render(
+      <DepsContext.Provider value={d}>
+        <ComposeWindow store={store} api={api} clock={clock} />
+      </DepsContext.Provider>,
+    );
+
+    // The server copy exists after a save; discard must DELETE it.
+    await store.save(true);
+    await user.click(screen.getByRole("button", { name: strings.compose.discard }));
+
+    await waitFor(() => expect(api.deleteDraftCalls()).toHaveLength(1));
+    expect(api.deleteDraftCalls()[0]!.key).toBe(store.draftKey);
+  });
+
+  it("renders the size-gate badge and the one-time attachment notice", async () => {
+    const api = new FakeApi().onDraftSaveReply({ omittedAttachments: true });
+    const { store } = renderWindow({ mode: "new" }, api);
+
+    await store.save(false);
+
+    expect(await screen.findByText(strings.compose.attachmentsPending)).toBeTruthy();
+    expect(screen.getByText(strings.compose.attachmentsNotice)).toBeTruthy();
+  });
+
+  it("renders the two-clients conflict notice on a duplicate", async () => {
+    const api = new FakeApi().onDraftSaveReply({ duplicate: true });
+    const { store } = renderWindow({ mode: "new" }, api);
+
+    await store.save(true);
+
+    expect(await screen.findByText(strings.compose.conflictNotice)).toBeTruthy();
+  });
+});

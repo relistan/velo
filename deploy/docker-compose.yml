@@ -1,0 +1,75 @@
+# Interop tier dependencies (TESTING §2.3, SPEC §19). `make test-interop` mints
+# deploy/.certs and the deploy/.accounts passwd-file first, then brings this
+# stack up with `--wait`, so the services are healthy before
+# `go test -tags interop` runs. Every port binds
+# loopback only; the Go tests reach the containers through the loopback address
+# and present the matching DNS name, so the network guard sees a vetted address.
+services:
+  dovecot-full:
+    image: dovecot/dovecot:2.3-latest
+    # Docker creates named volumes root-owned; Dovecot's mail process runs as
+    # uid 1000, so hand the volume to vmail before starting (036 B5).
+    command:
+      ["sh", "-c", "mkdir -p /srv/vmail && chown 1000:1000 /srv/vmail && exec dovecot -F -c /etc/dovecot/dovecot.conf"]
+    volumes:
+      - ./dovecot/full.conf:/etc/dovecot/dovecot.conf:ro
+      - ./.certs:/certs:ro
+      - ./.accounts:/accounts:ro
+      - full-mail:/srv/vmail
+    ports:
+      - "127.0.0.1:1993:993"
+      - "127.0.0.1:1143:143"
+    healthcheck:
+      # The image's /bin/sh is busybox ash, not bash, so /dev/tcp is unavailable.
+      # Dovecot always runs its login process with a unix socket under
+      # /run/dovecot/login; test -S is a shell builtin that works there.
+      test: ["CMD-SHELL", "test -S /run/dovecot/login/imap"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: "no"
+
+  dovecot-minimal:
+    image: dovecot/dovecot:2.3-latest
+    command:
+      ["sh", "-c", "mkdir -p /srv/vmail && chown 1000:1000 /srv/vmail && exec dovecot -F -c /etc/dovecot/dovecot.conf"]
+    volumes:
+      - ./dovecot/minimal.conf:/etc/dovecot/dovecot.conf:ro
+      - ./.certs:/certs:ro
+      - ./.accounts:/accounts:ro
+      - minimal-mail:/srv/vmail
+    ports:
+      - "127.0.0.1:2993:993"
+      - "127.0.0.1:2143:143"
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /run/dovecot/login/imap"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: "no"
+
+  smtpsink:
+    image: python:3.12-slim
+    command: ["python3", "/opt/sink/sink.py"]
+    environment:
+      SINK_CERT: /certs/smtp-cert.pem
+      SINK_KEY: /certs/smtp-key.pem
+      SINK_PASS: canary-password
+      SINK_DIR: /srv/sink
+    volumes:
+      - ./smtpsink/sink.py:/opt/sink/sink.py:ro
+      - ./.certs:/certs:ro
+      - ./.sink:/srv/sink
+    ports:
+      - "127.0.0.1:2465:465"
+      - "127.0.0.1:2587:587"
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import socket; s=socket.create_connection(('127.0.0.1',587),2); s.close()\""]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: "no"
+
+volumes:
+  full-mail:
+  minimal-mail:

@@ -1,0 +1,84 @@
+package api
+
+import (
+	"net/http"
+
+	"velo/internal/store"
+)
+
+// This file is the read half of GET /api/session (014, SPEC §14.2): the
+// signed-in user and their settings, so the SPA knows who "me" is, the list row
+// shape, the page size and how to render. The write half (DELETE, PATCH
+// settings) is 031; the `features` and SMTP-credential fields are additive there
+// and in 019. No secret, password or vault data crosses this endpoint.
+
+// userSettingsJSON is the whole of store.Settings on the wire (014, plan §2.1).
+// It is pinned here so the SPA and FakeApi can depend on it; 031 only adds a
+// PATCH and never re-shapes this.
+type userSettingsJSON struct {
+	Signature        string `json:"signature"`
+	SenderName       string `json:"senderName"`
+	ConversationView bool   `json:"conversationView"`
+	Density          string `json:"density"`
+	PageSize         int    `json:"pageSize"`
+	UndoSendSeconds  int    `json:"undoSendSeconds"`
+	Images           string `json:"images"`
+	Theme            string `json:"theme"`
+	Shortcuts        bool   `json:"shortcuts"`
+}
+
+// currentSessionResponse is the GET /api/session answer: the signed-in user
+// summary plus their settings (014, plan §2.1) and whether this session carries a
+// separate SMTP password (025, SPEC §5.6, §14.2).
+type currentSessionResponse struct {
+	User     userSummary      `json:"user"`
+	Settings userSettingsJSON `json:"settings"`
+	// SMTPCredentialsSet reports a separate SMTP password on this session. It is
+	// an explicit flag, not inferred from a non-empty password, because "" also
+	// means "same as IMAP" (plan-review note 4).
+	SMTPCredentialsSet bool `json:"smtpCredentialsSet"`
+}
+
+// settingsToJSON maps store.Settings onto the wire shape.
+func settingsToJSON(s store.Settings) userSettingsJSON {
+	return userSettingsJSON{
+		Signature:        s.Signature,
+		SenderName:       s.SenderName,
+		ConversationView: s.ConversationView,
+		Density:          string(s.Density),
+		PageSize:         s.PageSize,
+		UndoSendSeconds:  s.UndoSendSeconds,
+		Images:           string(s.Images),
+		Theme:            string(s.Theme),
+		Shortcuts:        s.Shortcuts,
+	}
+}
+
+// serveSession answers GET /api/session (014, SPEC §14.2): the current user and
+// settings. It reuses withSession, so it also starts/touches the worker on the
+// first request after a reload. Signed out is the one opaque 401 signed_out.
+func (s *server) serveSession(w http.ResponseWriter, r *http.Request) {
+	if !methodAllowed(r, http.MethodGet, http.MethodHead) {
+		s.writeMethodNotAllowed(w, r, http.MethodGet, http.MethodHead)
+
+		return
+	}
+
+	sess, user, ok := s.withSession(w, r)
+	if !ok {
+		return
+	}
+
+	settings, err := s.deps.Accounts.Settings(r.Context(), user.ID)
+	if err != nil {
+		s.writeInternal(w, r, err)
+
+		return
+	}
+
+	writeJSON(w, s.apiLogger(), http.StatusOK, currentSessionResponse{
+		User:               userSummary{ID: user.ID, Username: user.Key.Username},
+		Settings:           settingsToJSON(settings),
+		SMTPCredentialsSet: sess.auth.SMTPCredentialsSet,
+	})
+}

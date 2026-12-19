@@ -1,0 +1,21 @@
+{
+  "method": "GET",
+  "path": "/api/contacts",
+  "request": {
+    "q": "ann"
+  },
+  "status": 200,
+  "content_type": "application/json",
+  "response": {
+    "contacts": [
+      {
+        "name": "Ann Lee",
+        "addr": "ann@example.test"
+      },
+      {
+        "name": "Anna Bell",
+        "addr": "anna@example.test"
+      }
+    ]
+  }
+}

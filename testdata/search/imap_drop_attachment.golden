@@ -1,0 +1,6 @@
+map[string]string{
+	"complete": "false", "criteria": `HEADER From "ann"`,
+	"dropped": "has:attachment",
+	"pass":    "true",
+	"scope":   "default",
+}

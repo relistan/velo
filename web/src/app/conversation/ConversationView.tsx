@@ -1,0 +1,334 @@
+import type { JSX } from "preact";
+import { useEffect, useRef } from "preact/hooks";
+import type { ApiClient, DetailMessage, Participant, ThreadFolderChip, ViewKind } from "../api/types";
+import { useDeps } from "../deps";
+import { avatarFor } from "../list/avatar";
+import { formatListDate } from "../format";
+import type { Clock } from "../clock";
+import { AttachmentList } from "../message/AttachmentList";
+import { MessageBody } from "../message/MessageBody";
+import { ComposeWindow } from "../../compose/ComposeWindow";
+import { Icon } from "../../design/IconSprite";
+import { strings } from "../strings";
+import type { ShellStore } from "../shell/store";
+import { ActionToolbar } from "./ActionToolbar";
+import { collapseMessages, type ConversationItem } from "./collapse";
+import "./conversation.css";
+
+// ConversationView renders one opened conversation (018, SPEC §15.3). The server
+// already de-duplicated the messages, so this only collapses read older messages
+// and expands the newest and every unread one; bodies use the existing sandboxed
+// MessageBody and AttachmentList.
+export interface ConversationViewProps {
+  readonly store: ShellStore;
+  readonly clock: Clock;
+  readonly locale: string;
+  readonly timeZone: string;
+}
+
+export function ConversationView({ store, clock, locale, timeZone }: ConversationViewProps): JSX.Element {
+  const state = store.detailState.value;
+  const deps = useDeps();
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const messageRefs = useRef<(HTMLElement | null)[]>([]);
+
+  // Focus follows the keyboard (032, SPEC §15.8): opening a conversation moves
+  // focus to the heading, `.`/`v` land on the toolbar, and `n`/`p` step messages.
+  const focusRequest = store.focusRequest.value;
+  useEffect(() => {
+    if (focusRequest === null) {
+      return;
+    }
+
+    const target = focusRequest.target;
+    if (target.kind === "conversationHeading") {
+      headingRef.current?.focus();
+    } else if (target.kind === "conversationToolbar") {
+      toolbarRef.current?.querySelector<HTMLElement>("button, select, [tabindex]")?.focus();
+    } else if (target.kind === "message") {
+      const refs = messageRefs.current.filter((el): el is HTMLElement => el !== null);
+      const currentIndex = refs.findIndex((el) => el === document.activeElement);
+      const nextIndex = currentIndex < 0 ? 0 : currentIndex + target.direction;
+      const bounded = Math.max(0, Math.min(refs.length - 1, nextIndex));
+      refs[bounded]?.focus();
+    }
+  }, [focusRequest]);
+
+  // On open, focus the conversation heading (SPEC §15.8): the effect runs when
+  // the detail becomes ready and the heading exists.
+  const threadKey = store.route.value.threadKey;
+  useEffect(() => {
+    if (state.kind === "ready" && threadKey !== undefined) {
+      headingRef.current?.focus();
+    }
+  }, [threadKey, state.kind]);
+
+  if (state.kind === "loading") {
+    return <p class="list__status">{strings.conversation.loading}</p>;
+  }
+
+  if (state.kind === "syncing") {
+    return (
+      <div class="list__status" role="status">
+        <p>{state.message}</p>
+      </div>
+    );
+  }
+
+  if (state.kind === "error") {
+    return (
+      <div class="list__status" role="alert">
+        <p>{state.message || strings.conversation.error}</p>
+      </div>
+    );
+  }
+
+  const { detail } = state;
+  const imagesSetting = store.session.value?.settings.images ?? "ask";
+  const me = store.session.value?.user.username ?? "";
+  let messageIndex = 0;
+
+  return (
+    <article class="conversation" aria-label={detail.subject || strings.conversation.noSubject}>
+      <header class="conversation__header">
+        <button type="button" class="conversation__back" onClick={() => store.backToList()}>
+          <Icon name="back" size={18} />
+          {strings.conversation.back}
+        </button>
+        <h1 ref={headingRef} class="conversation__subject" tabIndex={-1}>
+          {detail.subject || strings.conversation.noSubject}
+        </h1>
+        <ConversationFolderChips folders={detail.folders} />
+      </header>
+      <div ref={toolbarRef}>
+        <ActionToolbar store={store} detail={detail} view={store.route.value.view as ViewKind} folders={store.folders.value} />
+      </div>
+      <div class="conversation__messages">
+        {collapseMessages(detail.messages).map((item) => {
+          const index = item.kind === "message" ? messageIndex++ : -1;
+          return (
+            <ConversationItemView
+              key={item.kind === "message" ? `m-${item.message.id}` : `d-${item.count}`}
+              item={item}
+              imagesSetting={imagesSetting}
+              clock={clock}
+              locale={locale}
+              timeZone={timeZone}
+              me={me}
+              messageRef={(el) => {
+                if (index >= 0) {
+                  messageRefs.current[index] = el;
+                }
+              }}
+            />
+          );
+        })}
+      </div>
+      <ReplyButtons store={store} messages={detail.messages} />
+      <InlineReply store={store} api={deps.api} clock={clock} threadKey={threadKey} />
+    </article>
+  );
+}
+
+/**
+ * InlineReply is the reply/compose editor directly under the last message
+ * (038, SPEC §15.4). It is the same ComposeWindow in inline mode; "Pop out"
+ * moves the draft into the docked collection with its content and identity
+ * intact, never a duplicate.
+ */
+function InlineReply({ store, api, clock, threadKey }: { readonly store: ShellStore; readonly api: ApiClient; readonly clock: Clock; readonly threadKey: string | undefined }): JSX.Element | null {
+  const reply = store.inlineReply.value;
+  // The draft belongs to the conversation it was started in (038 review B3):
+  // navigating to another thread must not paint it under that thread's last
+  // message. The store keeps it until a newer reply, send, popout or close.
+  if (reply === null || !reply.open.value || store.inlineReplyThread.value !== (threadKey ?? null)) {
+    return null;
+  }
+
+  return (
+    <div class="conversation__inline-compose">
+      <ComposeWindow
+        store={reply}
+        api={api}
+        clock={clock}
+        inline
+        onPopOut={() => store.popOutInline()}
+        onCloseInline={() => store.closeInline()}
+      />
+    </div>
+  );
+}
+
+/**
+ * ReplyButtons opens reply/reply-all/forward on the newest message (026). The
+ * conversation view seeds from the last message, which is the one a reply
+ * targets; a forward from the whole conversation uses the newest too.
+ */
+function ReplyButtons({ store, messages }: { readonly store: ShellStore; readonly messages: readonly DetailMessage[] }): JSX.Element {
+  const newest = messages[messages.length - 1];
+
+  if (newest === undefined) {
+    return <div class="conversation__reply" />;
+  }
+
+  return (
+    <div class="conversation__reply" role="group" aria-label={strings.compose.title}>
+      <button type="button" class="conversation__reply-button" onClick={() => store.replyTo(newest, "reply")}>
+        <Icon name="reply" size={18} />
+        {strings.compose.reply}
+      </button>
+      <button type="button" class="conversation__reply-button" onClick={() => store.replyTo(newest, "reply_all")}>
+        <Icon name="replyAll" size={18} />
+        {strings.compose.replyAll}
+      </button>
+      <button type="button" class="conversation__reply-button" onClick={() => store.replyTo(newest, "forward")}>
+        <Icon name="forward" size={18} />
+        {strings.compose.forward}
+      </button>
+    </div>
+  );
+}
+
+/** ConversationItemView renders one expanded message or the collapsed divider. */
+function ConversationItemView(props: {
+  readonly item: ConversationItem;
+  readonly imagesSetting: "ask" | "always";
+  readonly clock: Clock;
+  readonly locale: string;
+  readonly timeZone: string;
+  readonly me: string;
+  readonly messageRef: (el: HTMLElement | null) => void;
+}): JSX.Element {
+  const { item, imagesSetting, clock, locale, timeZone, me, messageRef } = props;
+
+  if (item.kind === "divider") {
+    const label =
+      item.count === 1
+        ? `1 ${strings.conversation.oneOlderMessage}`
+        : `${item.count} ${strings.conversation.olderMessages}`;
+
+    return (
+      <p class="conversation__divider" role="separator">
+        {label}
+      </p>
+    );
+  }
+
+  return (
+    <MessageView
+      message={item.message}
+      imagesSetting={imagesSetting}
+      clock={clock}
+      locale={locale}
+      timeZone={timeZone}
+      me={me}
+      messageRef={messageRef}
+    />
+  );
+}
+
+/** MessageView renders one expanded conversation message. */
+function MessageView(props: {
+  readonly message: DetailMessage;
+  readonly imagesSetting: "ask" | "always";
+  readonly clock: Clock;
+  readonly locale: string;
+  readonly timeZone: string;
+  readonly me: string;
+  readonly messageRef: (el: HTMLElement | null) => void;
+}): JSX.Element {
+  const { message, imagesSetting, clock, locale, timeZone, me, messageRef } = props;
+  const deps = useDeps();
+  const className = message.unread ? "conversation-message conversation-message--unread" : "conversation-message";
+  const avatar = avatarFor(message.from.name, message.from.addr);
+  const recipientNames = message.to.map((p) => labelFor(p));
+  const allToMe = message.to.length > 0 && message.to.every((p) => isMe(p.addr, me));
+  const toLabel = allToMe
+    ? strings.shell.me
+    : recipientNames
+        .map((name, i) => (isMe(message.to[i]?.addr ?? "", me) ? strings.shell.me : name))
+        .join(", ");
+
+  return (
+    <section ref={messageRef} class={className} tabIndex={-1} data-unread={message.unread ? "true" : "false"}>
+      <header class="conversation-message__header">
+        <span class={`avatar av-${avatar.tone}`} aria-hidden="true">
+          {avatar.initials}
+        </span>
+        <span class="conversation-message__who">
+          <span class="conversation-message__from">
+            {labelFor(message.from)}
+            {message.from.addr !== "" ? (
+              <span class="conversation-message__addr"> &lt;{message.from.addr}&gt;</span>
+            ) : null}
+          </span>
+          {toLabel !== "" ? (
+            <span class="conversation-message__to">
+              {strings.conversation.to} {toLabel}
+            </span>
+          ) : null}
+        </span>
+        <span class="conversation-message__date">
+          <time dateTime={message.date}>{formatListDate(message.date, { now: clock.now(), locale, timeZone })}</time>
+        </span>
+        <DetailField label={strings.conversation.cc} participants={message.cc} />
+        {message.replyTo !== "" ? (
+          <span class="conversation-message__field">
+            <span class="conversation-message__label">{strings.conversation.replyTo}</span> {message.replyTo}
+          </span>
+        ) : null}
+        <ConversationFolderChips folders={message.folders} />
+      </header>
+      <MessageBody
+        api={deps.api}
+        imagesSetting={imagesSetting}
+        messageId={message.id}
+        sender={message.from.addr}
+      />
+      {message.parts.length > 0 ? <AttachmentList messageId={message.id} parts={message.parts} /> : null}
+    </section>
+  );
+}
+
+/** DetailField renders a To/Cc recipient line when it has recipients. */
+function DetailField(props: { readonly label: string; readonly participants: readonly Participant[] }): JSX.Element | null {
+  const { label, participants } = props;
+  if (participants.length === 0) {
+    return null;
+  }
+
+  return (
+    <span class="conversation-message__field">
+      <span class="conversation-message__label">{label}</span>{" "}
+      {participants.map((p) => labelFor(p)).join(", ")}
+    </span>
+  );
+}
+
+/** ConversationFolderChips renders folder chips on the conversation or message. */
+function ConversationFolderChips({ folders }: { readonly folders: readonly ThreadFolderChip[] }): JSX.Element | null {
+  if (folders.length === 0) {
+    return null;
+  }
+
+  return (
+    <span class="conversation__folders">
+      {folders.map((folder) => (
+        <span key={folder.id} class="conversation__folder" title={`${strings.conversation.folderMarker}: ${folder.name}`}>
+          {folder.name}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** labelFor is the participant's display name, or their address. */
+function labelFor(p: Participant): string {
+  return p.name !== "" ? p.name : p.addr;
+}
+
+/** isMe reports whether an address is the signed-in user's own address. */
+function isMe(addr: string, me: string): boolean {
+  return me !== "" && addr.toLowerCase() === me.toLowerCase();
+}

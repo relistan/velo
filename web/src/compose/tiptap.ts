@@ -1,0 +1,22 @@
+// The TipTap editor wrapper (026, SPEC §15.1, §15.5, TESTING §5.1, §12.3). This
+// module is imported dynamically on first compose so the app-shell bundle stays
+// inside the §15.10 budget and only the editor tests pay TipTap's cost. It owns
+// the Editor class and extensions; the DOM-facing component lives in Editor.tsx.
+import { Editor } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
+import { Color, FontSize, TextStyle } from "@tiptap/extension-text-style";
+
+/** editorExtensions is StarterKit (which now bundles link and underline) plus text style. */
+export function editorExtensions(): unknown[] {
+  return [
+    StarterKit.configure({
+      link: { openOnClick: false, autolink: true },
+      underline: {},
+    }),
+    TextStyle,
+    Color,
+    FontSize,
+  ];
+}
+
+export { Editor };

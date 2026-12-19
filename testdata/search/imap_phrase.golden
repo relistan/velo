@@ -1,0 +1,6 @@
+map[string]string{
+	"complete": "true", "criteria": `TEXT "exact phrase"`,
+	"dropped": "",
+	"pass":    "true",
+	"scope":   "default",
+}

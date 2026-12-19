@@ -1,0 +1,1245 @@
+/* The signed-in shell's minimal layout (014, SPEC §15.1). Typography and colour
+ * come from the design tokens; the full density/dark/responsive pass is 033. */
+/* The shell is exactly one viewport tall and never scrolls itself: the top bar
+ * stays put and the navigation and the main pane each scroll on their own, as in
+ * Gmail. */
+.shell {
+  --nav-w: 236px;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--color-bg);
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  height: 64px;
+  padding: 0 20px 0 0;
+  background: var(--color-bg);
+}
+
+.icon {
+  flex: none;
+  display: block;
+}
+
+.topbar__menu,
+.topbar__help,
+.topbar__settings,
+.searchbar__toggle {
+  border: none;
+  background: transparent;
+  color: var(--color-text-soft);
+  cursor: pointer;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.topbar__menu:hover,
+.topbar__help:hover,
+.topbar__settings:hover,
+.searchbar__toggle:hover {
+  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+  color: var(--color-accent-strong);
+}
+
+.topbar__wordmark {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 800;
+  font-size: 23px;
+  letter-spacing: -0.03em;
+  color: var(--color-accent-strong);
+}
+
+/* The brand block fills the navigation column so the search pill starts on the
+ * sheet's left edge; in the rail/collapsed/drawer shapes it shrinks to the menu
+ * button alone. The negative margin cancels the top bar's flex gap. */
+.topbar__brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  width: max(var(--nav-w), 66px);
+  padding-right: 10px;
+  margin-right: -10px;
+}
+
+.shell:has(.nav--drawer) .topbar__wordmark,
+.shell:has(.nav--collapsed) .topbar__wordmark {
+  display: none;
+}
+
+.topbar__menu {
+  margin-left: 14px;
+}
+
+.topbar__account {
+  margin-left: auto;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 40vw;
+  position: relative;
+}
+
+.topbar__account-button {
+  border: none;
+  background: transparent;
+  color: var(--color-text-soft);
+  font-size: 13px;
+  cursor: pointer;
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar__menu-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + var(--space-1));
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  padding: var(--space-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-float);
+}
+
+.topbar__menu-item {
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: var(--space-2) var(--space-3);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+/* The top-bar search (030, SPEC §11.2/§11.3). */
+.searchbar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  max-width: 700px;
+  height: 46px;
+  padding-left: 18px;
+  gap: 10px;
+  border-radius: 23px;
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-accent-strong) 10%, transparent);
+}
+
+.searchbar:focus-within {
+  box-shadow: 0 0 0 2px var(--color-accent);
+}
+
+.searchbar__glyph {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-text-muted);
+}
+
+.searchbar__input {
+  flex: 1;
+  min-width: 0;
+  height: 46px;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 15px;
+}
+
+.searchbar__input:focus {
+  box-shadow: none;
+}
+
+.searchform {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  right: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-float);
+}
+
+.searchform__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.searchform__label {
+  flex: 0 0 8em;
+  color: var(--color-text-muted);
+}
+
+.searchform__field {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+}
+
+.searchform__amount {
+  flex: 0 0 6em;
+}
+
+.searchform__select {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+}
+
+.searchform__check {
+  gap: var(--space-1);
+}
+
+.searchform__submit {
+  align-self: flex-end;
+  padding: var(--space-1) var(--space-4);
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--color-text);
+  color: var(--color-surface);
+  cursor: pointer;
+}
+
+.searchform__submit:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.list__notice {
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.shell__body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.nav {
+  width: var(--nav-w);
+  flex: 0 0 auto;
+  padding: 2px 12px 16px;
+  background: var(--color-bg);
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+/* The navigation column width per shape: 236 px expanded, 72 px icon rail below
+ * 1280 px, and 0 when collapsed or when the nav is the narrow-screen drawer. */
+.shell:has(.nav--expanded:not(.nav--drawer)) {
+  --nav-w: 236px;
+}
+
+.shell:has(.nav--collapsed),
+.shell:has(.nav--drawer) {
+  --nav-w: 0;
+}
+
+@media (max-width: 1279.98px) {
+  .shell:has(.nav:not(.nav--drawer):not(.nav--expanded)) {
+    --nav-w: 72px;
+  }
+}
+
+/* The rail glyphs sit beside a label; only the rail/collapsed shape hides the
+ * label visually (033, SPEC §15.9), never from assistive technology. */
+.nav__glyph,
+.nav__compose-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nav__link {
+  justify-content: flex-start;
+}
+
+/* Below 1280 px the navigation collapses to the icon rail, but every view keeps
+ * its accessible name: the label is clipped, the glyph stands in (SPEC §15.9). */
+@media (max-width: 1279.98px) {
+  .nav:not(.nav--drawer) {
+    width: var(--nav-w);
+    padding: var(--space-2) var(--space-1);
+  }
+
+  .shell:has(.nav:not(.nav--drawer):not(.nav--expanded)) .topbar__wordmark {
+    display: none;
+  }
+
+  .nav:not(.nav--drawer) .nav__label,
+  .nav:not(.nav--drawer) .nav__compose-label,
+  .nav:not(.nav--drawer) .nav__count,
+  .nav:not(.nav--drawer) .nav__heading,
+  .nav:not(.nav--drawer) .nav__action-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* The folder tree is not part of the icon rail: it is display:none so its
+   * links leave the tab order entirely rather than sitting invisibly focusable
+   * (033 B2). Widening the nav to `.nav--expanded` reveals it again. */
+  .nav:not(.nav--drawer) .nav__folders {
+    display: none;
+  }
+
+  .nav:not(.nav--drawer) .nav__link {
+    justify-content: center;
+  }
+}
+
+/* The explicit expand (the menu button between 768 and 1279 px) overrides the
+ * rail so labels and folders are revealed; at 1280 px and up the nav is already
+ * full width, so this is a harmless no-op there (033 B2, SPEC §15.9). It is
+ * ordered after the rail media query so it wins at equal specificity. */
+.nav--expanded:not(.nav--drawer) {
+  width: var(--nav-w);
+  padding: var(--space-3) var(--space-2);
+}
+
+.nav--expanded:not(.nav--drawer) .nav__label,
+.nav--expanded:not(.nav--drawer) .nav__compose-label,
+.nav--expanded:not(.nav--drawer) .nav__count,
+.nav--expanded:not(.nav--drawer) .nav__heading,
+.nav--expanded:not(.nav--drawer) .nav__action-label {
+  position: static;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  clip: auto;
+  white-space: normal;
+}
+
+.nav--expanded:not(.nav--drawer) .nav__folders {
+  display: block;
+}
+
+.nav--expanded:not(.nav--drawer) .nav__link {
+  justify-content: flex-start;
+}
+
+/* The explicit collapse (the menu button on a wide screen) hides labels and
+ * narrows to the rail without relying on the breakpoint. */
+.nav--collapsed:not(.nav--drawer) {
+  width: 0;
+  padding: 0;
+  border-right: none;
+  overflow: hidden;
+}
+
+/* Below 768 px the navigation is a drawer over the list: hidden until the menu
+ * button opens it, then a modal overlay with a backdrop (SPEC §15.9). */
+.nav--drawer {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 60;
+  width: 264px;
+  max-width: 80vw;
+  padding: var(--space-3) var(--space-2);
+  background: var(--color-surface);
+  border-right: 1px solid var(--color-border);
+  box-shadow: var(--shadow-float);
+  overflow-y: auto;
+  transform: translateX(-100%);
+  transition: transform var(--motion);
+}
+
+.nav--drawer.nav--open {
+  transform: translateX(0);
+}
+
+.nav__backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  border: 0;
+  padding: 0;
+  background: var(--color-scrim);
+  cursor: pointer;
+}
+
+.nav__list,
+.nav__tree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.nav__tree {
+  padding-left: var(--space-3);
+}
+
+.nav__link {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 19px;
+  color: var(--color-text-soft);
+  text-decoration: none;
+}
+
+.nav__link:hover {
+  background: color-mix(in srgb, var(--color-accent) 8%, transparent);
+}
+
+.nav__link--current,
+.nav__link--current:hover {
+  background: var(--color-accent-muted);
+  color: var(--color-accent-strong);
+  font-weight: 700;
+}
+
+.nav__count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.nav__count--unread {
+  padding: 1px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--color-peach);
+  color: var(--color-sand-text);
+  font-weight: 700;
+}
+
+.nav__heading {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-text-muted);
+  margin: 20px 16px 6px;
+}
+
+.nav__tree .nav__link {
+  height: 32px;
+  font-size: 13px;
+}
+
+.shell__main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  margin: 0 14px 14px 0;
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--color-accent-strong) 10%, transparent);
+  overflow: auto;
+}
+
+.list,
+.list tbody {
+  display: block;
+}
+
+.list {
+  width: 100%;
+}
+
+.list tbody {
+  padding: 0 12px;
+}
+
+/* Two-line rows (Meadow): check, star, avatar, sender/date, subject/snippet.
+ * The height is the density token plus the 26 px the second line needs, so
+ * default is 66 px, comfortable 74 px and compact 58 px. */
+.row {
+  display: grid;
+  position: relative;
+  align-items: center;
+  height: calc(var(--row-height) + 26px);
+  margin: 1px 0;
+  padding: 0 16px 0 8px;
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+  grid-template-columns: 30px 34px 48px minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  column-gap: 4px;
+  grid-template-areas:
+    "check star avatar who date"
+    "check star avatar subj subj";
+}
+
+.row td {
+  display: block;
+  height: auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.row__check {
+  grid-area: check;
+  align-self: center;
+}
+
+.row__check input {
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: 0 6px;
+  cursor: pointer;
+  accent-color: var(--color-accent);
+}
+
+.row__star {
+  grid-area: star;
+  align-self: center;
+}
+
+.row__star-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--neutral-300);
+  cursor: pointer;
+}
+
+.row__star-button:hover {
+  color: var(--color-text-soft);
+}
+
+.row__star-button--on,
+.row__star-button--on:hover {
+  color: var(--color-star);
+}
+
+/* Initials avatars: the five token pairs, shared by rows and messages. */
+.avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.av-1 {
+  background: var(--avatar-1-bg);
+  color: var(--avatar-1-ink);
+}
+
+.av-2 {
+  background: var(--avatar-2-bg);
+  color: var(--avatar-2-ink);
+}
+
+.av-3 {
+  background: var(--avatar-3-bg);
+  color: var(--avatar-3-ink);
+}
+
+.av-4 {
+  background: var(--avatar-4-bg);
+  color: var(--avatar-4-ink);
+}
+
+.av-5 {
+  background: var(--avatar-5-bg);
+  color: var(--avatar-5-ink);
+}
+
+.row__avatar {
+  display: block;
+  grid-area: avatar;
+  align-self: center;
+}
+
+.row__participants {
+  grid-area: who;
+  align-self: end;
+  width: auto;
+  max-width: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  color: var(--color-text-soft);
+}
+
+/* Row content: line one is sender + date, line two subject + snippet. */
+.row__subject {
+  grid-area: subj;
+  align-self: start;
+  width: auto;
+  max-width: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  color: var(--color-text-muted);
+}
+
+.row__subject-text {
+  font-weight: 500;
+  color: var(--color-text-soft);
+}
+
+.row__snippet {
+  font-weight: var(--weight-normal);
+  color: var(--color-text-muted);
+}
+
+.row__attachment {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-left: var(--space-2);
+  color: var(--color-orange);
+}
+
+.row__date {
+  grid-area: date;
+  align-self: end;
+  position: relative;
+  width: auto;
+  padding: 0;
+  text-align: right;
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
+}
+
+.row__date-text {
+  display: inline-block;
+}
+
+/* Unread rows are bold, the avatar gets a peach ring and the date is sand. */
+.row--unread .row__participants,
+.row--unread .row__subject-text {
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.row--unread .row__snippet {
+  font-weight: var(--weight-normal);
+}
+
+.row--unread .row__date {
+  color: var(--color-sand-text);
+  font-weight: 700;
+}
+
+.row--unread .row__avatar .avatar {
+  box-shadow:
+    0 0 0 2px var(--color-surface),
+    0 0 0 4px var(--color-peach);
+}
+
+/* The count after a participant is a small sand pill, not inline text. */
+.row__count {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 8px;
+  background: var(--color-sand);
+  color: var(--color-sand-text);
+  font-size: 12px;
+  font-weight: 600;
+  vertical-align: baseline;
+}
+
+/* Folder chips are sand pills. */
+.row__folders {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-right: var(--space-2);
+}
+
+.row__folders .row__folder {
+  margin-left: 0;
+  margin-right: var(--space-1);
+}
+
+.row__folder {
+  display: inline-block;
+  padding: 1px 10px;
+  border-radius: var(--radius-pill);
+  font-weight: 600;
+  vertical-align: middle;
+  background: var(--color-chip-bg);
+  color: var(--color-chip-text);
+  font-size: 12px;
+}
+
+/* Hover (or focus-within) swaps the date for a floating action pill. */
+.row:hover {
+  background: var(--color-hover);
+}
+
+.row--selected,
+.row--selected:hover {
+  background: var(--color-accent-muted);
+}
+
+.row__hover-actions {
+  display: none;
+  position: absolute;
+  right: -4px;
+  bottom: -6px;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--color-accent-strong) 20%, transparent);
+}
+
+.row--hover .row__date-text,
+.row:focus-within .row__date-text {
+  visibility: hidden;
+}
+
+.row--hover .row__hover-actions,
+.row:focus-within .row__hover-actions {
+  display: inline-flex;
+}
+
+.row__hover-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-soft);
+  cursor: pointer;
+}
+
+.row__hover-action:hover {
+  background: var(--color-accent-muted);
+  color: var(--color-accent-strong);
+}
+
+/* Below 768 px the hover actions move into the toolbar (SPEC §15.9). */
+@media (max-width: 767px) {
+  .row__hover-actions {
+    display: none !important;
+  }
+}
+
+.row--dragging > td {
+  opacity: 0.4;
+}
+
+/* Drag and drop onto folders (034, SPEC §15.2). A target that accepts the
+ * current drag and the hovered one are both visibly marked, not by colour
+ * alone: the droppable node gets an outline, the hovered node a filled tint. */
+.nav__folder-node--droppable > .nav__link {
+  outline: 1px dashed var(--color-accent);
+  outline-offset: -1px;
+}
+
+.nav__folder-node--drop > .nav__link {
+  background: color-mix(in srgb, var(--color-accent) 18%, transparent);
+}
+
+/* The list toolbar (034, SPEC §15.2; Meadow): a 56 px pill inside the sheet.
+ * Without a selection it sits on the quiet hover tint; with one it becomes a
+ * solid accent bar with white icons and a "N selected" count. */
+.list-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 56px;
+  min-height: 0;
+  margin: 8px 12px 4px;
+  padding: 0 12px;
+  border-bottom: 0;
+  border-radius: 28px;
+  background: var(--color-hover);
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  font-size: var(--text-sm);
+}
+
+.list-toolbar--selected {
+  background: var(--color-accent-fill);
+  color: var(--color-accent-fill-text);
+}
+
+.list-toolbar__count {
+  margin-left: 10px;
+  font-weight: 700;
+  font-size: 15px;
+}
+
+.list-toolbar__divider {
+  width: 1px;
+  height: 20px;
+  margin: 0 8px;
+  background: var(--color-divider);
+}
+
+.list-toolbar--selected .list-toolbar__divider {
+  background: color-mix(in srgb, var(--color-accent-fill-text) 30%, transparent);
+}
+
+.list-toolbar__spacer {
+  flex: 1;
+}
+
+.list-toolbar__select {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.list-toolbar__check,
+.row__check input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--color-accent);
+}
+
+.list-toolbar__check {
+  margin-left: 6px;
+}
+
+.list-toolbar--selected .list-toolbar__check {
+  accent-color: var(--color-accent-fill-text);
+}
+
+.list-toolbar__icon,
+.list-toolbar__button {
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+}
+
+.list-toolbar__select-toggle {
+  width: 28px;
+}
+
+.list-toolbar__icon:hover,
+.list-toolbar__button:hover {
+  background: var(--color-surface-muted);
+  color: var(--color-text);
+}
+
+.list-toolbar--selected .list-toolbar__icon,
+.list-toolbar--selected .list-toolbar__button {
+  color: color-mix(in srgb, var(--color-accent-fill-text) 88%, transparent);
+}
+
+.list-toolbar--selected .list-toolbar__icon:hover,
+.list-toolbar--selected .list-toolbar__button:hover {
+  background: color-mix(in srgb, var(--color-accent-fill-text) 16%, transparent);
+  color: var(--color-accent-fill-text);
+}
+
+.list-toolbar__hover-actions {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.list-toolbar__menu {
+  position: absolute;
+  z-index: 20;
+  top: 100%;
+  left: 0;
+  margin: 0;
+  padding: var(--space-2) 0;
+  list-style: none;
+  background: var(--color-surface);
+  border: 1px solid var(--color-divider);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-float);
+  min-width: 160px;
+}
+
+.list-toolbar__menuitem {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+  padding: var(--space-2) var(--space-4);
+}
+
+.list-toolbar__menuitem:hover,
+.list-toolbar__menuitem:focus-visible {
+  background: var(--color-surface-muted);
+}
+
+/* Pagination: quiet, right-aligned, round 34 px buttons. */
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  height: 44px;
+  padding: 0 20px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
+}
+
+.pagination button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  font-size: 16px;
+  color: inherit;
+  cursor: pointer;
+}
+
+.pagination button:hover:not(:disabled) {
+  background: var(--color-hover);
+}
+
+.pagination button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.list__status,
+.shell__status {
+  padding: var(--space-5);
+  color: var(--color-text-muted);
+}
+
+/* Keyboard layer (032, SPEC §15.6/§15.8). */
+
+.shell__pending {
+  margin: 0;
+  padding: var(--space-1) var(--space-4);
+  font-size: 12px;
+  color: var(--color-text-muted);
+  border-bottom: 1px solid var(--color-border);
+}
+
+/* The keyboard focus ring must be perceptible: :focus-visible draws it. */
+.list tr:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+/* The shortcut help dialog and folder picker (032). */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-scrim);
+}
+
+.dialog {
+  width: min(560px, 92vw);
+  max-height: 80vh;
+  overflow: auto;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-float);
+}
+
+.dialog__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.dialog__title {
+  margin: 0;
+  font-size: 16px;
+}
+
+.dialog__close {
+  border: none;
+  background: transparent;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dialog__empty {
+  padding: var(--space-4);
+  color: var(--color-text-muted);
+}
+
+.shortcut-list {
+  margin: 0;
+  padding: var(--space-2) var(--space-4) var(--space-4);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-1) var(--space-4);
+}
+
+.shortcut-row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+}
+
+.shortcut-row__keys {
+  min-width: 96px;
+}
+
+.shortcut-row__keys kbd {
+  font-family: inherit;
+  font-size: 12px;
+  padding: 1px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.shortcut-row__label {
+  margin: 0;
+}
+
+.folder-picker {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-2);
+}
+
+.folder-picker__item {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--color-text);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.folder-picker__item:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+/* Small screens (033, SPEC §15.9). Below 768 px Velo is single-column: the list
+ * and conversation take the full width and the navigation becomes the drawer
+ * rendered above (never an inline column). Breakpoint layout is CSS-first; the
+ * drawer's open/close and focus live in the store and the component. */
+@media (max-width: 767.98px) {
+  .shell__body {
+    flex-direction: column;
+  }
+
+  .shell__main {
+    width: 100%;
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .topbar {
+    gap: var(--space-1);
+    padding: 0 var(--space-2) 0 0;
+  }
+
+  /* The search field is the one flexible element; the wordmark and account name
+   * give way so the menu, search and help controls stay reachable. */
+  .topbar__wordmark,
+  .topbar__account {
+    max-width: 18vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .topbar__account {
+    margin-left: 0;
+  }
+}
+
+/* Folder management in the navigation (037, SPEC §8.2). The toggle sits under
+   the folder tree; its menu and dialog use the shared surface tokens so light
+   and dark both work. */
+.nav__folder-actions {
+  position: relative;
+  padding: 6px 12px 12px;
+}
+
+.nav__action-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.nav__action-toggle:hover {
+  color: var(--color-text);
+}
+
+.nav__action-menu {
+  position: absolute;
+  left: 12px;
+  bottom: 100%;
+  margin: 0 0 4px;
+  padding: 4px 0;
+  list-style: none;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-float);
+  z-index: 40;
+  min-width: 160px;
+}
+
+.nav__action-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+.nav__action-item:hover,
+.nav__action-item:focus-visible {
+  background: var(--color-surface-muted);
+}
+
+.nav__folder-dialog {
+  position: absolute;
+  left: 12px;
+  bottom: 100%;
+  width: 260px;
+  margin-bottom: 4px;
+  padding: 12px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-float);
+  z-index: 45;
+}
+
+.nav__folder-dialog p {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.nav__folder-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.nav__folder-dialog-input {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.nav__folder-dialog-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+/* Compose launcher: the shared accent button from compose.css, centred when the
+ * nav is the icon rail. */
+@media (max-width: 1279.98px) {
+  .nav:not(.nav--drawer):not(.nav--expanded) .nav__compose {
+    justify-content: center;
+    padding: 0;
+  }
+}

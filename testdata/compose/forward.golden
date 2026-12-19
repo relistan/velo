@@ -1,0 +1,40 @@
+Mime-Version: 1.0
+Content-Type: multipart/mixed; boundary=BOUND-1
+Message-Id: <msg1@example.com>
+Date: Tue, 03 Mar 2026 14:02:00 +0000
+Subject: Fwd: Draft review
+From: "Ann Lee" <ann@example.com>
+
+--BOUND-1
+Content-Type: multipart/alternative; boundary=BOUND-2
+
+--BOUND-2
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/plain; charset=utf-8
+
+---------- Forwarded message ---------
+From: Ann Lee <ann@example.com>
+Date: Tue, 3 Mar 2026 at 09:12
+Subject: Draft review
+To: Me <me@example.com>
+Cc: Cy <cy@example.com>
+
+Could you take a look at the attached draft?
+
+--BOUND-2
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/html; charset=utf-8
+
+<div class=3D"gmail_forward">---------- Forwarded message ---------<br>From=
+: Ann Lee &lt;ann@example.com&gt;<br>Date: Tue, 3 Mar 2026 at 09:12<br>Subj=
+ect: Draft review<br>To: Me &lt;me@example.com&gt;<br>Cc: Cy &lt;cy@example=
+.com&gt;<p></p><p>Could you take a look at the attached draft?</p></div>
+--BOUND-2--
+
+--BOUND-1
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename=draft.pdf
+Content-Type: application/pdf
+
+Zm9yd2FyZGVkIGJ5dGVzCg==
+--BOUND-1--

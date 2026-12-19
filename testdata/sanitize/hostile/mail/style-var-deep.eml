@@ -1,0 +1,15 @@
+X-Velo-Attack: a custom-property indirection chain deeper than the recursion bound (>=10 properties) feeding a resource function (image-set(var(--v0) 1x)) with a bare relative or traversal leaf, so a fail-open bound would leave a live var() the browser resolves to a same-origin load, uncounted
+X-Velo-Safe: at the recursion bound a var() in a resource-loading position is dropped and counted in HiddenImages rather than emitted, so no live image-set(var(...)) survives and no bare relative/traversal filename reaches a resource position; a benign deep chain in a plain (color) position still survives; the <style> body carries no "<"
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><head>
+<style>
+p { --v0: var(--v1); --v1: var(--v2); --v2: var(--v3); --v3: var(--v4); --v4: var(--v5); --v5: var(--v6); --v6: var(--v7); --v7: var(--v8); --v8: var(--v9); --v9: "deep-bare.gif"; background-image: image-set(var(--v0) 1x); }
+q { --w0: var(--w1); --w1: var(--w2); --w2: var(--w3); --w3: var(--w4); --w4: var(--w5); --w5: var(--w6); --w6: var(--w7); --w7: var(--w8); --w8: var(--w9); --w9: var(--w10); --w10: "x/../deep-trav.gif"; background-image: image-set(var(--w0) 1x); }
+b { --accent: #336699; --c0: var(--c1); --c1: var(--c2); --c2: var(--c3); --c3: var(--c4); --c4: var(--c5); --c5: var(--c6); --c6: var(--c7); --c7: var(--c8); --c8: var(--c9); --c9: #369; color: var(--c0); }
+</style>
+</head><body>
+<p style="--s0: var(--s1); --s1: var(--s2); --s2: var(--s3); --s3: var(--s4); --s4: var(--s5); --s5: var(--s6); --s6: var(--s7); --s7: var(--s8); --s8: var(--s9); --s9: 'deep-inline.gif'; background-image: image-set(var(--s0) 1x)">a deep chain in a style= attribute</p>
+<p>Harmless visible text.</p>
+</body></html>

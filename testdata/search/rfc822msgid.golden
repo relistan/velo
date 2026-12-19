@@ -1,0 +1,1 @@
+(((m.message_id = ? OR m.message_id = ?))) AND ((f.role IS NULL OR f.role NOT IN ('junk', 'trash'))) ["abc@x" "abc@x"]

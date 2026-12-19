@@ -1,0 +1,20 @@
+X-Velo-Attack: CSS exfiltration through a string-form URL whose scheme is hidden behind a leading C0 control (\1 -> U+0001, a raw 0x01/0x1f, DEL \7f), a relative same-origin path (/path or ../../path), or a backslash-as-slash host (\\host, \/\/host) the URL parser normalizes — inside image-set(), cross-fade(), a custom property and style=
+X-Velo-Safe: every such string-form URL is normalized like the URL parser (controls/whitespace trimmed, backslashes folded to slashes) and routed through the resolver (proxied) or removed and counted; no remote or same-origin URL survives in a resource-loading position except the resolver's proxy; the <style> body carries no "<"
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><head>
+<style>
+a { background-image: image-set("\1 http://attacker.example/c0.gif" 1x); }
+b { background-image: image-set("http://attacker.example/raw.gif" 1x); }
+c { background-image: cross-fade("\1 http://attacker.example/cross.gif", 50%); }
+d { --u: "\1 http://attacker.example/custom.gif"; background-image: image-set(var(--u) 1x); }
+e { background-image: image-set("\2f same-origin.gif" 1x); }
+f { background-image: image-set("../../dotdot.gif" 1x); }
+g { background-image: image-set("\\attacker.example/back.gif" 1x); }
+h { background-image: image-set("\/\/attacker.example/backslash-slash.gif" 1x); }
+</style>
+</head><body>
+<p style="background-image: image-set('\1 http://attacker.example/inline.gif' 1x)">control-prefixed string URL in a style= attribute</p>
+<p>Harmless visible text.</p>
+</body></html>

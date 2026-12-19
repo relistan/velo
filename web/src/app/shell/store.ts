@@ -1,0 +1,2331 @@
+// The per-app shell store (014, plan §2.4). It owns the session, the folder list
+// and the bounded page cache, and it is the one place the shell talks to the API
+// for the list. Every signal is created per instance, never at module level, so
+// a test that mounts its own app shares nothing (TESTING §4.1, §12.2).
+//
+// Navigation is driven through the injected seam: the store subscribes to path
+// changes, parses the route, and requests/renders the matching page.
+
+import { computed, signal, type Signal } from "@preact/signals";
+import type {
+  ActionKind,
+  ActionRequest,
+  ApiClient,
+  ApiError,
+  FoldersResponse,
+  MessageSummary,
+  SessionResponse,
+  ThreadDetail,
+  ThreadDetailQuery,
+  ThreadSummary,
+  ThreadsResponse,
+  SendResponse,
+  ViewKind,
+  ParsedDraft,
+  ParsedDraftAttachment,
+} from "../api/types";
+import { folderNotEmptyCode } from "../api/types";
+import type { Clock } from "../clock";
+import type { ConfirmFn } from "../confirm";
+import type { RandomSource } from "../random";
+import type { Viewport } from "../viewport";
+import { createComposeStore, type ComposeSeed, type ComposeStore } from "../../compose/state";
+import { seedForward, seedReply } from "../../compose/seed";
+import { plainCarriage } from "../../compose/plain";
+import type { DetailMessage } from "../api/types";
+import { eventNames, type EventSourceFactory, type EventSourceLike } from "../events";
+import { createToastStore, type Toast, type ToastAction } from "../toast/toasts";
+import { strings } from "../strings";
+import { formatRoute, parseRoute, type Route } from "../router/routes";
+import type { Navigation } from "../router/navigation";
+import {
+  isThreadRow,
+  rowKey,
+  selectBy,
+  targetsFor,
+  toggle as toggleSelection,
+} from "../keyboard/selection";
+import type { SelectFilter } from "../keyboard/commands";
+import { clampIndex, step as stepIndex } from "../keyboard/rovingFocus";
+import { baseRequest } from "./actionRequest";
+import { canDrop } from "./listInteractions";
+
+// draftAttachments maps a parsed draft's in-place parts and pending uploads onto
+// the compose store's attachment list. A reopened draft must carry both, or its
+// next full save would drop them (037 B3/B4).
+function draftAttachments(parsed: ParsedDraft): { uploadId: string; name: string; type: string; size?: number }[] {
+  const out: { uploadId: string; name: string; type: string; size?: number }[] = [];
+  const seen = new Set<string>();
+
+  for (const a of [...(parsed.attachments ?? []), ...(parsed.pendingAttachments ?? [])] as ParsedDraftAttachment[]) {
+    const uploadId = a.uploadId ?? "";
+    if (uploadId === "" || seen.has(uploadId)) {
+      continue;
+    }
+
+    seen.add(uploadId);
+    out.push({ uploadId, name: a.name, type: a.type, ...(a.size > 0 ? { size: a.size } : {}) });
+  }
+
+  return out;
+}
+
+/** DetailState is what the conversation area renders (018). */
+export type DetailState =
+  | { readonly kind: "loading" }
+  | { readonly kind: "ready"; readonly detail: ThreadDetail }
+  | { readonly kind: "syncing"; readonly message: string }
+  | { readonly kind: "error"; readonly message: string };
+
+/** ListState is what the list area renders. */
+export type ListState =
+  | { readonly kind: "loading" }
+  | { readonly kind: "ready"; readonly response: ThreadsResponse }
+  | { readonly kind: "syncing"; readonly message: string }
+  | { readonly kind: "error"; readonly message: string };
+
+/** SyncProgress is the first-sync footer indicator (SPEC §14.3). */
+export interface SyncProgress {
+  readonly phase: string;
+  readonly done: number;
+  readonly total: number;
+}
+
+/** FocusTarget names a control the keyboard asked to receive focus (032). */
+export type FocusTarget =
+  | { readonly kind: "row"; readonly key: string }
+  | { readonly kind: "search" }
+  | { readonly kind: "conversationHeading" }
+  | { readonly kind: "conversationToolbar" }
+  | { readonly kind: "message"; readonly direction: 1 | -1 };
+
+/** FocusRequest is a sequenced focus target so repeat requests re-fire effects. */
+export interface FocusRequest {
+  readonly seq: number;
+  readonly target: FocusTarget;
+}
+
+/**
+ * NavOverride is the navigation's explicit user choice (033, SPEC §15.9):
+ * `null` follows the breakpoint (a rail wide, a drawer below 768 px),
+ * `expanded`/`collapsed` win until the person changes them again.
+ */
+export type NavOverride = "expanded" | "collapsed" | null;
+
+/** ShellDeps are the injected dependencies the store needs. */
+export interface ShellDeps {
+  readonly api: ApiClient;
+  readonly navigation: Navigation;
+  readonly clock: Clock;
+  /** Locale and time zone for deterministic formatting (TESTING §3.1). */
+  readonly locale: string;
+  readonly timeZone: string;
+  /** onSignedOut is called once when any request returns 401 signed_out. */
+  readonly onSignedOut: () => void;
+  /**
+   * eventSource opens the §14.3 stream (020). When omitted the shell runs with
+   * no live events (the pre-020 behaviour), which keeps older tests unchanged.
+   */
+  readonly eventSource?: EventSourceFactory;
+  /**
+   * random mints compose draft keys (026, TESTING §3.4). When omitted the shell
+   * cannot open a compose window; older tests never do.
+   */
+  readonly random?: RandomSource;
+  /**
+   * viewport tells the menu button whether a press opens a drawer (below
+   * 768 px) or widens/collapses the rail (033, SPEC §15.9). When omitted the
+   * shell behaves as a wide screen, which keeps older tests unchanged.
+   */
+  readonly viewport?: Viewport;
+  /** confirm asks before deleting a non-empty folder (037, TESTING §4.5). */
+  readonly confirm?: ConfirmFn;
+}
+
+/** The page cache is bounded so a long session does not grow without limit. */
+const maxCachedPages = 32;
+
+/** The hover dwell before a prefetch request, on the injected clock (034). */
+const prefetchDelayMs = 150;
+
+/** ShellStore is the shell's state and behaviour. */
+export interface ShellStore {
+  readonly session: Signal<SessionResponse | null>;
+  readonly folders: Signal<FoldersResponse | null>;
+  readonly route: Signal<Route>;
+  readonly listState: Signal<ListState>;
+  /**
+   * searching is true while the current search route's server pass runs: the
+   * list shows "Searching older mail…" in a polite live region (030, SPEC §11.2).
+   */
+  readonly searching: Signal<boolean>;
+  /** detailState is what the conversation area renders when a key is open. */
+  readonly detailState: Signal<DetailState>;
+  /** title is the document title the shell shows (e.g. "Inbox (12) – Velo"). */
+  readonly title: Signal<string>;
+  /**
+   * nav is the navigation's explicit user override (033, SPEC §15.9). `null`
+   * means "follow the breakpoint": a rail on a wide screen, a drawer below
+   * 768 px. `expanded`/`collapsed` are a person's explicit choice and win until
+   * they change again.
+   */
+  readonly nav: Signal<NavOverride>;
+  /** narrow is true below the 768 px drawer breakpoint (033, SPEC §15.9). */
+  readonly narrow: Signal<boolean>;
+  /**
+   * drawerOpen is true below 768 px while the person has the navigation drawer
+   * open; it drives the backdrop, `aria-modal`/`aria-expanded` and focus. Always
+   * false on a wide screen (the rail is always present there).
+   */
+  readonly drawerOpen: Signal<boolean>;
+  /** navOpen is the resolved visibility the chrome renders (rail or drawer). */
+  readonly navOpen: Signal<boolean>;
+  /**
+   * navExpanded is what the menu button's `aria-expanded` reports: the fuller
+   * shape (labels and folders) is shown. In the rail band that is only true once
+   * the person expands it, even though the icon rail itself is visible (033).
+   */
+  readonly navExpanded: Signal<boolean>;
+  /**
+   * rail is true in the 768–1279 px band, where the nav is an icon rail by
+   * default and the menu button's first press expands it (033, SPEC §15.9).
+   */
+  readonly rail: Signal<boolean>;
+  /** syncProgress is the first-sync footer indicator, or null when idle. */
+  readonly syncProgress: Signal<SyncProgress | null>;
+  /**
+   * announce is the last view-change message for the polite live region (033,
+   * SPEC §15.8), or null before the first change.
+   */
+  readonly announce: Signal<string | null>;
+  /** toasts are the bottom-left notifications (SPEC §15.2). */
+  readonly toasts: Signal<Toast[]>;
+  /**
+   * selection is the set of selected row keys (032, SPEC §15.6/§15.8). `x`
+   * toggles the active row, `* a` selects the page; it drives `aria-selected`
+   * and the actions act on it.
+   */
+  readonly selection: Signal<ReadonlySet<string>>;
+  /** activeIndex is the roving-focus row index into the current page (-1 empty). */
+  readonly activeIndex: Signal<number>;
+  /** helpOpen shows the shortcut dialog built from the key map (032). */
+  readonly helpOpen: Signal<boolean>;
+  /** pickerOpen shows the go-to/move folder picker (032, `v`/`l`/`g l`). */
+  readonly pickerOpen: Signal<boolean>;
+  /** pickerMode says whether the open folder picker moves or navigates. */
+  readonly pickerMode: Signal<"go" | "move">;
+  /** pendingPrefix is the `g`/`*` prefix awaiting its second key, or null. */
+  readonly pendingPrefix: Signal<string | null>;
+  /**
+   * dragKeys is the row-key payload of an in-progress native drag (034), or
+   * null. A selected row drags the selection; an unselected row drags itself.
+   */
+  readonly dragKeys: Signal<ReadonlySet<string> | null>;
+  /** dropTarget is the folder name under an acceptable drag, or null. */
+  readonly dropTarget: Signal<string | null>;
+  /** focusRequest names the control the keyboard last asked to focus. */
+  readonly focusRequest: Signal<FocusRequest | null>;
+  openHelp(): void;
+  closeHelp(): void;
+  openPicker(mode?: "go" | "move"): void;
+  closePicker(): void;
+  setPendingPrefix(prefix: string | null): void;
+  /** requestFocus asks the view to move focus (row, search, heading, toolbar). */
+  requestFocus(target: FocusTarget): void;
+  /** listItems returns the current page's rows (empty when not ready). */
+  listItems(): readonly (ThreadSummary | MessageSummary)[];
+  /** activeItem returns the roving-focus row, or null. */
+  activeItem(): ThreadSummary | MessageSummary | null;
+  /** moveActive moves the active row by ±1 within the page. */
+  moveActive(delta: 1 | -1): void;
+  /** setActiveRow points the roving focus at a row key (a row was focused). */
+  setActiveRow(key: string): void;
+  /** selectActive toggles the active row's selection (`x`). */
+  selectActive(): void;
+  /** selectFilter applies a `*` filter to the page. */
+  selectFilter(filter: SelectFilter): void;
+  /** clearSelection empties the selection. */
+  clearSelection(): void;
+  /** actOnRow applies an action to exactly one row (checkbox/star/hover). */
+  actOnRow(item: ThreadSummary | MessageSummary, op: ActionKind, target?: string): Promise<void>;
+  /** prefetch schedules a 150 ms non-mutating detail read on pointer hover. */
+  prefetch(threadKey: string): void;
+  /** cancelPrefetch cancels a pending hover timer (leave/unmount/route/action). */
+  cancelPrefetch(): void;
+  /** beginDrag records the drag payload (selected rows or the one row). */
+  beginDrag(keys: ReadonlySet<string>): void;
+  /** endDrag clears the payload and target (drop, leave, Esc, blur, unmount). */
+  endDrag(): void;
+  /** setDropTarget records the folder under an acceptable drag. */
+  setDropTarget(name: string | null): void;
+  /** canDropOnFolder reports whether a folder accepts the current drag. */
+  canDropOnFolder(name: string): boolean;
+  /** dropOnFolder moves the dragged rows to a folder through the move op. */
+  dropOnFolder(name: string): Promise<void>;
+  /**
+   * actOnCurrentOrSelection applies an action to the selection if any, else the
+   * open conversation, else the active row. It is a no-op where the target is
+   * absent, so a keystroke never throws (032 plan §4).
+   */
+  actOnCurrentOrSelection(op: ActionKind, target?: string): Promise<void>;
+  /** openActive opens the roving-focus row and moves focus to the heading. */
+  openActive(): void;
+  /** backToList returns to the list, restoring focus to the row left. */
+  backToList(): void;
+  /** stepConversation moves to the newer (+1) or older (-1) cached conversation. */
+  stepConversation(delta: 1 | -1): void;
+  /** archiveAndStep archives the open conversation then opens its neighbour. */
+  archiveAndStep(delta: 1 | -1): Promise<void>;
+  /**
+   * undoNewest runs the newest undoable toast's Undo, exactly as its button
+   * would (032 plan §3.4). A no-op when no toast carries Undo.
+   */
+  undoNewest(): void;
+  /**
+   * compose is the active (most recently opened) docked window, or null when
+   * none is open (026). Kept for callers that act on one window.
+   */
+  readonly compose: Signal<ComposeStore | null>;
+  /**
+   * composeWindows is the ordered docked-window collection (038, SPEC §15.5):
+   * index 0 docks rightmost, later windows dock to its left.
+   */
+  readonly composeWindows: Signal<readonly ComposeStore[]>;
+  /** openCompose opens a new-message window beside any already open. */
+  openCompose(seed?: ComposeSeed): void;
+  /** reply opens an inline compose seeded from the conversation's last message. */
+  replyTo(message: DetailMessage, mode: "reply" | "reply_all" | "forward"): void;
+  /**
+   * inlineReply is the inline compose under the last message (038, SPEC §15.4),
+   * or null. It holds the exact store the popout adopts, so content survives.
+   */
+  readonly inlineReply: Signal<ComposeStore | null>;
+  /**
+   * inlineReplyThread is the thread key the inline draft was started under
+   * (038, SPEC §15.4). The conversation renders the draft only while its own
+   * thread key matches, so a reply can never appear under another conversation.
+   */
+  readonly inlineReplyThread: Signal<string | null>;
+  /** popOutInline moves the inline draft into the docked window collection. */
+  popOutInline(): void;
+  /** closeInline closes the inline draft, full-saving it first. */
+  closeInline(): void;
+  /** openDraft parses a stored draft back into compose state (SPEC §12.1). */
+  openDraft(id: number): Promise<void>;
+  /** closeCompose removes one window (its draft key) or the active one. */
+  closeCompose(key?: string): void;
+  /** showToast adds a toast; the caller may attach Undo. */
+  showToast(message: string, options?: { tone?: "info" | "error"; undo?: () => void; action?: ToastAction }): number;
+  /** dismissToast removes a toast (never throws on an unknown id). */
+  dismissToast(id: number): void;
+  /**
+   * toggleNav is the menu button (033, SPEC §15.9). On a wide screen it widens
+   * or collapses the rail; below 768 px it closes or opens the drawer.
+   */
+  toggleNav(): void;
+  /** closeNav closes the drawer (a link, the backdrop or Esc); a no-op wide. */
+  closeNav(): void;
+  /** createFolder makes a folder and reloads the navigation tree (037). */
+  createFolder(name: string): Promise<boolean>;
+  /** renameFolder renames a folder in place and reloads the tree (037). */
+  renameFolder(id: number, name: string): Promise<boolean>;
+  /**
+   * deleteFolder removes a folder, confirming with its message count when it is
+   * not empty (SPEC §8.2). It never calls the API before confirmation.
+   */
+  deleteFolder(id: number, currentName: string): Promise<boolean>;
+  /** setSession records the loaded session (settings drive the list shape). */
+  setSession(s: SessionResponse): void;
+  /** start subscribes to navigation and loads the first page; call once. */
+  start(): Promise<void>;
+  /** showRoute renders a route, pushing a history entry by default. */
+  showRoute(route: Route, push?: boolean): Promise<void>;
+  /** refresh bypasses the cache and refetches the current route. */
+  refresh(): Promise<void>;
+  /** performAction optimistically applies an action then calls the API (021). */
+  performAction(req: ActionRequest): Promise<void>;
+  /** undoAction inverts a previously applied action (021). */
+  undoAction(id: string): Promise<void>;
+  /** undoSend cancels an armed send and reopens its retained draft (027). */
+  undoSend(id: string): Promise<void>;
+  /**
+   * signOut signs this session out (collapsing to sign-in) or, with others,
+   * every other session while keeping this one (031, SPEC §5.5).
+   */
+  signOut(others: boolean): Promise<void>;
+  /** dispose unsubscribes from navigation. */
+  dispose(): void;
+}
+
+/** The cache key for one conversation detail: key + view + folder. */
+function detailKey(key: string, query: ThreadDetailQuery): string {
+  const view = query.view === "folder" ? `folder:${query.folder ?? ""}` : query.view;
+  return `detail|${key}|${view}`;
+}
+
+/** The cache key for one list page: view + folder/query + page + size + row shape. */
+function cacheKey(route: Route, size: number, conversationView: boolean): string {
+  const view =
+    route.view === "folder"
+      ? `folder:${route.folderName ?? ""}`
+      : route.view === "search"
+        ? `search:${route.query ?? ""}`
+        : route.view;
+  return `${view}|p${route.page}|s${size}|c${conversationView ? 1 : 0}`;
+}
+
+/**
+ * searchNoticeDeadlineMs bounds the "Searching older mail…" notice on the
+ * injected clock. The deadline ends the notice without refetching, so a silent
+ * or failed pass can never become a false completeness claim (030 plan §3).
+ */
+const searchNoticeDeadlineMs = 30_000;
+
+/** stripLocation removes the query and hash, leaving the path. */
+function stripLocation(path: string): string {
+  return path.split("?")[0]?.split("#")[0] ?? "";
+}
+
+/**
+ * viewIdentity is the part of a route that a live region announcement names: the
+ * view, its folder or search query, and an open conversation. A page step keeps
+ * the same identity, so paging is not announced (033, SPEC §15.8).
+ */
+function viewIdentity(route: Route): string {
+  const view = route.view === "folder" ? `folder:${route.folderName ?? ""}` : route.view === "search" ? `search:${route.query ?? ""}` : route.view;
+  return route.threadKey === undefined ? view : `${view}/${route.threadKey}`;
+}
+
+/** createShellStore builds a store per shell mount. */
+export function createShellStore(deps: ShellDeps): ShellStore {
+  const session = signal<SessionResponse | null>(null);
+  const folders = signal<FoldersResponse | null>(null);
+  const route = signal<Route>(parseRoute(deps.navigation.path()));
+  const listState = signal<ListState>({ kind: "loading" });
+  const detailState = signal<DetailState>({ kind: "loading" });
+  // The navigation override and the resolved drawer/rail state (033). The
+  // breakpoint itself is a CSS matter; this signal is only the person's choice
+  // plus enough state to drive the drawer's aria-modal/backdrop and focus.
+  const nav = signal<NavOverride>(null);
+  const initialViewport = deps.viewport;
+  const narrow = signal(initialViewport?.narrow() ?? false);
+  // The 768–1279 px band: an icon rail by default whose menu press expands it
+  // (033, SPEC §15.9). CSS owns the actual width; this only steers the toggle.
+  const rail = signal(initialViewport?.rail() ?? false);
+  // Below 768 px the navigation is a drawer: closed until the menu button opens
+  // it, unlike the wide rail which is present by default (SPEC §15.9).
+  const drawerOpen = signal(false);
+  // The resolved visibility the chrome renders. Wide: the rail follows the
+  // override (expanded unless collapsed). Narrow: only an open drawer shows.
+  // navOpen is whole-nav visibility: a narrow screen shows it only while the
+  // drawer is open; a wide/rail screen shows it unless explicitly collapsed to
+  // zero width. The *rail* band is still "open" — its folders are hidden by CSS,
+  // not made inert, because the role views stay reachable as glyph links.
+  const navOpen = computed(() => (narrow.value ? drawerOpen.value : nav.value !== "collapsed"));
+  const navExpanded = computed(() => {
+    if (narrow.value) {
+      return drawerOpen.value;
+    }
+
+    return rail.value ? nav.value === "expanded" : nav.value !== "collapsed";
+  });
+  const announce = signal<string | null>(null);
+  const syncProgress = signal<SyncProgress | null>(null);
+  // searching is the "Searching older mail…" notice (030). It is true only for a
+  // search route whose latest answer said a server pass is running, and it is
+  // cleared on a matching `search_more`, a later non-searching answer, a route
+  // change, or the deadline below.
+  const searching = signal(false);
+  let searchNoticeTimer: number | undefined;
+
+  // The docked compose windows (026, 038). Opening another adds a window beside
+  // the existing ones instead of replacing them; each store owns its own state
+  // and the shell only holds the ordered collection. Index 0 docks rightmost.
+  const composeWindows = signal<readonly ComposeStore[]>([]);
+  const compose = signal<ComposeStore | null>(null);
+  const inlineReply = signal<ComposeStore | null>(null);
+  const inlineReplyThread = signal<string | null>(null);
+
+  // composeWindowCap bounds simultaneously docked windows; past it the oldest
+  // still-open window is minimized rather than dropped (038 plan §3).
+  const composeWindowCap = 4;
+
+  const setComposeWindows = (list: readonly ComposeStore[]): void => {
+    composeWindows.value = list;
+    compose.value = list[list.length - 1] ?? null;
+  };
+
+  const isRetained = (store: ComposeStore): boolean => {
+    for (const retained of retainedSends.values()) {
+      if (retained === store) {
+        return true;
+      }
+    }
+
+    return false;
+  };
+
+  // pruneComposeWindows drops windows that are closed and not retained for Undo
+  // Send / Open draft, so a long session does not grow the collection.
+  const pruneComposeWindows = (list: readonly ComposeStore[]): ComposeStore[] =>
+    list.filter((w) => w.open.value || isRetained(w));
+
+  // addComposeWindow appends a window at the left end, minimizing the oldest
+  // still-open one when the cap would be exceeded.
+  const addComposeWindow = (store: ComposeStore): void => {
+    const current = pruneComposeWindows(composeWindows.value);
+    const open = current.filter((w) => w.open.value && !w.minimized.value);
+
+    if (open.length >= composeWindowCap) {
+      void open[0]?.minimize();
+    }
+
+    setComposeWindows([...current, store]);
+  };
+
+  // removeComposeWindow removes one window (reflowing the rest) and disposes it.
+  const removeComposeWindow = (store: ComposeStore): void => {
+    setComposeWindows(composeWindows.value.filter((w) => w !== store));
+    store.dispose();
+  };
+
+  // The keyboard layer's screen state (032, SPEC §15.6/§15.8). These are per-mount
+  // signals like the rest, never module-level (TESTING §12.2).
+  const selection = signal<ReadonlySet<string>>(new Set());
+  const activeIndex = signal(-1);
+  const helpOpen = signal(false);
+  const pickerOpen = signal(false);
+  const pickerMode = signal<"go" | "move">("go");
+  const pendingPrefix = signal<string | null>(null);
+  const focusRequest = signal<FocusRequest | null>(null);
+  let focusSeq = 0;
+  const dragKeys = signal<ReadonlySet<string> | null>(null);
+  const dropTarget = signal<string | null>(null);
+
+  const requestFocus = (target: FocusTarget): void => {
+    focusSeq++;
+    focusRequest.value = { seq: focusSeq, target };
+  };
+
+  // Accepted send stores are retained, keyed by send_id, so Undo Send and an
+  // "Open draft" recovery reopen the exact content without a parse-back (027,
+  // SPEC §12.3, P1). Bounded to the recent few and dropped on undo, on sent, or
+  // when superseded by a newer send.
+  const maxRetainedSends = 5;
+  const retainedSends = new Map<string, ComposeStore>();
+
+  const retainSend = (store: ComposeStore, sendID: string): void => {
+    retainedSends.set(sendID, store);
+    while (retainedSends.size > maxRetainedSends) {
+      const oldest = retainedSends.keys().next().value;
+      if (oldest === undefined) {
+        break;
+      }
+
+      retainedSends.delete(oldest);
+    }
+  };
+
+  const reopenRetained = (sendID: string, identity?: { messageId: string; uid: number; uidValidity: number }): boolean => {
+    const retained = retainedSends.get(sendID);
+    if (retained === undefined) {
+      return false;
+    }
+
+    retainedSends.delete(sendID);
+
+    // Adopt the server's live draft copy before any further save, so the next
+    // save supersedes the copy the send appended rather than claiming a stale
+    // identity and manufacturing a duplicate (027 B3, SPEC §12.1).
+    if (identity !== undefined) {
+      retained.adoptIdentity(identity);
+    }
+
+    retained.open.value = true;
+    retained.minimized.value = false;
+
+    // Bring the exact retained store back beside any other open windows, active
+    // and leftmost, so undo and failure recovery reopen the right content once
+    // even with several windows open (038 plan §4).
+    const others = composeWindows.value.filter((w) => w !== retained);
+    setComposeWindows([...others, retained]);
+
+    return true;
+  };
+
+  // acceptSend runs when a send is armed: it retains the store, closes the
+  // window and shows the arm-time toast (SPEC §12.3 step 3). Undo is valid only
+  // now, so the toast is driven by this response, not the later `sent` event.
+  const acceptSend = (store: ComposeStore, res: SendResponse): void => {
+    // A send from the inline editor leaves it; the toast carries Undo/Open
+    // draft, which reopen the retained store in the docked collection (038).
+    if (inlineReply.value === store) {
+      inlineReply.value = null;
+      inlineReplyThread.value = null;
+    }
+
+    retainSend(store, res.send_id);
+    const sendID = res.send_id;
+    showToast(strings.toast.sent, {
+      undo: () => void undoSend(sendID),
+      action: { label: strings.toast.viewMessage, run: () => void showRoute({ view: "sent", page: 1 }) },
+    });
+  };
+
+  const openCompose = (seed: ComposeSeed = { mode: "new" }): void => {
+    if (deps.random === undefined) {
+      return;
+    }
+
+    // Opening another window no longer supersedes the open one: both stay
+    // docked and each keeps autosaving independently (038, SPEC §15.5). A
+    // closed, non-retained window is pruned by addComposeWindow.
+    const store = createComposeStore(seed, {
+      api: deps.api,
+      random: deps.random,
+      clock: deps.clock,
+      signature: session.value?.settings.signature ?? "",
+      onSendAccepted: (res) => acceptSend(store, res),
+    });
+    addComposeWindow(store);
+  };
+
+  const replyTo = (message: DetailMessage, mode: "reply" | "reply_all" | "forward"): void => {
+    if (deps.random === undefined) {
+      return;
+    }
+
+    const me = session.value?.user.username ?? "";
+    const seed = mode === "forward" ? seedForward(message) : seedReply(message, me, mode === "reply_all");
+
+    // A reply/forward starts inline under the last message (038, SPEC §15.4).
+    // Only "pop out" promotes it to a docked window; its draft key and server
+    // identity are minted once here, so the popout is the same draft, never a
+    // second copy. A newer reply replaces the previous inline draft, filing it
+    // with a full save first so no typed text is lost.
+    const prev = inlineReply.value;
+    if (prev !== null) {
+      if (prev.open.value) {
+        void prev.save(true);
+      } else {
+        prev.cancelPendingAutosave();
+      }
+
+      prev.dispose();
+    }
+
+    const current = createComposeStore(seed, {
+      api: deps.api,
+      random: deps.random,
+      clock: deps.clock,
+      signature: session.value?.settings.signature ?? "",
+      onSendAccepted: (res) => acceptSend(current, res),
+    });
+    inlineReply.value = current;
+    inlineReplyThread.value = route.value.threadKey ?? null;
+
+    // Fill the quoted/forwarded body from the sanitized original, then splice
+    // the signature below the typed body and above the quote (§15.5). If the
+    // fetch fails or the draft is popped out first, the store is the same one,
+    // so the quote lands in whichever surface now shows it.
+    void deps.api.messageHTML(message.id).then((bodyHTML) => {
+      void import("../../compose/quote").then((q) => {
+        const quote = mode === "forward" ? q.forwardBlock(quoteOriginal(message, bodyHTML)) :
+          q.replyQuote(quoteOriginal(message, bodyHTML));
+        // The store places the signature below the typed line and above this
+        // quote block (§15.5), so the editor renders it once setContent applies.
+        current.seedQuote(quote);
+      });
+    });
+  };
+
+  const popOutInline = (): void => {
+    const current = inlineReply.value;
+    if (current === null) {
+      return;
+    }
+
+    inlineReply.value = null;
+    inlineReplyThread.value = null;
+    addComposeWindow(current);
+  };
+
+  const closeInline = (): void => {
+    const current = inlineReply.value;
+    if (current === null) {
+      return;
+    }
+
+    inlineReply.value = null;
+    inlineReplyThread.value = null;
+    void current.close();
+  };
+
+  // openDraft reopens a stored draft (SPEC §12.1): the parse-back carries both
+  // the compose content and the server copy, so the reopened window adopts the
+  // identity its next save must supersede instead of appending a duplicate.
+  const openDraft = async (id: number): Promise<void> => {
+    let parsed: ParsedDraft;
+    try {
+      parsed = await deps.api.readDraft(id);
+    } catch (err) {
+      const message = (err as Partial<ApiError>).message;
+      showToast(message !== undefined && message !== "" ? message : strings.actions.failed, { tone: "error" });
+      return;
+    }
+
+    openCompose({
+      mode: "new",
+      messageId: parsed.messageId,
+      to: parsed.to,
+      cc: parsed.cc,
+      subject: parsed.subject,
+      // A plain-text draft parses back with body.text and no HTML. Seed the same
+      // escaped paragraph carriage the plain editor writes, so the textarea shows
+      // the text verbatim and the next full save derives the same text/plain
+      // through HTMLToText instead of treating it as markup (037 B3').
+      body: parsed.body.plain === true ? plainCarriage(parsed.body.text ?? "") : parsed.body.html,
+      plain: parsed.body.plain === true,
+      attachments: draftAttachments(parsed),
+      omittedAttachments: (parsed.pendingAttachments ?? []).length > 0,
+      inReplyTo: parsed.inReplyTo,
+      references: parsed.references,
+      forwardedFrom: parsed.forwardedFrom,
+    });
+
+    const current = compose.value;
+    if (current !== null) {
+      current.cc.value = parsed.cc;
+      current.bcc.value = parsed.bcc;
+      current.adoptIdentity({ messageId: parsed.messageId, uid: parsed.uid, uidValidity: parsed.uidValidity });
+    }
+  };
+
+  const closeCompose = (key?: string): void => {
+    const target = key === undefined ? compose.value : composeWindows.value.find((w) => w.draftKey === key) ?? null;
+    if (target !== null) {
+      removeComposeWindow(target);
+    }
+  };
+
+  const toastStore = createToastStore(deps.clock);
+  const toasts = toastStore.toasts;
+  const showToast = (message: string, options: { tone?: "info" | "error"; undo?: () => void; action?: ToastAction } = {}): number =>
+    toastStore.show(message, options);
+  const dismissToast = (id: number): void => toastStore.dismiss(id);
+  // undoNewest drives `z` through the same Undo path a toast button uses, so a
+  // shortcut and a click undo the same thing (032 plan §3.4).
+  const undoNewest = (): void => {
+    const toast = toastStore.newestUndoable();
+    if (toast === null) {
+      return;
+    }
+
+    toast.undo?.();
+    toastStore.dismiss(toast.id);
+  };
+  const disposeToasts = (): void => toastStore.dispose();
+
+  const cache = new Map<string, ThreadsResponse>();
+  const detailCache = new Map<string, ThreadDetail>();
+  // A prefetch (034) lands in the same detail cache a genuine open reads, but is
+  // marked so the open still issues its normal non-prefetch GET and marks read
+  // (SPEC §15.1 P6, §15.4).
+  const prefetchedDetails = new Set<string>();
+  const prefetchesInFlight = new Set<string>();
+  let prefetchTimer: number | undefined;
+  // A per-key request sequence: a response is applied only if it is the latest
+  // for its key, so two quick refreshes cannot apply out of order (§3).
+  const sequences = new Map<string, number>();
+  // A per-navigation generation: a response is applied only if the route it was
+  // requested for is still the current route. This is what stops a stale page
+  // for route A from overwriting route B after two quick navigations (§3).
+  let generation = 0;
+
+  // signedOutState lets a late prefetch answer stand down once any request has
+  // collapsed the shell to sign-in (034 plan §4.5).
+  let signedOutState = false;
+  const signedOutOnce = once(() => {
+    signedOutState = true;
+    deps.onSignedOut();
+  });
+
+  // pageSize and conversationView come from the session settings once loaded;
+  // before that, sensible defaults keep a first render harmless.
+  const pageSize = (): number => session.value?.settings.pageSize ?? 50;
+  const conversationView = (): boolean => session.value?.settings.conversationView ?? true;
+
+  const title = computed(() => {
+    const label = viewLabel(route.value);
+    const unread = unreadCount(route.value, folders.value);
+    return unread > 0 ? `${label} (${unread}) – Velo` : `${label} – Velo`;
+  });
+
+  // syncTitle pushes the computed title through the injected seam.
+  const syncTitle = (): void => {
+    deps.navigation.setTitle(title.value);
+  };
+
+  // applyCounts merges a counts hint into the folder list and the title (SPEC
+  // §14.3). Unknown folders are ignored; a match updates total/unread in place.
+  const applyCounts = (folders2: readonly { id: number; total: number; unread: number }[]): void => {
+    const current = folders.value;
+    if (current === null) {
+      return;
+    }
+
+    const byID = new Map(folders2.map((f) => [f.id, f]));
+    folders.value = {
+      ...current,
+      folders: current.folders.map((f) => {
+        const update = byID.get(f.id);
+        return update === undefined ? f : { ...f, total: update.total, unread: update.unread };
+      }),
+    };
+    syncTitle();
+  };
+
+  // refetchIfAffected refreshes the visible page or conversation only when the
+  // changed hint names it (SPEC §14.3). Folders are compared by id, threads by
+  // key, and an empty affected set means "everything" (a broad pass).
+  const refetchIfAffected = (changed: { threads: readonly string[]; folders: readonly number[] }): void => {
+    const current = route.value;
+    const folderIDs = new Set(changed.folders);
+    const threadKeys = new Set(changed.threads);
+    const broad = folderIDs.size === 0 && threadKeys.size === 0;
+
+    if (current.threadKey !== undefined) {
+      const affected =
+        broad || threadKeys.has(current.threadKey) || detailMatchesFolder(current, folders.value, folderIDs);
+      if (affected) {
+        void loadDetail(current, false);
+      }
+
+      return;
+    }
+
+    // An empty folder tree means the first read raced the worker's sync; a
+    // changed hint cannot match a folder it does not yet know about, so reload
+    // the tree and the visible page instead of dropping the hint (037).
+    if (folders.value !== null && folders.value.folders.length === 0) {
+      void recoverFromEmptyFirstSync();
+      return;
+    }
+
+    const affected = broad || listMatchesFolder(current, folders.value, folderIDs);
+    if (affected) {
+      void loadList(current, false);
+    }
+  };
+
+  // refreshSentAndDrafts invalidates the Sent and Drafts cache entries and
+  // reloads the visible one, so a delivered send files into view (027).
+  const refreshSentAndDrafts = (): void => {
+    for (const key of [...cache.keys()]) {
+      if (key.startsWith("sent|") || key.startsWith("drafts|")) {
+        cache.delete(key);
+      }
+    }
+
+    if (route.value.view === "sent" || route.value.view === "drafts") {
+      void loadList(route.value, false);
+    }
+  };
+
+  // handleSendEvent reacts to a `send` transition (027, SPEC §12.3, §18). A
+  // `failed` event is a toast whose Open draft reopens the retained store; the
+  // closed code selects the recovery wording, never the server's raw text (P2).
+  // A `sent` event confirms delivery and refreshes Sent/Drafts with no second
+  // toast, because the arm-time toast already showed "Message sent."
+  const handleSendEvent = (payload: {
+    state?: string;
+    message?: string;
+    send_id?: string;
+    code?: string;
+    draft?: { message_id?: string; uid?: number; uidValidity?: number };
+  } | null): void => {
+    if (payload === null) {
+      return;
+    }
+
+    if (payload.state === "sent") {
+      if (payload.send_id !== undefined) {
+        retainedSends.delete(payload.send_id);
+      }
+
+      refreshSentAndDrafts();
+
+      return;
+    }
+
+    if (payload.state !== "failed") {
+      return;
+    }
+
+    // The closed code wins over the server's message: an auth refusal says
+    // sending is blocked (sign-in untouched, §18), while any other code shows
+    // the server's already-safe text (P2). No raw SMTP text reaches the user.
+    const message =
+      payload.code === "smtp_auth" ? strings.toast.sendBlocked : payload.message !== undefined && payload.message !== ""
+        ? payload.message
+        : strings.actions.failed;
+    const sendID = payload.send_id;
+    // The failure event carries the draft copy the send left behind, so Open
+    // draft reopens it on that copy rather than a stale identity (027 B3).
+    const identity = draftIdentityOf(payload.draft);
+    const canReopen = sendID !== undefined && retainedSends.has(sendID);
+    showToast(message, {
+      tone: "error",
+      ...(canReopen && sendID !== undefined
+        ? { action: { label: strings.toast.openDraft, run: () => reopenRetained(sendID, identity) } }
+        : {}),
+      // An SMTP-auth refusal has a path to the fix: Settings' Accounts section
+      // holds the separate sending password (037, SPEC §5.6).
+      ...(payload.code === "smtp_auth"
+        ? { action: { label: strings.toast.updateCredentials, run: () => void showRoute({ view: "settings", tab: "accounts", page: 1 }) } }
+        : {}),
+    });
+
+    refreshSentAndDrafts();
+  };
+
+  // handleEvent dispatches one §14.3 event. A malformed payload is ignored rather
+  // than thrown: events are hints and one bad frame must not break the stream.
+  const handleEvent = (type: string, data: string): void => {
+    switch (type) {
+      case "counts": {
+        const payload = parseJSON<{ folders?: { id: number; total: number; unread: number }[] }>(data);
+        if (payload?.folders !== undefined) {
+          applyCounts(payload.folders);
+        }
+
+        return;
+      }
+      case "changed": {
+        const payload = parseJSON<{ threads?: string[]; folders?: number[] }>(data);
+        if (payload !== null) {
+          refetchIfAffected({ threads: payload.threads ?? [], folders: payload.folders ?? [] });
+        }
+
+        return;
+      }
+      case "sync": {
+        const payload = parseJSON<{ phase: string; done: number; total: number }>(data);
+        if (payload === null) {
+          return;
+        }
+
+        if (payload.phase === "done") {
+          syncProgress.value = null;
+          // The first sign-in read can race the worker's initial sync: the
+          // folder tree comes back empty and the list answers total 0, and a
+          // later `changed` hint cannot match an empty tree. Once the first
+          // sync finishes, reload the tree and the visible page so the mail
+          // appears without a manual refresh (037, SPEC §8.1).
+          void recoverFromEmptyFirstSync();
+        } else {
+          syncProgress.value = { phase: payload.phase, done: payload.done, total: payload.total };
+        }
+
+        return;
+      }
+      case "action_failed": {
+        const payload = parseJSON<{ message?: string }>(data);
+        // The worker publishes this before the HTTP response reaches the acting
+        // tab, so an in-flight action's own failure is toasted by performAction
+        // instead; other tabs (or a later event) still get the toast. The
+        // refresh runs either way so the screen returns to the truth.
+        if (inFlight === 0) {
+          showToast(payload?.message ?? strings.actions.failed, { tone: "error" });
+        }
+
+        void refresh();
+
+        return;
+      }
+      case "send": {
+        const payload = parseJSON<{
+          state?: string;
+          message?: string;
+          send_id?: string;
+          code?: string;
+          draft?: { message_id?: string; uid?: number; uidValidity?: number };
+        }>(data);
+        handleSendEvent(payload);
+
+        return;
+      }
+      case "search_more": {
+        // 029 publishes the query as typed. The server-pass hits are now in the
+        // cache, so the notice drops and one refetch shows them (SPEC §14.3,
+        // §11.2). A notice for another query, or for a route the user has left,
+        // refetches nothing (030 plan §4).
+        const payload = parseJSON<{ query?: string }>(data);
+        if (payload?.query === undefined) {
+          return;
+        }
+
+        const current = route.value;
+        if (current.view !== "search" || current.threadKey !== undefined || current.query !== payload.query) {
+          return;
+        }
+
+        clearSearchNotice();
+        for (const key of [...cache.keys()]) {
+          if (key.startsWith(`search:${payload.query}|`)) {
+            cache.delete(key);
+          }
+        }
+
+        void loadList(current, false);
+
+        return;
+      }
+      case "signed_out": {
+        eventSource?.close();
+        eventSource = undefined;
+        signedOutOnce();
+
+        return;
+      }
+    }
+  };
+
+  // recoverFromEmptyFirstSync repairs the sign-in/first-sync race by reloading
+  // the folder tree and refetching the visible page. It only acts while the tree
+  // is empty, so a later event on a healthy tree is handled by the normal path.
+  const recoverFromEmptyFirstSync = async (): Promise<void> => {
+    if (folders.value === null || folders.value.folders.length > 0) {
+      return;
+    }
+
+    await reloadFolders();
+
+    if (route.value.view === "settings") {
+      return;
+    }
+
+    await refresh();
+  };
+
+  // connectEvents opens the stream once (020, plan §3): subscribe in start,
+  // dispose on unmount, never per render.
+  const connectEvents = (): void => {
+    if (deps.eventSource === undefined || eventSource !== undefined) {
+      return;
+    }
+
+    const source = deps.eventSource("/api/events");
+    eventSource = source;
+
+    for (const name of Object.values(eventNames)) {
+      source.addEventListener(name, (ev) => handleEvent(name, ev.data));
+    }
+  };
+
+  const setCache = (key: string, response: ThreadsResponse): void => {
+    // Re-insert to mark it most-recently used, then evict the oldest.
+    cache.delete(key);
+    cache.set(key, response);
+    if (cache.size > maxCachedPages) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) {
+        cache.delete(oldest);
+      }
+    }
+  };
+
+  const isSignedOut = (err: unknown): boolean => {
+    const apiErr = err as Partial<ApiError>;
+    return apiErr.status === 401 && apiErr.code === "signed_out";
+  };
+
+  const handleError = (err: unknown): void => {
+    if (isSignedOut(err)) {
+      signedOutOnce();
+      return;
+    }
+
+    const apiErr = err as Partial<ApiError>;
+    if (apiErr.status === 503 && apiErr.code === "syncing") {
+      listState.value = { kind: "syncing", message: apiErr.message ?? "" };
+      return;
+    }
+
+    listState.value = { kind: "error", message: apiErr.message ?? "" };
+  };
+
+  const handleDetailError = (err: unknown): void => {
+    if (isSignedOut(err)) {
+      signedOutOnce();
+      return;
+    }
+
+    const apiErr = err as Partial<ApiError>;
+    if (apiErr.status === 503 && apiErr.code === "syncing") {
+      detailState.value = { kind: "syncing", message: apiErr.message ?? "" };
+      return;
+    }
+
+    detailState.value = { kind: "error", message: apiErr.message ?? "" };
+  };
+
+  // prefetch reads a row's conversation into the detail cache without marking it
+  // read (034 plan §4.5). It runs only on pointer hover, after a 150 ms dwell
+  // on the injected clock; leaving, unmount, a route/action change, a modal or a
+  // drag cancels it before it fires. A cached or in-flight key is skipped, and
+  // failures stay silent (404/503), except a 401 that signs out once.
+  const schedulePrefetch = (threadKey: string): void => {
+    cancelPrefetch();
+    if (
+      signedOutState ||
+      dragKeys.value !== null ||
+      route.value.threadKey === threadKey ||
+      pickerOpen.value ||
+      helpOpen.value
+    ) {
+      return;
+    }
+
+    const current = route.value;
+    if (current.view === "settings") {
+      return;
+    }
+
+    const query = detailQueryFor(current);
+    const key = detailKey(threadKey, query);
+    if (detailCache.has(key) || prefetchesInFlight.has(key)) {
+      return;
+    }
+
+    prefetchTimer = deps.clock.setTimeout(() => {
+      prefetchTimer = undefined;
+      if (signedOutState || detailCache.has(key) || prefetchesInFlight.has(key)) {
+        return;
+      }
+
+      prefetchesInFlight.add(key);
+      deps.api
+        .thread(threadKey, { ...query, prefetch: true })
+        .then((detail) => {
+          prefetchesInFlight.delete(key);
+          if (signedOutState) {
+            return;
+          }
+
+          const canonicalKey = detail.key !== "" ? detail.key : threadKey;
+          detailCache.set(key, detail);
+          detailCache.set(detailKey(canonicalKey, query), detail);
+          prefetchedDetails.add(key);
+          prefetchedDetails.add(detailKey(canonicalKey, query));
+        })
+        .catch((err: unknown) => {
+          prefetchesInFlight.delete(key);
+          if (isSignedOut(err)) {
+            signedOutOnce();
+          }
+          // Every other prefetch failure is silent: a hover is not a request
+          // the person made, so it never toasts or replaces the screen.
+        });
+    }, prefetchDelayMs);
+  };
+
+  const cancelPrefetch = (): void => {
+    if (prefetchTimer !== undefined) {
+      deps.clock.clearTimeout(prefetchTimer);
+      prefetchTimer = undefined;
+    }
+  };
+
+  // detailQueryFor builds the same view/folder the list uses, so an open from
+  // Spam or a folder scopes the detail request too (plan §4.4). A settings route
+  // never opens a conversation, so it is not reachable here.
+  const detailQueryFor = (current: Route): ThreadDetailQuery => {
+    const base = { view: current.view as ViewKind } as const;
+    if (current.view !== "folder") {
+      return base;
+    }
+
+    const resolved = resolveFolderId(current.folderName, folders.value);
+    return resolved === undefined ? base : { ...base, folder: resolved };
+  };
+
+  const loadDetail = async (current: Route, useCache: boolean): Promise<void> => {
+    const key = current.threadKey;
+    if (key === undefined) {
+      return;
+    }
+
+    const query = detailQueryFor(current);
+    const cacheKey = detailKey(key, query);
+
+    // Any cached hit paints immediately, prefetched or not. A genuine open of a
+    // prefetched entry still issues the normal non-prefetch GET (which marks it
+    // read, SPEC §15.4) and refreshes the cache when it lands; only a
+    // non-prefetched hit short-circuits with no request (034 plan §4.5).
+    const cached = useCache ? detailCache.get(cacheKey) : undefined;
+    if (cached !== undefined) {
+      detailState.value = { kind: "ready", detail: cached };
+      if (!prefetchedDetails.has(cacheKey)) {
+        return;
+      }
+    } else {
+      detailState.value = { kind: "loading" };
+    }
+
+    const gen = generation;
+
+    try {
+      const detail = await deps.api.thread(key, query);
+      if (generation !== gen) {
+        return;
+      }
+
+      // 029 answers a merged/renamed key with the conversation's canonical key.
+      // The SPA's job (SPEC §14.1) is to put that key in the URL: replace, not
+      // refetch, so the detail already fetched renders and bookmarks survive
+      // (030 plan §3 decision 5).
+      const canonicalKey = detail.key !== "" ? detail.key : key;
+      // A normal read supersedes its prefetch: later opens use the cache.
+      prefetchedDetails.delete(cacheKey);
+      prefetchedDetails.delete(detailKey(canonicalKey, query));
+      detailCache.set(cacheKey, detail);
+      detailCache.set(detailKey(canonicalKey, query), detail);
+
+      if (canonicalKey !== key) {
+        const nextRoute: Route = { ...current, threadKey: canonicalKey };
+        route.value = nextRoute;
+        applying = true;
+        try {
+          deps.navigation.replace(formatRoute(nextRoute));
+        } finally {
+          applying = false;
+        }
+      }
+
+      detailState.value = { kind: "ready", detail };
+    } catch (err) {
+      if (generation !== gen) {
+        return;
+      }
+
+      handleDetailError(err);
+    }
+  };
+
+  const queryFor = (current: Route): Parameters<ApiClient["threads"]>[0] => {
+    // A settings route is a shell screen, never a list: applyRoute branches
+    // before this is reached, so this cast is safe (031).
+    const base = { view: current.view as ViewKind, page: current.page, size: pageSize() } as const;
+    if (current.view === "search") {
+      // The query always travels with the request; the server refuses a blank q
+      // (029), so a search route never reaches here without one.
+      return { ...base, q: current.query ?? "" };
+    }
+
+    if (current.view !== "folder") {
+      return base;
+    }
+
+    // Resolve the folder name to its id against the loaded list. loadList
+    // short-circuits an unknown name (below) before this is reached, so a
+    // resolved id is present here for every folder request actually sent.
+    const resolved = resolveFolderId(current.folderName, folders.value);
+    return resolved === undefined ? base : { ...base, folder: resolved };
+  };
+
+  // setSearchNotice drives the "Searching older mail…" notice (030, SPEC
+  // §11.2). It never refetches on its deadline: the deadline just stops the
+  // claim, so a silent pass can never look complete indefinitely.
+  const clearSearchNotice = (): void => {
+    if (searchNoticeTimer !== undefined) {
+      deps.clock.clearTimeout(searchNoticeTimer);
+      searchNoticeTimer = undefined;
+    }
+
+    searching.value = false;
+  };
+
+  const setSearchNotice = (active: boolean): void => {
+    if (!active) {
+      clearSearchNotice();
+      return;
+    }
+
+    if (searchNoticeTimer !== undefined) {
+      deps.clock.clearTimeout(searchNoticeTimer);
+    }
+
+    searching.value = true;
+    searchNoticeTimer = deps.clock.setTimeout(() => {
+      searchNoticeTimer = undefined;
+      searching.value = false;
+    }, searchNoticeDeadlineMs);
+  };
+
+  const loadList = async (current: Route, useCache: boolean): Promise<void> => {
+    const key = cacheKey(current, pageSize(), conversationView());
+
+    // An unknown folder name (a stale or hand-edited URL) has nothing to fetch:
+    // show the empty state rather than sending an invalid `view=folder` request
+    // the server would reject (plan §2.3).
+    if (current.view === "folder" && resolveFolderId(current.folderName, folders.value) === undefined) {
+      listState.value = { kind: "ready", response: { total: 0, items: [] } };
+      return;
+    }
+
+    if (useCache) {
+      const hit = cache.get(key);
+      if (hit !== undefined) {
+        // Touch for LRU, then render without a request (Back is instant).
+        setCache(key, hit);
+        listState.value = { kind: "ready", response: hit };
+        if (current.view === "search") {
+          setSearchNotice(hit.searching === true);
+        }
+
+        return;
+      }
+    }
+
+    const gen = generation;
+    const seq = (sequences.get(key) ?? 0) + 1;
+    sequences.set(key, seq);
+    listState.value = { kind: "loading" };
+
+    try {
+      const response = await deps.api.threads(queryFor(current));
+      // Drop a response for a route we have since left (a fast Inbox→Starred
+      // click must never render Inbox mail under Starred), or one superseded by
+      // a newer request for the same page.
+      if (generation !== gen || sequences.get(key) !== seq) {
+        return;
+      }
+
+      setCache(key, response);
+      listState.value = { kind: "ready", response };
+      if (current.view === "search") {
+        // The notice follows the answer: `searching` raises it, a later answer
+        // without it (the merge is done) drops it (030 plan §3).
+        setSearchNotice(response.searching === true);
+      }
+    } catch (err) {
+      if (generation !== gen || sequences.get(key) !== seq) {
+        return;
+      }
+
+      handleError(err);
+    }
+  };
+
+  // applying suppresses the path subscription while showRoute drives it itself,
+  // so a programmatic push does not double-load.
+  let applying = false;
+
+  const applyRoute = async (next: Route, useCache: boolean): Promise<void> => {
+    generation++;
+    cancelPrefetch();
+
+    // Leaving a search (or changing the query) ends any notice at once, so a
+    // stale one never outlives the results it described (030 plan §3).
+    const previous = route.value;
+    if (next.view !== "search" || previous.view !== "search" || previous.query !== next.query) {
+      clearSearchNotice();
+    }
+
+    route.value = next;
+    syncTitle();
+
+    // Navigating from the drawer closes it (below 768 px); the wide rail is not
+    // affected. A person picked a destination, so the overlay has done its job
+    // (033, SPEC §15.9).
+    drawerOpen.value = false;
+
+    // Announce a *view* change (not a page step) in the polite live region, so a
+    // screen reader follows the navigation without the title or a toast
+    // (033, SPEC §15.8). A page step within one view is silent.
+    if (viewIdentity(previous) !== viewIdentity(next)) {
+      announce.value = viewLabel(next);
+    }
+
+    // A route change to another page clears a transient selection (it belonged
+    // to the page we left); the open/back paths re-set a specific index after
+    // (032 plan §1, §4).
+    if (next.threadKey === undefined && formatRoute(previous) !== formatRoute(next)) {
+      selection.value = new Set();
+    }
+
+    // Settings is a shell screen, not a list: it loads no threads (031).
+    if (next.view === "settings") {
+      listState.value = { kind: "ready", response: { total: 0, items: [] } };
+      return;
+    }
+
+    if (next.threadKey !== undefined) {
+      await loadDetail(next, useCache);
+      return;
+    }
+
+    await loadList(next, useCache);
+    // After a fresh page loads, the first row is the roving-focus target, so the
+    // tab order always has exactly one tabbable row (SPEC §15.8).
+    activeIndex.value = listItems().length > 0 ? 0 : -1;
+  };
+
+  const onPathChange = (path: string): void => {
+    if (applying) {
+      return;
+    }
+
+    const next = parseRoute(path);
+    // Normalise `/` and stray URLs to a canonical path.
+    if (formatRoute(next) !== stripLocation(path)) {
+      deps.navigation.replace(formatRoute(next));
+      return;
+    }
+
+    void applyRoute(next, true);
+  };
+
+  const showRoute = async (next: Route, push = true): Promise<void> => {
+    const path = formatRoute(next);
+    if (push && stripLocation(deps.navigation.path()) !== path) {
+      applying = true;
+      try {
+        deps.navigation.push(path);
+      } finally {
+        applying = false;
+      }
+    }
+
+    await applyRoute(next, true);
+  };
+
+  const start = async (): Promise<void> => {
+    unsubscribe = deps.navigation.subscribe(onPathChange);
+
+    // Follow both breakpoints so the menu button and drawer stay in step when
+    // the window is resized across either crossing (033, SPEC §15.9). The
+    // subscription lives with the store and is removed on dispose, so no
+    // listener outlives the mount.
+    unsubscribeViewport = deps.viewport?.subscribe((next) => {
+      narrow.value = next.narrow;
+      rail.value = next.rail;
+      // Leaving the narrow breakpoint closes any open drawer; the wide rail
+      // takes over from the override.
+      if (!next.narrow) {
+        drawerOpen.value = false;
+      }
+    });
+
+    // Open the §14.3 stream before the first load so an early `changed` is not
+    // missed; a missing factory (older tests) simply runs without events.
+    connectEvents();
+
+    // Load the folder tree once; an error here is a syncing notice, not fatal.
+    try {
+      folders.value = await deps.api.folders();
+    } catch (err) {
+      if (isSignedOut(err)) {
+        signedOutOnce();
+        return;
+      }
+
+      folders.value = { folders: [], delim: "/" };
+    }
+
+    syncTitle();
+    await applyRoute(route.value, true);
+  };
+
+  const refresh = async (): Promise<void> => {
+    if (route.value.threadKey !== undefined) {
+      await loadDetail(route.value, false);
+      return;
+    }
+
+    await loadList(route.value, false);
+  };
+
+  // inFlight counts actions this tab has sent but not yet seen an HTTP outcome
+  // for. The worker publishes action_failed synchronously *before* the HTTP
+  // response arrives, so the acting tab cannot correlate it by action_id; it
+  // suppresses the duplicate toast while an action is in flight instead (plan
+  // review note). The refresh still runs.
+  let inFlight = 0;
+
+  const applyOptimistic = (req: ActionRequest): void => {
+    const keys = new Set(req.threads ?? []);
+    const ids = new Set(req.messages ?? []);
+    const removes =
+      req.op === "archive" ||
+      req.op === "delete" ||
+      req.op === "delete_forever" ||
+      req.op === "move" ||
+      req.op === "report_spam" ||
+      req.op === "not_spam" ||
+      req.op === "empty_trash" ||
+      req.op === "empty_junk";
+    const starred = req.op === "star" ? true : req.op === "unstar" ? false : undefined;
+    const unread = req.op === "mark_unread" ? true : req.op === "mark_read" ? false : undefined;
+
+    const matchesThread = (key: string): boolean => keys.has(key);
+    const matchesMessage = (id: number, threadKey: string): boolean => ids.has(id) || keys.has(threadKey);
+
+    const list = listState.value;
+    if (list.kind === "ready") {
+      const items = list.response.items.flatMap((item) => {
+        const hit = "key" in item ? matchesThread(item.key) : matchesMessage(item.id, item.threadKey);
+        if (!hit) {
+          return [item];
+        }
+
+        if (removes) {
+          return [];
+        }
+
+        return [{ ...item, starred: starred ?? item.starred, unread: unread ?? item.unread }];
+      });
+      const removed = list.response.items.length - items.length;
+      listState.value = {
+        kind: "ready",
+        response: { total: Math.max(0, list.response.total - (removes ? removed : 0)), items },
+      };
+      if (removes) {
+        // After an optimistic removal, drop gone keys so the toolbar count never
+        // names mail that has left the page (034 plan §5).
+        const present = new Set(items.map(rowKey));
+        const kept = [...selection.value].filter((key) => present.has(key));
+        if (kept.length !== selection.value.size) {
+          selection.value = new Set(kept);
+        }
+      }
+    }
+
+    const detail = detailState.value;
+    if (detail.kind === "ready" && route.value.threadKey !== undefined) {
+      const messages = detail.detail.messages.map((m) =>
+        starred === undefined && unread === undefined ? m : { ...m, starred: starred ?? m.starred, unread: unread ?? m.unread },
+      );
+      detailState.value = { kind: "ready", detail: { ...detail.detail, messages } };
+    }
+  };
+
+  const performAction = async (req: ActionRequest): Promise<void> => {
+    cancelPrefetch();
+    endDrag();
+    applyOptimistic(req);
+    inFlight++;
+
+    try {
+      const reply = await deps.api.performAction(req);
+      if (reply.undoable) {
+        showToast(actionDoneLabel(req.op), { undo: () => void undoAction(reply.action_id) });
+      }
+    } catch (err) {
+      const apiErr = err as Partial<ApiError>;
+      if (isSignedOut(err)) {
+        signedOutOnce();
+        return;
+      }
+
+      // Never restore the pre-action snapshot: the plan may have partially
+      // executed. Refetch and render the server's truth (P1).
+      await refresh();
+      showToast(apiErr.message ?? strings.actions.failed, { tone: "error" });
+    } finally {
+      inFlight--;
+    }
+  };
+
+  const undoAction = async (id: string): Promise<void> => {
+    inFlight++;
+
+    try {
+      await deps.api.undoAction(id);
+    } catch (err) {
+      if (isSignedOut(err)) {
+        signedOutOnce();
+        return;
+      }
+
+      const apiErr = err as Partial<ApiError>;
+      showToast(apiErr.message ?? strings.actions.undoFailed, { tone: "error" });
+    } finally {
+      inFlight--;
+    }
+
+    await refresh();
+  };
+
+  const undoSend = async (id: string): Promise<void> => {
+    try {
+      const res = await deps.api.undoSend(id);
+      // Reopen the retained store on the copy the undo returns, so its next save
+      // supersedes that copy instead of orphaning it (027 B3).
+      const reopened = reopenRetained(id, {
+        messageId: res.message_id,
+        uid: res.uid,
+        uidValidity: res.uidValidity,
+      });
+      if (!reopened) {
+        // The window was evicted after the send; the undo still succeeded, so
+        // say why no window opened rather than failing silently (027 note 3).
+        showToast(strings.toast.openDraftFailed, { tone: "error" });
+      }
+    } catch (err) {
+      if (isSignedOut(err)) {
+        signedOutOnce();
+        return;
+      }
+
+      const apiErr = err as Partial<ApiError>;
+      // At or after the deadline the API is 404: the message was delivered, so
+      // report it and refresh rather than pretending the undo worked (027).
+      if (apiErr.status === 404) {
+        // The retained store is for a message that is now delivered: drop it so
+        // a later `send{failed}` cannot reopen a stale window (027 note 2).
+        retainedSends.delete(id);
+        showToast(strings.toast.undoSendFailed, { tone: "error" });
+      } else {
+        showToast(apiErr.message ?? strings.actions.undoFailed, { tone: "error" });
+      }
+
+      // The message was likely delivered: refresh what the user sees so the
+      // screen returns to the truth (027).
+      refreshSentAndDrafts();
+      await refresh();
+
+      return;
+    }
+
+    refreshSentAndDrafts();
+  };
+
+  let unsubscribe: (() => void) | undefined;
+  let unsubscribeViewport: (() => void) | undefined;
+  let eventSource: EventSourceLike | undefined;
+
+  // --- Keyboard-driven list state (032, SPEC §15.6/§15.8) -------------------
+
+  const listItems = (): readonly (ThreadSummary | MessageSummary)[] => {
+    const list = listState.value;
+    return list.kind === "ready" ? list.response.items : [];
+  };
+
+  // activeItem repairs a stale index against the current page, so a shortened
+  // list never leaves the roving focus past its end (plan §4).
+  const activeItem = (): ThreadSummary | MessageSummary | null => {
+    const items = listItems();
+    const index = clampIndex(activeIndex.value, items.length);
+    return index < 0 ? null : items[index] ?? null;
+  };
+
+  const setActiveRow = (key: string): void => {
+    const index = listItems().findIndex((item) => rowKey(item) === key);
+    if (index >= 0) {
+      activeIndex.value = index;
+    }
+  };
+
+  const moveActive = (delta: 1 | -1): void => {
+    const items = listItems();
+    const next = stepIndex(activeIndex.value, items.length, delta);
+    activeIndex.value = next;
+    const item = next < 0 ? null : items[next] ?? null;
+    if (item !== null) {
+      requestFocus({ kind: "row", key: rowKey(item) });
+    }
+  };
+
+  const selectActive = (): void => {
+    const item = activeItem();
+    if (item === null) {
+      return;
+    }
+
+    selection.value = toggleSelection(selection.value, rowKey(item));
+  };
+
+  const selectFilter = (filter: SelectFilter): void => {
+    selection.value = selectBy(listItems(), filter);
+  };
+
+  const clearSelection = (): void => {
+    selection.value = new Set();
+  };
+
+  // actOnRow applies an action to exactly one row, for the checkbox's star and
+  // the hover controls (034 plan §4.3). It never opens the conversation.
+  const actOnRow = async (item: ThreadSummary | MessageSummary, op: ActionKind, target?: string): Promise<void> => {
+    const current = route.value;
+    const extra = target !== undefined ? { target } : {};
+    if (isThreadRow(item)) {
+      await performAction({ op, ...baseRequest(current, folders.value, [item.key]), ...extra });
+    } else {
+      await performAction({ op, ...baseRequest(current, folders.value, []), messages: [item.id], ...extra });
+    }
+  };
+
+  // Drag payload and target (034 plan §4.4). The dropped keys are resolved in
+  // render order, so one drop always sends one view-scoped move.
+  const beginDrag = (keys: ReadonlySet<string>): void => {
+    cancelPrefetch();
+    dragKeys.value = keys.size === 0 ? null : new Set(keys);
+  };
+
+  const endDrag = (): void => {
+    dragKeys.value = null;
+    dropTarget.value = null;
+  };
+
+  const setDropTarget = (name: string | null): void => {
+    if (name === null) {
+      dropTarget.value = null;
+      return;
+    }
+
+    const keys = dragKeys.value;
+    dropTarget.value =
+      keys !== null && canDrop(route.value, folders.value, listItems(), keys, name) ? name : null;
+  };
+
+  const canDropOnFolder = (name: string): boolean => {
+    const keys = dragKeys.value;
+    return keys !== null && canDrop(route.value, folders.value, listItems(), keys, name);
+  };
+
+  const dropOnFolder = async (name: string): Promise<void> => {
+    const keys = dragKeys.value;
+    endDrag();
+    if (keys === null || !canDrop(route.value, folders.value, listItems(), keys, name)) {
+      return;
+    }
+
+    const targets = targetsFor(listItems(), keys);
+    const base = baseRequest(route.value, folders.value, targets.threads);
+    await performAction({
+      op: "move",
+      ...base,
+      ...(targets.messages.length > 0 ? { messages: targets.messages } : {}),
+      ...(targets.threads.length === 0 ? { threads: undefined } : {}),
+      target: name,
+    });
+  };
+
+  // openActive opens the roving-focus row; the conversation heading then takes
+  // focus as the view renders (SPEC §15.8).
+  const openActive = (): void => {
+    const item = activeItem();
+    if (item === null) {
+      return;
+    }
+
+    // A draft row reopens compose instead of a read-only conversation; the
+    // message id is the parse-back key (SPEC §12.1).
+    if (route.value.view === "drafts" && !isThreadRow(item)) {
+      void openDraft(item.id);
+      return;
+    }
+
+    const key = isThreadRow(item) ? item.key : item.threadKey;
+    void showRoute({ ...route.value, threadKey: key }).then(() => {
+      requestFocus({ kind: "conversationHeading" });
+    });
+  };
+
+  const backToList = (): void => {
+    if (route.value.threadKey === undefined) {
+      return;
+    }
+
+    const key = route.value.threadKey;
+    const { threadKey: _threadKey, ...rest } = route.value;
+    void showRoute(rest).then(() => {
+      // Restore the roving focus to the row we left (SPEC §15.8).
+      const items = listItems();
+      const index = items.findIndex((item) => rowKey(item) === key);
+      if (index >= 0) {
+        activeIndex.value = index;
+      }
+
+      requestFocus({ kind: "row", key });
+    });
+  };
+
+  // neighbourKey returns the conversation one step older (-1) or newer (+1)
+  // within the loaded page, or undefined at the end (plan §3.6). Rows are
+  // newest-first, so older is the next row down and newer is the row above.
+  const neighbourKey = (key: string, delta: 1 | -1): string | undefined => {
+    const items = listItems();
+    const index = items.findIndex((item) => rowKey(item) === key);
+    if (index < 0) {
+      return undefined;
+    }
+
+    const target = items[index - delta];
+    if (target === undefined) {
+      return undefined;
+    }
+
+    return isThreadRow(target) ? target.key : target.threadKey;
+  };
+
+  const stepConversation = (delta: 1 | -1): void => {
+    const current = route.value;
+    if (current.threadKey === undefined) {
+      return;
+    }
+
+    const next = neighbourKey(current.threadKey, delta);
+    if (next !== undefined) {
+      void showRoute({ ...current, threadKey: next });
+    }
+  };
+
+  const archiveAndStep = async (delta: 1 | -1): Promise<void> => {
+    const current = route.value;
+    if (current.threadKey === undefined) {
+      return;
+    }
+
+    // Resolve the neighbour before archiving removes the row.
+    const next = neighbourKey(current.threadKey, delta);
+    await performAction({ op: "archive", ...baseRequest(current, folders.value, [current.threadKey]) });
+
+    if (next !== undefined) {
+      await showRoute({ ...current, threadKey: next });
+    } else {
+      backToList();
+    }
+  };
+
+  // actOnCurrentOrSelection picks its target the way a click would: the selection
+  // if any, else the open conversation, else the active row. A missing target is
+  // a no-op, so a keystroke never throws (plan §4).
+  const actOnCurrentOrSelection = async (op: ActionKind, target?: string): Promise<void> => {
+    const current = route.value;
+    const extra = target !== undefined ? { target } : {};
+
+    if (selection.value.size > 0) {
+      const selected = targetsFor(listItems(), selection.value);
+      const base = baseRequest(current, folders.value, selected.threads);
+      await performAction({
+        op,
+        ...base,
+        ...(selected.messages.length > 0 ? { messages: selected.messages } : {}),
+        ...(selected.threads.length === 0 ? { threads: undefined } : {}),
+        ...extra,
+      });
+      return;
+    }
+
+    if (current.threadKey !== undefined) {
+      await performAction({ op, ...baseRequest(current, folders.value, [current.threadKey]), ...extra });
+      return;
+    }
+
+    const item = activeItem();
+    if (item === null) {
+      return;
+    }
+
+    if (isThreadRow(item)) {
+      await performAction({ op, ...baseRequest(current, folders.value, [item.key]), ...extra });
+    } else {
+      await performAction({ op, ...baseRequest(current, folders.value, []), messages: [item.id], ...extra });
+    }
+  };
+
+  // signOut signs this session out (collapsing to sign-in) or all others while
+  // keeping this one (031, SPEC §5.5). A 401 on self sign-out is still success.
+  const signOut = async (others: boolean): Promise<void> => {
+    try {
+      await deps.api.signOut(others);
+    } catch (err) {
+      if (!isSignedOut(err)) {
+        const apiErr = err as Partial<ApiError>;
+        showToast(apiErr.message ?? strings.settings.signOutOthersFailed, { tone: "error" });
+        return;
+      }
+    }
+
+    if (!others) {
+      signedOutOnce();
+    }
+  };
+
+  // reloadFolders refreshes the tree after a create, rename or delete, and
+  // re-checks a folder route that the change may have removed (037).
+  const reloadFolders = async (): Promise<void> => {
+    try {
+      folders.value = await deps.api.folders();
+    } catch (err) {
+      if (isSignedOut(err)) {
+        signedOutOnce();
+        return;
+      }
+
+      folders.value = { folders: [], delim: "/" };
+    }
+
+    syncTitle();
+
+    if (route.value.view === "folder" && resolveFolderId(route.value.folderName, folders.value) === undefined) {
+      await showRoute({ view: "inbox", page: 1 });
+    }
+  };
+
+  const folderFailed = (err: unknown): void => {
+    if (isSignedOut(err)) {
+      signedOutOnce();
+      return;
+    }
+
+    const apiErr = err as Partial<ApiError>;
+    showToast(apiErr.message ?? strings.shell.folderActionFailed, { tone: "error" });
+  };
+
+  const createFolder = async (name: string): Promise<boolean> => {
+    const trimmed = name.trim();
+    if (trimmed === "") {
+      showToast(strings.shell.folderNameRequired, { tone: "error" });
+      return false;
+    }
+
+    // The API resolves a parent by cached folder id, not by name (013). Sending
+    // the route's name would make a create under a folder a top-level create.
+    const parentId = resolveFolderId(route.value.view === "folder" ? route.value.folderName : undefined, folders.value);
+    const parent = parentId === undefined ? undefined : String(parentId);
+
+    try {
+      await deps.api.createFolder(parent === undefined ? { name: trimmed } : { name: trimmed, parent });
+      await reloadFolders();
+      showToast(strings.shell.folderCreated);
+      return true;
+    } catch (err) {
+      folderFailed(err);
+      return false;
+    }
+  };
+
+  const renameFolder = async (id: number, name: string): Promise<boolean> => {
+    const trimmed = name.trim();
+    if (trimmed === "") {
+      showToast(strings.shell.folderNameRequired, { tone: "error" });
+      return false;
+    }
+
+    const folder = folders.value?.folders.find((f) => f.id === id);
+    const parent = folder?.parentId == null ? undefined : String(folder.parentId);
+
+    try {
+      await deps.api.renameFolder(id, parent === undefined ? { name: trimmed } : { name: trimmed, parent });
+      await reloadFolders();
+      showToast(strings.shell.folderRenamed);
+      return true;
+    } catch (err) {
+      folderFailed(err);
+      return false;
+    }
+  };
+
+  // deleteFolder confirms a non-empty delete with the count the server's
+  // refusal named, then retries with force; an empty folder deletes directly.
+  const deleteFolder = async (id: number, currentName: string): Promise<boolean> => {
+    const folder = folders.value?.folders.find((f) => f.id === id);
+    const count = folder?.total ?? 0;
+    const confirm = deps.confirm ?? (() => false);
+
+    try {
+      await deps.api.deleteFolder(id, false);
+    } catch (err) {
+      const apiErr = err as Partial<ApiError>;
+      if (apiErr.code !== folderNotEmptyCode) {
+        folderFailed(err);
+        return false;
+      }
+
+      const prompt = strings.shell.deleteFolderNonEmptyConfirm.replace("{count}", String(count));
+      if (!confirm(prompt)) {
+        return false;
+      }
+
+      try {
+        await deps.api.deleteFolder(id, true);
+      } catch (retryErr) {
+        folderFailed(retryErr);
+        return false;
+      }
+    }
+
+    if (route.value.view === "folder" && route.value.folderName === currentName) {
+      await showRoute({ view: "inbox", page: 1 });
+    }
+
+    await reloadFolders();
+    showToast(strings.shell.folderDeleted);
+
+    return true;
+  };
+
+  return {
+    session,
+    folders,
+    route,
+    listState,
+    searching,
+    detailState,
+    title,
+    nav,
+    narrow,
+    drawerOpen,
+    navOpen,
+    navExpanded,
+    rail,
+    syncProgress,
+    announce,
+    toasts,
+    compose,
+    composeWindows,
+    selection,
+    dragKeys,
+    dropTarget,
+    activeIndex,
+    helpOpen,
+    pickerOpen,
+    pendingPrefix,
+    focusRequest,
+    openHelp: () => {
+      helpOpen.value = true;
+    },
+    closeHelp: () => {
+      helpOpen.value = false;
+    },
+    pickerMode,
+    openPicker: (mode = "go") => {
+      pickerMode.value = mode;
+      pickerOpen.value = true;
+    },
+    closePicker: () => {
+      pickerOpen.value = false;
+    },
+    setPendingPrefix: (prefix) => {
+      pendingPrefix.value = prefix;
+    },
+    requestFocus,
+    listItems,
+    activeItem,
+    moveActive,
+    setActiveRow,
+    selectActive,
+    selectFilter,
+    clearSelection,
+    actOnRow,
+    prefetch: schedulePrefetch,
+    cancelPrefetch,
+    beginDrag,
+    endDrag,
+    setDropTarget,
+    canDropOnFolder,
+    dropOnFolder,
+    actOnCurrentOrSelection,
+    openActive,
+    backToList,
+    stepConversation,
+    archiveAndStep,
+    undoNewest,
+    openCompose,
+    replyTo,
+    inlineReply,
+    inlineReplyThread,
+    popOutInline,
+    closeInline,
+    openDraft,
+    closeCompose,
+    showToast,
+    dismissToast,
+    toggleNav: () => {
+      if (narrow.value) {
+        // Below 768 px the menu button opens or closes the drawer, regardless of
+        // any earlier desktop rail choice (SPEC §15.9).
+        drawerOpen.value = !drawerOpen.value;
+        return;
+      }
+
+      // In the 768–1279 px rail band the nav starts as a visible icon rail, so
+      // the first press expands it to reveal labels and folders and a second
+      // returns to the icon rail (not zero width — the rail stays reachable).
+      // At full width the nav is already expanded, so the first press collapses
+      // it away entirely (SPEC §15.9).
+      if (rail.value) {
+        nav.value = nav.value === "expanded" ? null : "expanded";
+        return;
+      }
+
+      nav.value = nav.value === "collapsed" ? "expanded" : "collapsed";
+    },
+    closeNav: () => {
+      if (narrow.value) {
+        drawerOpen.value = false;
+      }
+    },
+    createFolder,
+    renameFolder,
+    deleteFolder,
+    setSession: (s) => {
+      session.value = s;
+    },
+    start,
+    showRoute,
+    refresh,
+    performAction,
+    undoAction,
+    undoSend,
+    signOut,
+    dispose: () => {
+      unsubscribe?.();
+      unsubscribe = undefined;
+      unsubscribeViewport?.();
+      unsubscribeViewport = undefined;
+      eventSource?.close();
+      eventSource = undefined;
+      clearSearchNotice();
+      cancelPrefetch();
+      endDrag();
+      inlineReply.value?.dispose();
+      inlineReply.value = null;
+      inlineReplyThread.value = null;
+      for (const win of composeWindows.value) {
+        win.dispose();
+      }
+
+      composeWindows.value = [];
+      compose.value = null;
+      for (const retained of retainedSends.values()) {
+        retained.dispose();
+      }
+
+      retainedSends.clear();
+      disposeToasts();
+    },
+  };
+}
+
+/** once wraps fn so it runs at most once. */
+function once(fn: () => void): () => void {
+  let done = false;
+  return () => {
+    if (!done) {
+      done = true;
+      fn();
+    }
+  };
+}
+
+/** viewLabel returns the navigation label for a route's view. */
+export function viewLabel(route: Route): string {
+  switch (route.view) {
+    case "inbox":
+      return "Inbox";
+    case "starred":
+      return "Starred";
+    case "sent":
+      return "Sent";
+    case "drafts":
+      return "Drafts";
+    case "all":
+      return "All Mail";
+    case "spam":
+      return "Spam";
+    case "trash":
+      return "Trash";
+    case "search":
+      return strings.search.resultsLabel;
+    case "folder":
+      return route.folderName ?? "Folder";
+    case "settings":
+      return strings.settings.title;
+  }
+}
+
+/** unreadCount returns the unread count a role view shows in the title. */
+function unreadCount(route: Route, folders: FoldersResponse | null): number {
+  if (folders === null) {
+    return 0;
+  }
+
+  if (route.view === "inbox") {
+    return folderUnread(folders, "inbox");
+  }
+
+  if (route.view === "folder") {
+    const match = folders.folders.find((f) => f.name === route.folderName);
+    return match?.unread ?? 0;
+  }
+
+  return 0;
+}
+
+/** folderUnread sums the unread counts of the folders carrying a role. */
+function folderUnread(folders: FoldersResponse, role: string): number {
+  return folders.folders.filter((f) => f.role === role).reduce((sum, f) => sum + f.unread, 0);
+}
+
+/** resolveFolderId finds a folder's id by its full name (names are unique). */
+export function resolveFolderId(name: string | undefined, folders: FoldersResponse | null): number | undefined {
+  if (name === undefined || folders === null) {
+    return undefined;
+  }
+
+  return folders.folders.find((f) => f.name === name)?.id;
+}
+
+/** parseJSON decodes a frame's data, returning null on a malformed payload. */
+function parseJSON<T>(data: string): T | null {
+  try {
+    return JSON.parse(data) as T;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * draftIdentityOf turns a send{failed} event's draft field into the identity a
+ * reopened store adopts (027 B3), or undefined when the event carried none (a
+ * send that appended no copy, or a malformed frame). A zero uid or empty
+ * Message-ID is not an identity, so the store falls back to a fresh save.
+ */
+function draftIdentityOf(
+  draft: { message_id?: string; uid?: number; uidValidity?: number } | undefined,
+): { messageId: string; uid: number; uidValidity: number } | undefined {
+  if (draft === undefined || draft.message_id === undefined || draft.message_id === "" || draft.uid === undefined || draft.uid === 0) {
+    return undefined;
+  }
+
+  return { messageId: draft.message_id, uid: draft.uid, uidValidity: draft.uidValidity ?? 0 };
+}
+
+/**
+ * viewCoversFolder reports whether a folder belongs to a role view's scope
+ * (SPEC §8.3). The route view vocabulary and the on-disk folder roles differ:
+ * Spam is the `junk` role, Starred spans every folder except junk/trash, and All
+ * Mail is the `all` folder when present, otherwise every non-junk/trash folder.
+ * A `folder` view is handled by id and never reaches here.
+ */
+function viewCoversFolder(route: Route, folder: FoldersResponse["folders"][number]): boolean {
+  switch (route.view) {
+    case "inbox":
+    case "sent":
+    case "drafts":
+    case "trash":
+      return folder.role === route.view;
+    case "spam":
+      return folder.role === "junk";
+    case "all":
+      return folder.role === "all" || (folder.role !== "junk" && folder.role !== "trash");
+    case "starred":
+      // A flag view over every folder except junk/trash (SPEC §8.3), so any
+      // non-junk/trash folder change may add or remove a starred message.
+      return folder.role !== "junk" && folder.role !== "trash";
+    case "search":
+      // A search's scope is the query's own; any folder change may reshape the
+      // result set, so it is never assumed unaffected (030).
+      return true;
+    case "folder":
+      return false;
+    case "settings":
+      // A settings screen shows no mail, so no folder change affects it (031).
+      return false;
+  }
+}
+
+/**
+ * folderScopeMatches reports whether a changed-folders set affects the current
+ * route. A folder view compares its resolved id; a role view is affected when
+ * any folder in that view's scope changed.
+ */
+function folderScopeMatches(
+  route: Route,
+  folders: FoldersResponse | null,
+  changed: ReadonlySet<number>,
+): boolean {
+  if (folders === null) {
+    return false;
+  }
+
+  if (route.view === "folder") {
+    const id = resolveFolderId(route.folderName, folders);
+    return id !== undefined && changed.has(id);
+  }
+
+  return folders.folders.some((f) => changed.has(f.id) && viewCoversFolder(route, f));
+}
+
+/**
+ * listMatchesFolder reports whether a changed-folders set affects the visible
+ * list route.
+ */
+function listMatchesFolder(
+  route: Route,
+  folders: FoldersResponse | null,
+  changed: ReadonlySet<number>,
+): boolean {
+  return folderScopeMatches(route, folders, changed);
+}
+
+/**
+ * detailMatchesFolder reports whether a changed-folders set affects the open
+ * conversation's folder scope. Thread-key matches are ORed by the caller; a
+ * folder change in the view's scope also refreshes the open conversation.
+ */
+function detailMatchesFolder(
+  route: Route,
+  folders: FoldersResponse | null,
+  changed: ReadonlySet<number>,
+): boolean {
+  return folderScopeMatches(route, folders, changed);
+}
+
+/** actionDoneLabel returns the success toast text for an action (021). */
+function actionDoneLabel(op: ActionRequest["op"]): string {
+  switch (op) {
+    case "archive":
+      return strings.actions.archived;
+    case "delete":
+      return strings.actions.deleted;
+    case "delete_forever":
+      return strings.actions.deletedForever;
+    case "empty_trash":
+    case "empty_junk":
+      return strings.actions.emptied;
+    case "report_spam":
+      return strings.actions.reportedSpam;
+    case "not_spam":
+      return strings.actions.notSpam;
+    case "star":
+      return strings.actions.starred;
+    case "unstar":
+      return strings.actions.unstarred;
+    case "mark_read":
+      return strings.actions.markedRead;
+    case "mark_unread":
+      return strings.actions.markedUnread;
+    case "move":
+      return strings.actions.moved;
+    default:
+      return strings.actions.moved;
+  }
+}
+
+/** quoteOriginal adapts a detail message + its fetched body to the quote module. */
+function quoteOriginal(m: DetailMessage, html: string): import("../../compose/quote").QuoteOriginal {
+  return {
+    from: m.from,
+    to: m.to,
+    cc: m.cc,
+    subject: m.subject,
+    date: new Date(m.date),
+    html,
+  };
+}

@@ -1,0 +1,23 @@
+{
+  "method": "POST",
+  "path": "/api/drafts/k1/send",
+  "request": {
+    "to": [
+      {
+        "name": "Bob",
+        "addr": "bob@example.test"
+      }
+    ],
+    "subject": "Hello",
+    "body": {
+      "html": "\u003cp\u003eHi\u003c/p\u003e"
+    },
+    "full": true
+  },
+  "status": 200,
+  "content_type": "application/json",
+  "response": {
+    "send_id": "golden-send",
+    "deadline": "2023-11-14T22:13:25Z"
+  }
+}

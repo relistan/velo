@@ -1,0 +1,21 @@
+{
+  "method": "GET",
+  "path": "/api/discover",
+  "request": {
+    "email": "ann@example.com"
+  },
+  "status": 200,
+  "content_type": "application/json",
+  "response": {
+    "imap": {
+      "host": "imaps.example.com",
+      "port": 993,
+      "security": "tls"
+    },
+    "smtp": {
+      "host": "smtp-a.example.com",
+      "port": 465,
+      "security": "tls"
+    }
+  }
+}

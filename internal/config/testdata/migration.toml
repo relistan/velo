@@ -1,0 +1,14 @@
+listen     = "127.0.0.1:8080"
+public_url = "https://mail.example.com"
+
+[imap]
+host     = "imap.example.com"
+security = "tls"
+
+[smtp]
+host     = "smtp.example.com"
+security = "starttls"
+
+[[user_migration]]
+from = "imap.old.example.com:993"
+to   = "imap.example.com:993"

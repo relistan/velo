@@ -1,0 +1,21 @@
+{
+  "method": "PATCH",
+  "path": "/api/settings",
+  "request": {
+    "theme": "dark",
+    "pageSize": 25
+  },
+  "status": 200,
+  "content_type": "application/json",
+  "response": {
+    "signature": "",
+    "senderName": "",
+    "conversationView": true,
+    "density": "default",
+    "pageSize": 25,
+    "undoSendSeconds": 5,
+    "images": "ask",
+    "theme": "dark",
+    "shortcuts": true
+  }
+}

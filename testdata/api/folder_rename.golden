@@ -1,0 +1,20 @@
+{
+  "method": "PATCH",
+  "path": "/api/folders/2",
+  "request": {
+    "name": "Projects",
+    "parent": "1"
+  },
+  "status": 200,
+  "content_type": "application/json",
+  "response": {
+    "folder": {
+      "id": 2,
+      "name": "Archive/Projects",
+      "parentId": 1,
+      "role": null,
+      "total": 0,
+      "unread": 0
+    }
+  }
+}

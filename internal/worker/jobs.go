@@ -1,0 +1,513 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"velo/internal/imapc"
+	"velo/internal/mailbox"
+	"velo/internal/store"
+)
+
+// Folder-mutation sentinels (013). The API classifies these to the endpoint's
+// closed error codes; the underlying imapc/imap error is never forwarded (P2).
+var (
+	// ErrFolderNotEmpty reports a delete refused because the folder holds
+	// messages and force was not requested.
+	ErrFolderNotEmpty = errors.New("worker: folder not empty")
+	// ErrFolderHasChildren reports a delete refused because the folder has
+	// subfolders (§8.2: Velo never attempts a server-side subtree delete).
+	ErrFolderHasChildren = errors.New("worker: folder has children")
+	// ErrFolderExists reports a create/rename refused because the name is taken.
+	ErrFolderExists = errors.New("worker: folder exists")
+	// ErrFolderNotFound reports a rename/delete of a missing folder.
+	ErrFolderNotFound = errors.New("worker: folder not found")
+	// ErrMailServer reports any other mail-server refusal or transport failure.
+	ErrMailServer = errors.New("worker: mail server error")
+	// ErrNoWorker reports a folder mutation submitted with no worker to run it.
+	ErrNoWorker = errors.New("worker: no worker for user")
+	// ErrMessageNotFound reports an on-open body fetch for a message id that is
+	// not in this user's cache (016).
+	ErrMessageNotFound = errors.New("worker: message not found")
+	// ErrMessageGone reports an on-open fetch whose message vanished from the
+	// server between the cache lookup and the fetch (016).
+	ErrMessageGone = errors.New("worker: message is no longer on the server")
+	// ErrBodyTooLarge reports a raw message above the 2 MiB store cap (016,
+	// SPEC §9.4) that also has no text part to reduce to.
+	ErrBodyTooLarge = errors.New("worker: message is too large to cache")
+	// ErrAttachmentTooLarge reports a part or whole-message fetch above the
+	// configured attachment cap (017).
+	ErrAttachmentTooLarge = errors.New("worker: attachment is too large")
+)
+
+// JobKind is the kind of folder mutation a job carries (013, plan §2.4).
+type JobKind int
+
+// The folder-mutation kinds.
+const (
+	// JobCreate makes a folder with Name.
+	JobCreate JobKind = iota
+	// JobRename renames folder ID to Name.
+	JobRename
+	// JobDelete removes folder ID; Force lets it hold messages.
+	JobDelete
+	// JobFetchBody fetches MessageID's raw message on the foreground lane and
+	// stores it deflated (016, SPEC §9.4).
+	JobFetchBody
+	// JobFetchPart fetches one MIME part's bytes (or the whole message when Part
+	// is empty) and returns them on the reply (017).
+	JobFetchPart
+	// JobMarkRead adds \Seen to the conversation's unread message rows (018).
+	JobMarkRead
+	// JobAction plans and executes a mailbox action on the foreground lane,
+	// writes the cache optimistically and mints an action id (021, SPEC §8.4).
+	JobAction
+	// JobUndo runs a previously applied action's inverse within its 30 s window
+	// (021, SPEC §8.5).
+	JobUndo
+	// JobDraftSave appends a compose state to Drafts and replaces the copy it
+	// supersedes (024, SPEC §12.1).
+	JobDraftSave
+	// JobDraftDiscard deletes a save's own draft copy (024).
+	JobDraftDiscard
+	// JobDraftRead parses one of the user's drafts back into compose state
+	// (024, SPEC §12.1).
+	JobDraftRead
+	// JobSend saves the final draft, builds the two messages and arms the outbox
+	// with an Undo Send deadline (025, SPEC §12.3).
+	JobSend
+	// JobSendUndo cancels an armed send before its deadline (025).
+	JobSendUndo
+	// JobSearch runs a search's server pass: UID SEARCH per folder in scope on
+	// the foreground lane, ingesting and text-storing unknown hits, then
+	// publishing `search_more` (029, SPEC §11.2).
+	JobSearch
+)
+
+// Job is one state-changing folder command routed to a user's worker (013, plan
+// §2.4). The worker runs it on the foreground lease, outside a sync pass, applies
+// the cache change in place and replies on result. The result channel is
+// buffered so the worker never blocks if the caller has gone away.
+type Job struct {
+	Kind JobKind
+	// ID is the folder row id (rename/delete).
+	ID int64
+	// Name is the new folder name (create) or its new full name (rename/move).
+	Name string
+	// Parent is the resolved parent row id for a rename-move (nil means top
+	// level). Setting it on the moved cache row is what makes a move's
+	// parentId correct in the immediate PATCH reply, not only after a sync.
+	Parent *int64
+	// Force lets a delete proceed with messages present.
+	Force bool
+	// MessageID is the cache row id an on-open body fetch targets (016).
+	MessageID int64
+	// Part is the IMAP part path JobFetchPart targets ("1.2"); empty means the
+	// whole raw message (017).
+	Part string
+	// MessageIDs is the conversation's unread cache row ids JobMarkRead targets
+	// (018).
+	MessageIDs []int64
+	// Action is the partly-filled planner request JobAction executes: the API
+	// resolves the selection, the worker fills Folders, Caps and WholeFolder from
+	// its live session (021, plan §2).
+	Action *mailbox.Request
+	// UndoID is the action id JobUndo inverts (021).
+	UndoID string
+	// Draft carries a draft save (JobDraftSave) or the identity a discard
+	// targets (JobDraftDiscard) (024).
+	Draft *DraftSave
+	// DraftClaim is the copy a discard deletes (JobDraftDiscard) (024).
+	DraftClaim DraftIdentity
+	// SendDelay is the Undo Send window a JobSend arms (025, SPEC §12.3).
+	SendDelay time.Duration
+	// SendID is the id JobSendUndo cancels (025).
+	SendID string
+	// SearchQuery is the query text as typed JobSearch re-parses and runs
+	// (029, SPEC §11.2).
+	SearchQuery string
+
+	result chan JobResult
+}
+
+// JobResult is a completed job's reply: the affected folder (create/rename) and
+// the classified error, if any.
+type JobResult struct {
+	Folder store.CachedFolder
+	// Bytes is the part or whole-message payload JobFetchPart returned (017).
+	Bytes []byte
+	// ActionID is the id JobAction minted (021). Undoable reports whether the
+	// action registered an undo entry; the SPA offers Undo only then.
+	ActionID string
+	Undoable bool
+	// Draft is a draft save, discard or parse-back reply (024).
+	Draft *DraftResult
+	// Send is a JobSend/JobSendUndo reply (025); DraftIdentity on an undo is the
+	// draft to reopen.
+	Send          *SendResult
+	DraftIdentity *DraftIdentity
+	Err           error
+}
+
+// newJob builds a job with its reply channel.
+func newJob(kind JobKind) *Job {
+	return &Job{Kind: kind, result: make(chan JobResult, 1)}
+}
+
+// NewJob builds a folder-mutation job for the manager's Submit (013). The reply
+// channel is created here and is internal, so the api package builds jobs only
+// through this constructor.
+func NewJob(kind JobKind) *Job { return newJob(kind) }
+
+// NewFetchBodyJob builds an on-open body-fetch job for messageID (016).
+func NewFetchBodyJob(messageID int64) *Job {
+	j := newJob(JobFetchBody)
+	j.MessageID = messageID
+
+	return j
+}
+
+// NewFetchPartJob builds a part-bytes job for messageID. An empty part means
+// the whole raw message (017).
+func NewFetchPartJob(messageID int64, part string) *Job {
+	j := newJob(JobFetchPart)
+	j.MessageID = messageID
+	j.Part = part
+
+	return j
+}
+
+// NewMarkReadJob builds a mark-read-on-open job for the conversation's unread
+// message row ids (018, plan §2.3).
+func NewMarkReadJob(ids []int64) *Job {
+	j := newJob(JobMarkRead)
+	j.MessageIDs = append([]int64(nil), ids...)
+
+	return j
+}
+
+// NewActionJob builds an optimistic action job around a partly-filled planner
+// request (021). The worker fills the remaining planner fields itself.
+func NewActionJob(req *mailbox.Request) *Job {
+	j := newJob(JobAction)
+	j.Action = req
+
+	return j
+}
+
+// NewUndoJob builds an undo job for a previously minted action id (021).
+func NewUndoJob(actionID string) *Job {
+	j := newJob(JobUndo)
+	j.UndoID = actionID
+
+	return j
+}
+
+// NewDraftSaveJob builds a drafts-save job (024).
+func NewDraftSaveJob(d *DraftSave) *Job {
+	j := newJob(JobDraftSave)
+	j.Draft = d
+
+	return j
+}
+
+// NewDraftDiscardJob builds a drafts-discard job for one copy (024).
+func NewDraftDiscardJob(claim DraftIdentity) *Job {
+	j := newJob(JobDraftDiscard)
+	j.DraftClaim = claim
+
+	return j
+}
+
+// NewDraftReadJob builds a parse-back job for one draft cache row id (024).
+func NewDraftReadJob(messageID int64) *Job {
+	j := newJob(JobDraftRead)
+	j.MessageID = messageID
+
+	return j
+}
+
+// NewSendJob builds a send job: a full save first, then arm the outbox with the
+// user's Undo Send delay (025, SPEC §12.3).
+func NewSendJob(d *DraftSave, delay time.Duration) *Job {
+	j := newJob(JobSend)
+	j.Draft = d
+	j.SendDelay = delay
+
+	return j
+}
+
+// NewSendUndoJob builds an undo-send job for one send id (025).
+func NewSendUndoJob(sendID string) *Job {
+	j := newJob(JobSendUndo)
+	j.SendID = sendID
+
+	return j
+}
+
+// NewSearchJob builds a search server-pass job for the query text as typed
+// (029, SPEC §11.2). The worker re-parses it, so one package owns parsing.
+func NewSearchJob(query string) *Job {
+	j := newJob(JobSearch)
+	j.SearchQuery = query
+
+	return j
+}
+
+// enqueue hands j to the loop and pokes its wake channel. It reports false only
+// when the worker has stopped, so the caller can fail the request rather than
+// block forever (013, plan §3).
+func (w *worker) enqueue(j *Job) bool {
+	select {
+	case w.jobs <- j:
+		select {
+		case w.jobNotify <- struct{}{}:
+		default:
+		}
+
+		return true
+	case <-w.done:
+		return false
+	}
+}
+
+// executeJob runs a job's IMAP command and optional cache effect, returning the
+// classified reply. It never panics: every outcome fills the result channel
+// exactly once (runJob does the reply).
+func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
+	switch j.Kind {
+	case JobCreate:
+		return w.createFolder(ctx, j)
+	case JobRename:
+		return w.renameFolder(ctx, j)
+	case JobDelete:
+		return w.deleteFolder(ctx, j)
+	case JobFetchBody:
+		return w.fetchBody(ctx, j.MessageID)
+	case JobFetchPart:
+		return w.fetchPart(ctx, j.MessageID, j.Part)
+	case JobMarkRead:
+		return w.markRead(ctx, j.MessageIDs)
+	case JobAction:
+		return w.executeAction(ctx, j.Action)
+	case JobUndo:
+		return w.undoAction(ctx, j.UndoID)
+	case JobDraftSave:
+		return w.saveDraft(ctx, j.Draft)
+	case JobDraftDiscard:
+		return w.discardDraft(ctx, j.DraftClaim)
+	case JobDraftRead:
+		return w.readDraft(ctx, j.MessageID)
+	case JobSend:
+		return w.sendDraft(ctx, j.Draft, j.SendDelay)
+	case JobSendUndo:
+		return w.undoSend(j.SendID)
+	case JobSearch:
+		return w.runSearchPass(ctx, j.SearchQuery)
+	default:
+		return JobResult{Err: fmt.Errorf("worker: unknown job kind %d", j.Kind)}
+	}
+}
+
+// withForeground acquires the foreground lane, runs fn on its session and
+// releases (poisoning on a transport failure so the next acquire redials). §7's
+// foreground lane never waits behind background work (SPEC §6.5).
+func (w *worker) withForeground(ctx context.Context, fn func(imapc.Session) error) error {
+	lease, err := w.pool.Acquire(ctx, imapc.RoleForeground)
+	if err != nil {
+		return err
+	}
+
+	defer lease.Release()
+
+	if err := fn(lease.Session()); err != nil {
+		lease.Poison()
+
+		return err
+	}
+
+	return nil
+}
+
+// createFolder issues CREATE, then STATUS + SaveFolder for the empty row (013,
+// plan §2.5). The requested post-mutation sync reconciles roles/counts.
+func (w *worker) createFolder(ctx context.Context, j *Job) JobResult {
+	var counters counterData
+
+	err := w.withForeground(ctx, func(sess imapc.Session) error {
+		if cerr := sess.Create(ctx, j.Name, nil); cerr != nil {
+			return cerr
+		}
+
+		counters = w.folderStatus(ctx, sess, j.Name)
+
+		return nil
+	})
+	if err != nil {
+		return JobResult{Err: classifyFolderError(err)}
+	}
+
+	cf := store.CachedFolder{
+		Name:          j.Name,
+		Delim:         w.delimFor(j.Name),
+		UIDValidity:   counters.uidValidity,
+		UIDNext:       counters.uidNext,
+		HighestModSeq: counters.highestModSeq,
+		Total:         counters.total,
+		Unread:        counters.unread,
+	}
+
+	if parent, _ := mailbox.SplitParent(cf.Name, firstRune(cf.Delim)); parent != "" {
+		if pid, ok := w.folderIDByName(ctx, parent); ok {
+			cf.ParentID = &pid
+		}
+	}
+
+	id, err := w.cache.SaveFolder(ctx, cf)
+	if err != nil {
+		return JobResult{Err: fmt.Errorf("worker: save created folder: %w", err)}
+	}
+
+	stored, err := w.cache.Folder(ctx, id)
+	if err != nil {
+		stored = cf
+		stored.ID = id
+	}
+
+	w.requestSync()
+
+	return JobResult{Folder: stored}
+}
+
+// renameFolder issues RENAME and rewrites the cache in place (013, plan §2.5),
+// leaving messages, threads and counters untouched.
+func (w *worker) renameFolder(ctx context.Context, j *Job) JobResult {
+	f, err := w.cache.Folder(ctx, j.ID)
+	if err != nil {
+		return JobResult{Err: ErrFolderNotFound}
+	}
+
+	err = w.withForeground(ctx, func(sess imapc.Session) error {
+		return sess.Rename(ctx, f.Name, j.Name)
+	})
+	if err != nil {
+		return JobResult{Err: classifyFolderError(err)}
+	}
+
+	if err := w.cache.RenameFolder(ctx, j.ID, f.Name, j.Name, f.Delim, j.Parent); err != nil {
+		return JobResult{Err: fmt.Errorf("worker: rename folder in cache: %w", err)}
+	}
+
+	stored, err := w.cache.Folder(ctx, j.ID)
+	if err != nil {
+		return JobResult{Err: fmt.Errorf("worker: read renamed folder: %w", err)}
+	}
+
+	w.requestSync()
+
+	return JobResult{Folder: stored}
+}
+
+// deleteFolder refuses a non-empty folder (unless force) or a folder with
+// children, then issues DELETE and removes the cache rows (013, §8.2). The store
+// cascade reconciles address counters (012).
+func (w *worker) deleteFolder(ctx context.Context, j *Job) JobResult {
+	f, err := w.cache.Folder(ctx, j.ID)
+	if err != nil {
+		return JobResult{Err: ErrFolderNotFound}
+	}
+
+	children, err := w.cache.CountChildFolders(ctx, j.ID)
+	if err != nil {
+		return JobResult{Err: fmt.Errorf("worker: count child folders: %w", err)}
+	}
+
+	if children > 0 {
+		return JobResult{Err: ErrFolderHasChildren}
+	}
+
+	if !j.Force {
+		messages, merr := w.cache.CountFolderMessages(ctx, j.ID)
+		if merr != nil {
+			return JobResult{Err: fmt.Errorf("worker: count folder messages: %w", merr)}
+		}
+
+		if messages > 0 {
+			return JobResult{Err: ErrFolderNotEmpty}
+		}
+	}
+
+	err = w.withForeground(ctx, func(sess imapc.Session) error {
+		return sess.Delete(ctx, f.Name)
+	})
+	if err != nil {
+		return JobResult{Err: classifyFolderError(err)}
+	}
+
+	if err := w.cache.DeleteFolder(ctx, j.ID); err != nil {
+		return JobResult{Err: fmt.Errorf("worker: delete folder in cache: %w", err)}
+	}
+
+	w.requestSync()
+
+	return JobResult{}
+}
+
+// folderIDByName returns a cached folder's row id by name.
+func (w *worker) folderIDByName(ctx context.Context, name string) (int64, bool) {
+	folders, err := w.cache.Folders(ctx)
+	if err != nil {
+		return 0, false
+	}
+
+	for _, f := range folders {
+		if f.Name == name {
+			return f.ID, true
+		}
+	}
+
+	return 0, false
+}
+
+// delimFor returns the delimiter an existing cached folder uses for its name's
+// hierarchy, or '/' (the common default) when none can be inferred. A created
+// folder's delimiter matches the server's for its siblings.
+func (w *worker) delimFor(_ string) string {
+	folders, err := w.cache.Folders(context.Background())
+	if err != nil {
+		return "/"
+	}
+
+	for _, f := range folders {
+		if f.Delim != "" {
+			return f.Delim
+		}
+	}
+
+	return "/"
+}
+
+// firstRune returns s's first rune, or 0 for an empty string.
+func firstRune(s string) rune {
+	for _, r := range s {
+		return r
+	}
+
+	return 0
+}
+
+// classifyFolderError maps an imapc/cache error to a folder-mutation sentinel.
+func classifyFolderError(err error) error {
+	switch {
+	case errors.Is(err, imapc.ErrFolderExists):
+		return ErrFolderExists
+	case errors.Is(err, imapc.ErrFolderNotFound):
+		return ErrFolderNotFound
+	case errors.Is(err, imapc.ErrAuthFailed):
+		return imapc.ErrAuthFailed
+	default:
+		return ErrMailServer
+	}
+}
