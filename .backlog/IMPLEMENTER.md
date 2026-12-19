@@ -30,6 +30,26 @@ visit is a FIX PASS: read it first and fix every listed blocker in the code it
 names. Do not pick other work. Do not report success while a listed blocker is
 open. In `changes.md`, list each blocker and how you fixed it.
 
+## Time budget
+
+Your stage has a hard wall-clock limit and is killed without a verdict when it
+runs out. Earlier attempts at one phase spent most of it re-reading code before
+the first edit.
+
+- If the tree already holds work for this phase (see above), start with
+  `git diff --stat` and `bash .backlog/check.sh`, then read only the files the
+  diff touches and the step file. Do not survey unrelated code.
+- If the tree is clean, read what the phase touches (as above), then start
+  editing; do not read the whole codebase first.
+- Do not keep re-reading to be sure. Once you know what an issue needs, edit,
+  and read further only to fix a specific failure or to finish a listed issue.
+- Update `.backlog/items/<id>/changes.md` after each issue, not at the end, so a
+  cut-off attempt leaves notes for the next one.
+- For visual phases, run `timeout 600 bash .meadow/shots.sh` as soon as the gate
+  is green, not as a last step.
+- If you are running short of time, call `report_outcome(status='fail')` with a
+  `failure_reason` naming what is left rather than being killed silently.
+
 ## How to work
 
 - Make SMALL, targeted edits. Never rewrite a whole large file in one tool call
