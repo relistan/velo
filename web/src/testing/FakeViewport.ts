@@ -7,11 +7,15 @@ import type { Viewport, ViewportState } from "../app/viewport";
 export class FakeViewport implements Viewport {
   private isNarrow: boolean;
   private isRail: boolean;
+  private viewportWidth: number;
+  private viewportHeight: number;
   private readonly listeners = new Set<(state: ViewportState) => void>();
 
-  constructor(initial: boolean = false, rail: boolean = false) {
+  constructor(initial: boolean = false, rail: boolean = false, width: number = 1440, height: number = 900) {
     this.isNarrow = initial;
     this.isRail = rail && !initial;
+    this.viewportWidth = width;
+    this.viewportHeight = height;
   }
 
   narrow(): boolean {
@@ -20,6 +24,14 @@ export class FakeViewport implements Viewport {
 
   rail(): boolean {
     return this.isRail;
+  }
+
+  width(): number {
+    return this.viewportWidth;
+  }
+
+  height(): number {
+    return this.viewportHeight;
   }
 
   subscribe(onChange: (state: ViewportState) => void): () => void {
@@ -45,6 +57,12 @@ export class FakeViewport implements Viewport {
   setRail(rail: boolean): void {
     this.isRail = rail && !this.isNarrow;
     this.notify();
+  }
+
+  /** setSize resizes the viewport dimensions without changing the breakpoints. */
+  setSize(width: number, height: number): void {
+    this.viewportWidth = width;
+    this.viewportHeight = height;
   }
 
   get listenerCount(): number {

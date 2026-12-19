@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/sha256"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -302,6 +303,30 @@ func (f *fakeWorkers) Submit(
 	}
 }
 
+// Enqueue records the job and runs its scripted executor asynchronously,
+// mirroring the real worker's non-blocking queue for async deletes (velo-e1m).
+func (f *fakeWorkers) Enqueue(
+	_ context.Context, _ int64, j *worker.Job, _ func(context.Context) error,
+) error {
+	f.mu.Lock()
+	f.jobs = append(f.jobs, j)
+	exec := f.exec
+	submitErr := f.submitErr
+	f.mu.Unlock()
+
+	if submitErr != nil {
+		return submitErr
+	}
+
+	if exec == nil {
+		return worker.ErrNoWorker
+	}
+
+	go func() { exec(j) }()
+
+	return nil
+}
+
 // touchedCount returns how many Touch calls were made.
 func (f *fakeWorkers) touchedCount() int {
 	f.mu.Lock()
@@ -330,6 +355,15 @@ func (f *fakeWorkers) ensuredCount() int {
 // cache opened against paths. The caller seeds the cache via the returned
 // *store.Cache before issuing requests.
 func newAPITestServer(t *testing.T, accounts *fakeAccounts, workers *fakeWorkers) (http.Handler, *store.Cache) {
+	t.Helper()
+	return newAPITestServerWithRand(t, accounts, workers, strings.NewReader(strings.Repeat("\x03", 128)))
+}
+
+// newAPITestServerWithRand is newAPITestServer with an explicit random source,
+// used by async actions that mint an action id before dispatching (velo-e1m).
+func newAPITestServerWithRand(
+	t *testing.T, accounts *fakeAccounts, workers *fakeWorkers, rnd io.Reader,
+) (http.Handler, *store.Cache) {
 	t.Helper()
 
 	user := store.User{
@@ -367,6 +401,7 @@ func newAPITestServer(t *testing.T, accounts *fakeAccounts, workers *fakeWorkers
 		Auth:     authFake,
 		Accounts: accounts,
 		Workers:  workers,
+		Rand:     rnd,
 	})
 
 	return h, c

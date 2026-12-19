@@ -13,6 +13,10 @@ export interface Viewport {
   narrow(): boolean;
   /** rail is true below the 1280 px icon-rail breakpoint (and not narrow). */
   rail(): boolean;
+  /** width returns the usable viewport width in CSS pixels. */
+  width(): number;
+  /** height returns the usable viewport height in CSS pixels. */
+  height(): number;
   /**
    * subscribe calls onChange with both breakpoint values whenever either
    * crossing happens; returns an unsubscribe.
@@ -35,7 +39,13 @@ export const railQuery = "(max-width: 1279.98px)";
 /** browserViewport is the real seam, built from `matchMedia`. */
 export function browserViewport(): Viewport {
   if (typeof window.matchMedia !== "function") {
-    return { narrow: () => false, rail: () => false, subscribe: () => () => undefined };
+    return {
+      narrow: () => false,
+      rail: () => false,
+      width: () => (typeof window.innerWidth === "number" ? window.innerWidth : 1024),
+      height: () => (typeof window.innerHeight === "number" ? window.innerHeight : 768),
+      subscribe: () => () => undefined,
+    };
   }
 
   const narrow = window.matchMedia(narrowQuery);
@@ -45,6 +55,8 @@ export function browserViewport(): Viewport {
   return {
     narrow: () => narrow.matches,
     rail: () => state().rail,
+    width: () => window.innerWidth,
+    height: () => window.innerHeight,
     subscribe: (onChange) => {
       // Both queries drive the same state: a window resized across either
       // crossing must update the JS rail/drawer choice (033 B4).

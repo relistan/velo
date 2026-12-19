@@ -30,6 +30,7 @@ import type { ConfirmFn } from "../confirm";
 import type { RandomSource } from "../random";
 import type { Viewport } from "../viewport";
 import { createComposeStore, type ComposeSeed, type ComposeStore } from "../../compose/state";
+import { clampComposeSizeToViewport, type ComposeSize } from "../../compose/resize";
 import { seedForward, seedReply } from "../../compose/seed";
 import { plainCarriage } from "../../compose/plain";
 import type { DetailMessage } from "../api/types";
@@ -457,6 +458,24 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   const compose = signal<ComposeStore | null>(null);
   const inlineReply = signal<ComposeStore | null>(null);
   const inlineReplyThread = signal<string | null>(null);
+  // The last docked-window size chosen this session is the default for new
+  // windows (velo-ql7). It is per-shell UI state, never persisted on the server;
+  // a remembered size is still clamped to the current viewport on open.
+  let rememberedComposeSize: ComposeSize | undefined;
+  const composeViewport = (): { width: number; height: number } => ({
+    width: deps.viewport?.width() ?? 1024,
+    height: deps.viewport?.height() ?? 768,
+  });
+  const composeSize = (): ComposeSize | undefined => {
+    if (rememberedComposeSize === undefined) {
+      return undefined;
+    }
+
+    return clampComposeSizeToViewport(rememberedComposeSize, composeViewport());
+  };
+  const rememberComposeSize = (next: ComposeSize): void => {
+    rememberedComposeSize = clampComposeSizeToViewport(next, composeViewport());
+  };
 
   // composeWindowCap bounds simultaneously docked windows; past it the oldest
   // still-open window is minimized rather than dropped (038 plan §3).
@@ -598,6 +617,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       clock: deps.clock,
       signature: session.value?.settings.signature ?? "",
       onSendAccepted: (res) => acceptSend(store, res),
+      size: composeSize(),
+      viewport: composeViewport(),
+      onResize: rememberComposeSize,
+      onDiscardFailed: (message) => showToast(message, { tone: "error" }),
     });
     addComposeWindow(store);
   };
@@ -632,6 +655,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       clock: deps.clock,
       signature: session.value?.settings.signature ?? "",
       onSendAccepted: (res) => acceptSend(current, res),
+      size: composeSize(),
+      viewport: composeViewport(),
+      onResize: rememberComposeSize,
+      onDiscardFailed: (message) => showToast(message, { tone: "error" }),
     });
     inlineReply.value = current;
     inlineReplyThread.value = route.value.threadKey ?? null;
@@ -659,6 +686,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
     inlineReply.value = null;
     inlineReplyThread.value = null;
+    current.prepareDockedSize();
     addComposeWindow(current);
   };
 
@@ -942,13 +970,18 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         return;
       }
       case "action_failed": {
-        const payload = parseJSON<{ message?: string }>(data);
+        const payload = parseJSON<{ action_id?: string; message?: string }>(data);
+        const message = payload?.message ?? strings.actions.failed;
         // The worker publishes this before the HTTP response reaches the acting
         // tab, so an in-flight action's own failure is toasted by performAction
         // instead; other tabs (or a later event) still get the toast. The
         // refresh runs either way so the screen returns to the truth.
         if (inFlight === 0) {
-          showToast(payload?.message ?? strings.actions.failed, { tone: "error" });
+          showToast(message, { tone: "error" });
+        } else {
+          // Hold it until the reply arrives: a delete answers 200 before the
+          // worker runs, so its failure cannot be replaced by an HTTP error.
+          pendingFailures.push({ id: payload?.action_id ?? "", message });
         }
 
         void refresh();
@@ -1478,6 +1511,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // suppresses the duplicate toast while an action is in flight instead (plan
   // review note). The refresh still runs.
   let inFlight = 0;
+  // pendingFailures holds action_failed events seen while an action is in
+  // flight, so a reply can claim its own error (velo-e1m: an async delete
+  // answers 200, leaving the event as its only failure signal).
+  let pendingFailures: { id: string; message: string }[] = [];
 
   const applyOptimistic = (req: ActionRequest): void => {
     const keys = new Set(req.threads ?? []);
@@ -1492,9 +1529,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       req.op === "empty_junk";
     const starred = req.op === "star" ? true : req.op === "unstar" ? false : undefined;
     const unread = req.op === "mark_unread" ? true : req.op === "mark_read" ? false : undefined;
+    const empties = req.op === "empty_trash" || req.op === "empty_junk";
 
-    const matchesThread = (key: string): boolean => keys.has(key);
-    const matchesMessage = (id: number, threadKey: string): boolean => ids.has(id) || keys.has(threadKey);
+    const matchesThread = (key: string): boolean => empties || keys.has(key);
+    const matchesMessage = (id: number, threadKey: string): boolean => empties || ids.has(id) || keys.has(threadKey);
 
     const list = listState.value;
     if (list.kind === "ready") {
@@ -1545,15 +1583,80 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
   };
 
+  const isDeleteAction = (op: ActionKind): boolean =>
+    op === "delete" || op === "delete_forever" || op === "empty_trash" || op === "empty_junk";
+
+  // deleteSnapshot captures the pre-delete screen so a failed delete can put
+  // the row and an open conversation back immediately (velo-e1m). It also keeps
+  // the page cache in step: returning from a conversation reads the cached list,
+  // so a deleted row must leave both the visible list and the cache.
+  const applyOptimisticDelete = (
+    req: ActionRequest,
+  ): {
+    list: ListState;
+    detail: DetailState;
+    active: number;
+    selection: ReadonlySet<string>;
+    cache: Map<string, ThreadsResponse>;
+  } => {
+    const snapshot = {
+      list: listState.value,
+      detail: detailState.value,
+      active: activeIndex.value,
+      selection: selection.value,
+      cache: new Map(cache),
+    };
+
+    applyOptimistic(req);
+
+    // Drop the deleted rows from cached list pages too, so Back is instant and
+    // does not resurrect what the optimistic removal just hid. An empty action
+    // applies to the current role view only, never to every cached page.
+    for (const [key, response] of cache) {
+      if ((req.op === "empty_trash" || req.op === "empty_junk") && !key.startsWith(`${req.view}|`)) {
+        continue;
+      }
+
+      const items = response.items.filter((item) => {
+        if (req.op === "empty_trash" || req.op === "empty_junk") {
+          return false;
+        }
+
+        if ("key" in item) {
+          return !(req.threads ?? []).includes(item.key);
+        }
+
+        return !(req.messages ?? []).includes(item.id) && !(req.threads ?? []).includes(item.threadKey);
+      });
+      if (items.length !== response.items.length) {
+        setCache(key, { ...response, total: Math.max(0, response.total - (response.items.length - items.length)), items });
+      }
+    }
+
+    if (route.value.threadKey !== undefined) {
+      backToList();
+    }
+
+    return snapshot;
+  };
+
   const performAction = async (req: ActionRequest): Promise<void> => {
     cancelPrefetch();
     endDrag();
-    applyOptimistic(req);
+    const deleteSnapshot = isDeleteAction(req.op) ? applyOptimisticDelete(req) : undefined;
+    if (deleteSnapshot === undefined) {
+      applyOptimistic(req);
+    }
     inFlight++;
 
     try {
       const reply = await deps.api.performAction(req);
-      if (reply.undoable) {
+      const failed = takePendingFailure(reply.action_id);
+      if (failed !== null) {
+        // A worker failure settled before the reply (an async delete answers
+        // 200), so the event is this action's outcome, not a second report.
+        showToast(failed, { tone: "error" });
+      } else if (reply.undoable) {
         showToast(actionDoneLabel(req.op), { undo: () => void undoAction(reply.action_id) });
       }
     } catch (err) {
@@ -1563,13 +1666,65 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         return;
       }
 
-      // Never restore the pre-action snapshot: the plan may have partially
-      // executed. Refetch and render the server's truth (P1).
-      await refresh();
+      // The HTTP outcome names the failure: drop the worker's duplicate event.
+      takePendingFailure("");
+
+      if (deleteSnapshot !== undefined) {
+        // A delete failure restores the rows and any open conversation at once,
+        // then refreshes the server's truth in the background (velo-e1m).
+        listState.value = deleteSnapshot.list;
+        detailState.value = deleteSnapshot.detail;
+        activeIndex.value = deleteSnapshot.active;
+        selection.value = deleteSnapshot.selection;
+        cache.clear();
+        for (const [key, value] of deleteSnapshot.cache) {
+          cache.set(key, value);
+        }
+        void refresh();
+      } else {
+        await refresh();
+      }
       showToast(apiErr.message ?? strings.actions.failed, { tone: "error" });
     } finally {
-      inFlight--;
+      finishInFlight();
     }
+  };
+
+  // finishInFlight settles the in-flight count and reports any worker failure
+  // that no reply claimed (a failure for another tab, or one that arrived after
+  // its reply was already gone).
+  const finishInFlight = (): void => {
+    inFlight--;
+    if (inFlight > 0 || pendingFailures.length === 0) {
+      return;
+    }
+
+    const leftovers = pendingFailures;
+    pendingFailures = [];
+    for (const failure of leftovers) {
+      showToast(failure.message, { tone: "error" });
+    }
+  };
+
+  // takePendingFailure claims the pending action_failed event for a reply. An
+  // empty id claims the newest (an HTTP error has no id to match); it returns
+  // null when nothing is waiting.
+  const takePendingFailure = (actionID: string): string | null => {
+    if (pendingFailures.length === 0) {
+      return null;
+    }
+
+    const index =
+      actionID === ""
+        ? pendingFailures.length - 1
+        : pendingFailures.findIndex((failure) => failure.id === actionID);
+    if (index < 0) {
+      return null;
+    }
+
+    const [failure] = pendingFailures.splice(index, 1);
+
+    return failure?.message ?? null;
   };
 
   const undoAction = async (id: string): Promise<void> => {
@@ -1586,7 +1741,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       const apiErr = err as Partial<ApiError>;
       showToast(apiErr.message ?? strings.actions.undoFailed, { tone: "error" });
     } finally {
-      inFlight--;
+      finishInFlight();
     }
 
     await refresh();

@@ -2,11 +2,13 @@ import type { JSX } from "preact";
 import { useRef, useState } from "preact/hooks";
 import type { ApiClient, DraftAttachment } from "../app/api/types";
 import type { Clock } from "../app/clock";
+import { useDeps } from "../app/deps";
 import { strings } from "../app/strings";
 import { attachmentSize } from "../app/message/attachments";
 import { Icon, type IconName } from "../design/IconSprite";
 import { ComposeEditor, type EditorCommand } from "./Editor";
 import { RecipientRow } from "./RecipientRow";
+import { clampComposeSize, composeKeyboardDelta, resizeComposeSize, type ComposeSize } from "./resize";
 import type { ComposeStore } from "./state";
 import "./compose.css";
 
@@ -62,9 +64,11 @@ const formatLinks: readonly FormatCommand[] = [
 ];
 
 export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, inline = false, onPopOut, onCloseInline }: ComposeWindowProps): JSX.Element | null {
+  const deps = useDeps();
   const [invalidField, setInvalidField] = useState<string | null>(null);
   const runRef = useRef<((command: EditorCommand, value?: string) => void) | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const resizeStart = useRef<{ pointerId: number; start: ComposeSize; x: number; y: number } | null>(null);
 
   if (!store.open.value) {
     return null;
@@ -123,6 +127,64 @@ export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, in
     });
   };
 
+  const viewportSize = (): { width: number; height: number } => ({
+    width: deps.viewport.width(),
+    height: deps.viewport.height(),
+  });
+
+  const onResizePointerDown = (ev: PointerEvent): void => {
+    if (ev.button !== 0 || inline || store.fullscreen.value || store.minimized.value) {
+      return;
+    }
+
+    ev.preventDefault();
+    const el = ev.currentTarget as HTMLElement;
+    resizeStart.current = {
+      pointerId: ev.pointerId,
+      start: { ...store.size.value },
+      x: ev.clientX,
+      y: ev.clientY,
+    };
+    el.setPointerCapture?.(ev.pointerId);
+  };
+
+  const onResizePointerMove = (ev: PointerEvent): void => {
+    const gesture = resizeStart.current;
+    if (gesture === null || gesture.pointerId !== ev.pointerId) {
+      return;
+    }
+
+    ev.preventDefault();
+    const next = resizeComposeSize(
+      gesture.start,
+      gesture.x - ev.clientX,
+      gesture.y - ev.clientY,
+      viewportSize(),
+    );
+    store.setSize(next);
+  };
+
+  const endResize = (ev: PointerEvent): void => {
+    const gesture = resizeStart.current;
+    if (gesture === null || gesture.pointerId !== ev.pointerId) {
+      return;
+    }
+
+    resizeStart.current = null;
+    (ev.currentTarget as HTMLElement).releasePointerCapture?.(ev.pointerId);
+  };
+
+  const onResizeKeyDown = (ev: KeyboardEvent): void => {
+    const delta = composeKeyboardDelta(ev.key);
+    if (delta === null || inline || store.fullscreen.value || store.minimized.value) {
+      return;
+    }
+
+    ev.preventDefault();
+    ev.stopPropagation();
+    store.setSize(resizeComposeSize(store.size.value, delta.dx, delta.dy, viewportSize()));
+  };
+
   const className = [
     inline ? "compose compose--inline" : "compose",
     store.fullscreen.value && !inline ? "compose--fullscreen" : "",
@@ -137,7 +199,12 @@ export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, in
       // The dock offset travels as a custom property so the full-screen and
       // small-screen rules can still control `right` without an inline style
       // outranking them (038 review B1).
-      style={{ "--compose-offset": `${stackIndex * 548}px`, zIndex: 50 + stackIndex }}
+      style={{
+        "--compose-offset": `${stackIndex * 548}px`,
+        "--compose-width": `${clampComposeSize(store.size.value, viewportSize()).width}px`,
+        "--compose-height": `${clampComposeSize(store.size.value, viewportSize()).height}px`,
+        zIndex: 50 + stackIndex,
+      }}
       aria-label={store.title.value}
       onKeyDown={onKeyDown}
       onPaste={onPaste}
@@ -147,6 +214,23 @@ export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, in
         addFiles((ev as DragEvent).dataTransfer?.files ?? null);
       }}
     >
+      {!inline && !store.fullscreen.value && !store.minimized.value ? (
+        <div
+          class="compose__resize"
+          role="separator"
+          aria-label={strings.compose.resize}
+          aria-orientation="vertical"
+          aria-valuemin={360}
+          aria-valuemax={Math.max(360, viewportSize().width - 32)}
+          aria-valuenow={store.size.value.width}
+          tabIndex={0}
+          onPointerDown={onResizePointerDown}
+          onPointerMove={onResizePointerMove}
+          onPointerUp={endResize}
+          onPointerCancel={endResize}
+          onKeyDown={onResizeKeyDown}
+        />
+      ) : null}
       <header class="compose__titlebar">
         <h2 class="compose__title">{store.title.value}</h2>
         <div class="compose__window-controls">

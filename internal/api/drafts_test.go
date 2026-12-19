@@ -6,14 +6,17 @@ import (
 	"errors"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"net/mail"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"velo/internal/compose"
 	"velo/internal/store"
+	"velo/internal/testsupport"
 	"velo/internal/worker"
 )
 
@@ -498,12 +501,17 @@ func TestDraftParseReturnsComposeState(t *testing.T) {
 func TestDraftDiscard(t *testing.T) {
 	t.Parallel()
 
-	var seen worker.DraftIdentity
+	seenCh := make(chan worker.DraftIdentity, 1)
+	block := make(chan struct{})
+	var release sync.Once
+	releaseBlock := func() { release.Do(func() { close(block) }) }
+	t.Cleanup(releaseBlock)
 
 	h := draftServer(t, draftTestAccounts(t), draftExec(
 		func(*worker.DraftSave) worker.JobResult { return worker.JobResult{} },
 		func(claim worker.DraftIdentity) worker.JobResult {
-			seen = claim
+			<-block
+			seenCh <- claim
 
 			return worker.JobResult{Draft: &worker.DraftResult{}}
 		},
@@ -512,10 +520,20 @@ func TestDraftDiscard(t *testing.T) {
 
 	body := encodeJSON(t, map[string]any{"uid": 12, "uidValidity": 34, "messageId": "draft@example.test"})
 
-	rec := authedRequest(t, h, http.MethodDelete, "/api/drafts/k1", body, mutationHeaders())
+	// The response must arrive while the worker is still blocked on the delete;
+	// a synchronous regression fails the Await deadline instead of hanging.
+	recCh := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recCh <- authedRequest(t, h, http.MethodDelete, "/api/drafts/k1", body, mutationHeaders())
+	}()
+
+	rec := testsupport.Await(t, recCh, testsupport.DefaultTimeout)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204; body = %s", rec.Code, rec.Body.String())
 	}
+
+	releaseBlock()
+	seen := testsupport.Await(t, seenCh, testsupport.DefaultTimeout)
 
 	if seen.UID != 12 || seen.UIDValidity != 34 || seen.MessageID != "draft@example.test" {
 		t.Errorf("discard claim = %+v", seen)
@@ -612,7 +630,6 @@ func TestDraftSaveNormalizesReplaceMessageID(t *testing.T) {
 	t.Parallel()
 
 	var seen worker.DraftIdentity
-
 	h := draftServer(t, draftTestAccounts(t), draftExec(
 		func(d *worker.DraftSave) worker.JobResult {
 			seen = d.Replace

@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/preact";
+import { fireEvent, screen, waitFor } from "@testing-library/preact";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { render } from "@testing-library/preact";
@@ -50,8 +50,13 @@ function deps(api: FakeApi, clock: FakeClock): Deps {
 
 function renderWindow(seed: ComposeSeed = { mode: "new" }, api = new FakeApi(), stackIndex?: number) {
   const clock = new FakeClock();
-  const store = createComposeStore(seed, { api, clock, random: new FakeRandom() });
   const d = deps(api, clock);
+  const store = createComposeStore(seed, {
+    api,
+    clock,
+    random: new FakeRandom(),
+    viewport: { width: d.viewport.width(), height: d.viewport.height() },
+  });
 
   const { unmount } = render(
     <DepsContext.Provider value={d}>
@@ -76,6 +81,64 @@ describe("ComposeWindow", () => {
     await user.click(screen.getByRole("button", { name: strings.compose.fullscreen }));
     expect(section.classList.contains("compose--fullscreen")).toBe(true);
     expect(section.style.right).toBe("");
+  });
+
+  it("resizes from the keyboard and clamps to the viewport minimum", () => {
+    const { store } = renderWindow({ mode: "new" });
+    const handle = screen.getByRole("separator", { name: strings.compose.resize });
+    const before = store.size.value;
+
+    fireEvent.keyDown(handle, { key: "ArrowLeft" });
+    expect(store.size.value.width).toBe(before.width + 16);
+
+    for (let i = 0; i < 20; i++) {
+      fireEvent.keyDown(handle, { key: "ArrowDown" });
+    }
+
+    expect(store.size.value.height).toBe(320);
+  });
+
+  it("resizes by pointer drag and clamps inside the viewport", () => {
+    const { store } = renderWindow({ mode: "new" });
+    const handle = screen.getByRole("separator", { name: strings.compose.resize });
+    const before = store.size.value;
+
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 50, clientY: 60 });
+
+    expect(store.size.value).toEqual({ width: before.width + 50, height: before.height + 40 });
+
+    fireEvent.pointerUp(handle, { pointerId: 1, clientX: 50, clientY: 60 });
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 0, clientY: 0 });
+    expect(store.size.value).toEqual({ width: before.width + 50, height: before.height + 40 });
+  });
+
+  it("updates the window custom properties and keeps the editor flexible", () => {
+    renderWindow({ mode: "new" });
+    const handle = screen.getByRole("separator", { name: strings.compose.resize });
+    fireEvent.keyDown(handle, { key: "ArrowLeft" });
+
+    const section = document.querySelector("section.compose") as HTMLElement;
+    expect(section.style.getPropertyValue("--compose-width")).toBe("576px");
+    expect(section.style.getPropertyValue("--compose-height")).toBe("640px");
+  });
+
+  it("clamps a remembered size when opening in a smaller viewport and remembers resizes", () => {
+    const api = new FakeApi();
+    const clock = new FakeClock();
+    const viewport = new FakeViewport(false, false, 600, 500);
+    const store = createComposeStore(
+      { mode: "new" },
+      {
+        api,
+        clock,
+        random: new FakeRandom(),
+        size: { width: 900, height: 700 },
+        viewport: { width: viewport.width(), height: viewport.height() },
+      },
+    );
+
+    expect(store.size.value).toEqual({ width: 568, height: 400 });
   });
 
   it("shows the window controls and the To/Subject fields by role and name", () => {

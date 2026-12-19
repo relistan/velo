@@ -147,6 +147,10 @@ export class FakeApi implements ApiClient {
   private folderError: ApiError | null = null;
   /** The next action failure (null: succeed); undo uses the same hook. */
   private actionError: ApiError | null = null;
+  /** An optional gate that holds performAction calls for concurrency tests. */
+  private actionGate: Promise<void> | null = null;
+  private releaseActionGate: (() => void) | null = null;
+  private actionHoldCount = 0;
   /** The scripted action reply; defaults to a fixed undoable id. */
   private actionReply: ActionResponse = { action_id: "action-1", undoable: true };
 
@@ -451,8 +455,37 @@ export class FakeApi implements ApiClient {
     return this;
   }
 
+  /** holdActions makes every following performAction wait for releaseActions. */
+  holdActions(): this {
+    this.actionGate = new Promise<void>((resolve) => {
+      this.releaseActionGate = resolve;
+    });
+    return this;
+  }
+
+  /** releaseActions releases every performAction held by holdActions. */
+  releaseActions(): void {
+    this.releaseActionGate?.();
+    this.actionGate = null;
+    this.releaseActionGate = null;
+  }
+
+  /** heldActionCount is how many performAction calls wait on the gate. */
+  get heldActionCount(): number {
+    return this.actionHoldCount;
+  }
+
   async performAction(request: ActionRequest): Promise<ActionResponse> {
     this.calls.push({ kind: "performAction", request });
+
+    if (this.actionGate !== null) {
+      this.actionHoldCount++;
+      try {
+        await this.actionGate;
+      } finally {
+        this.actionHoldCount--;
+      }
+    }
 
     if (this.actionError !== null) {
       throw this.actionError;

@@ -114,6 +114,10 @@ type Job struct {
 	// resolves the selection, the worker fills Folders, Caps and WholeFolder from
 	// its live session (021, plan §2).
 	Action *mailbox.Request
+	// ActionID is an optional id the API minted before dispatching an async
+	// action, so the response and the worker's undo registry use the same id
+	// (velo-e1m). Empty lets the worker mint one synchronously.
+	ActionID string
 	// UndoID is the action id JobUndo inverts (021).
 	UndoID string
 	// Draft carries a draft save (JobDraftSave) or the identity a discard
@@ -193,6 +197,16 @@ func NewMarkReadJob(ids []int64) *Job {
 func NewActionJob(req *mailbox.Request) *Job {
 	j := newJob(JobAction)
 	j.Action = req
+
+	return j
+}
+
+// NewActionJobWithID builds an optimistic action job whose id was minted by the
+// API before an asynchronous response was sent (velo-e1m). The worker registers
+// any undo entry under that same id.
+func NewActionJobWithID(req *mailbox.Request, actionID string) *Job {
+	j := NewActionJob(req)
+	j.ActionID = actionID
 
 	return j
 }
@@ -291,7 +305,7 @@ func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
 	case JobMarkRead:
 		return w.markRead(ctx, j.MessageIDs)
 	case JobAction:
-		return w.executeAction(ctx, j.Action)
+		return w.executeAction(ctx, j.Action, j.ActionID)
 	case JobUndo:
 		return w.undoAction(ctx, j.UndoID)
 	case JobDraftSave:

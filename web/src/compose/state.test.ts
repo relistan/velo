@@ -207,14 +207,20 @@ describe("createComposeStore", () => {
     expect(store.open.value).toBe(false);
   });
 
-  it("keeps the window open when a discard fails", async () => {
+  it("closes immediately and reports a failed background discard", async () => {
     const api = new FakeApi().onDeleteDraftError({ status: 502, code: "discard_failed", message: "Couldn't discard." });
-    const store = createComposeStore({ mode: "new" }, { api, clock: new FakeClock(), random: new FakeRandom() });
+    const failures: string[] = [];
+    const store = createComposeStore(
+      { mode: "new" },
+      { api, clock: new FakeClock(), random: new FakeRandom(), onDiscardFailed: (message) => failures.push(message) },
+    );
 
     await store.save(true);
-    expect(await store.discard()).toBe(false);
-    expect(store.open.value).toBe(true);
-    expect(store.error.value).toBe("Couldn't discard.");
+    expect(await store.discard()).toBe(true);
+    expect(store.open.value).toBe(false);
+
+    await Promise.resolve();
+    expect(failures).toEqual(["Couldn't discard."]);
   });
 
   it("reuses the server Message-ID across saves", async () => {

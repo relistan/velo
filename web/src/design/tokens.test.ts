@@ -504,4 +504,15 @@ describe("tokens: every referenced custom property is defined", () => {
     expect(referencedIn(compose).has("--color-surface")).toBe(true);
     expect(referencedIn(compose).has("--color-accent")).toBe(true);
   });
+
+  it("the inline reply is not pinned to the docked window's fixed height (velo-ql7)", () => {
+    // The docked window sizes from the remembered width/height; an inline reply
+    // must keep sizing to its content or the reply card overflows the thread.
+    const compose = sheet("compose/compose.css");
+    const inline = rulesIn(compose).find((rule) => rule.selector === ".compose.compose--inline");
+    expect(inline, ".compose.compose--inline rule").toBeTruthy();
+    const props = properties(inline!.body);
+    expect(props.get("height")).toBe("auto");
+    expect(props.get("width")).toBe("auto");
+  });
 });

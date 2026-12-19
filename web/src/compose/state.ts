@@ -21,6 +21,7 @@ import type {
 import type { Clock } from "../app/clock";
 import { hexToken, type RandomSource } from "../app/random";
 import { strings } from "../app/strings";
+import { clampComposeSize, composeDefaultSize, type ComposeSize, type ComposeViewport } from "./resize";
 
 /** autosaveDelay is the quiet period before an autosave fires (SPEC §12.1). */
 export const autosaveDelay = 2_000;
@@ -62,6 +63,14 @@ export interface ComposeDeps {
   readonly signature?: string;
   /** onSendAccepted runs after a successful send, with the armed send id (027). */
   readonly onSendAccepted?: (res: SendResponse) => void;
+  /** size is the session's remembered docked-window size (velo-ql7). */
+  readonly size?: Partial<ComposeSize>;
+  /** viewport bounds the window so a remembered size clamps on open. */
+  readonly viewport?: ComposeViewport;
+  /** onResize remembers a new docked-window size for the session. */
+  readonly onResize?: (size: ComposeSize) => void;
+  /** onDiscardFailed reports a failed background draft delete (velo-e1m). */
+  readonly onDiscardFailed?: (message: string) => void;
 }
 
 /** ComposeStore is one compose window's state and behaviour. */
@@ -90,6 +99,8 @@ export interface ComposeStore {
   readonly attachmentNotice: Signal<boolean>;
   /** conflictNotice is shown after a save reports the draft changed elsewhere. */
   readonly conflictNotice: Signal<boolean>;
+  /** size is the current docked window geometry; inline replies ignore it. */
+  readonly size: Signal<ComposeSize>;
   /** title is the window title: "New Message" or the subject. */
   readonly title: Signal<string>;
   /** setBody records the editor's current HTML. */
@@ -136,6 +147,10 @@ export interface ComposeStore {
   minimize(): Promise<void>;
   /** toggleFullscreen expands or restores the docked window. */
   toggleFullscreen(): void;
+  /** setSize stores a user resize and updates the session default. */
+  setSize(size: ComposeSize): void;
+  /** prepareDockedSize applies the remembered docked size after an inline pop-out. */
+  prepareDockedSize(): void;
   /** close full-saves and closes the window. */
   close(): Promise<void>;
 }
@@ -215,6 +230,9 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
   const omittedAttachments = signal<boolean>(seed.omittedAttachments === true);
   const attachmentNotice = signal<boolean>(false);
   const conflictNotice = signal<boolean>(false);
+  const viewport: ComposeViewport = deps.viewport ?? { width: 1440, height: 900 };
+  const initialSize = clampComposeSize(deps.size ?? composeDefaultSize, viewport);
+  const size = signal<ComposeSize>(initialSize);
 
   // The server returns an identity on the first save; later saves reuse its
   // Message-ID and supersede its copy (the client-held identity 024 designed).
@@ -308,6 +326,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
     omittedAttachments,
     attachmentNotice,
     conflictNotice,
+    size,
     title,
     setBody: (value) => {
       html.value = value;
@@ -424,22 +443,19 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       }
     },
     discard: async () => {
-      // DELETE /api/drafts/{key} targets the server copy this window saved. A
-      // never-saved draft has no identity, so deleting is a local no-op.
-      try {
-        if (replace !== undefined) {
-          await deps.api.deleteDraft(draftKey, replace);
-        }
+      // The window closes immediately (velo-e1m); the server delete continues
+      // in the background and reports a failure through the shell's toast path.
+      const identity = replace;
+      open.value = false;
+      cancelAutosave();
 
-        open.value = false;
-        cancelAutosave();
-
-        return true;
-      } catch (err) {
-        error.value = messageOf(err, strings.compose.discardFailed);
-
-        return false;
+      if (identity !== undefined) {
+        void deps.api.deleteDraft(draftKey, identity).catch((err: unknown) => {
+          deps.onDiscardFailed?.(messageOf(err, strings.compose.discardFailed));
+        });
       }
+
+      return true;
     },
     minimize: async () => {
       await store.save(true);
@@ -447,6 +463,11 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
     },
     toggleFullscreen: () => {
       fullscreen.value = !fullscreen.value;
+    },
+    setSize: (next) => {
+      const clamped = clampComposeSize(next, viewport);
+      size.value = clamped;
+      deps.onResize?.(clamped);
     },
     close: async () => {
       cancelAutosave();
@@ -478,6 +499,13 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       // disposed, so Undo Send can reopen it and keep autosaving (027 B1).
       disposed = true;
       cancelAutosave();
+    },
+    prepareDockedSize: () => {
+      // The inline reply auto-sizes; when it pops out it takes the session's
+      // remembered docked size (velo-ql7). The store's original viewport bounds
+      // it so a smaller viewport never receives an oversized window.
+      size.value = clampComposeSize(deps.size ?? composeDefaultSize, viewport);
+      deps.onResize?.(size.value);
     },
   };
 

@@ -52,12 +52,15 @@ type undoEntry struct {
 // executeAction plans req against the live session, applies the cache change,
 // runs the ops and returns the minted action id (021). Undoable reports whether
 // an undo entry was registered.
-func (w *worker) executeAction(ctx context.Context, req *mailbox.Request) JobResult {
+func (w *worker) executeAction(ctx context.Context, req *mailbox.Request, suppliedID string) JobResult {
 	if req == nil {
 		return JobResult{Err: ErrInvalidAction}
 	}
 
-	actionID := w.mintActionID()
+	actionID := suppliedID
+	if actionID == "" {
+		actionID = w.mintActionID()
+	}
 
 	var result JobResult
 
@@ -65,6 +68,15 @@ func (w *worker) executeAction(ctx context.Context, req *mailbox.Request) JobRes
 		return w.runAction(ctx, sess, actionID, req, &result)
 	})
 	if err != nil {
+		// The operation failed after any cache reconciliation runAction did.
+		// Publish after reconciling so the SPA refreshes server truth (P1); for
+		// an async delete the HTTP response has already gone out, so this event
+		// is the only failure signal (velo-e1m).
+		w.publish(events.Event{Name: events.NameActionFailed, Data: events.ActionFailed{
+			ActionID: actionID,
+			Message:  actionFailedMessage,
+		}})
+
 		if errors.Is(err, ErrInvalidAction) || errors.Is(err, mailbox.ErrCannotCreateArchive) ||
 			errors.Is(err, mailbox.ErrNoDestination) {
 			return JobResult{ActionID: actionID, Err: err}
@@ -128,10 +140,6 @@ func (w *worker) runAction(
 		// every pending marker, then surface the failure (P1).
 		w.reconcileAfterFailure(ctx, sess, req, finalized)
 		_ = w.cache.ClearPending(ctx, pendingIDs)
-		w.publish(events.Event{Name: events.NameActionFailed, Data: events.ActionFailed{
-			ActionID: actionID,
-			Message:  actionFailedMessage,
-		}})
 
 		return err
 	}

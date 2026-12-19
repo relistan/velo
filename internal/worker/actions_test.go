@@ -335,6 +335,141 @@ func TestActionDeleteForeverExpungesExactly(t *testing.T) {
 	}
 }
 
+// TestActionDeleteMovesToTrashAndSuppliedIDRegisters proves the async delete
+// path's pre-minted action id is the one registered for Undo, the message moves
+// to Trash on the server and in the cache, and the undo restores it (velo-e1m).
+func TestActionDeleteMovesToTrashAndSuppliedIDRegisters(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX", "\\Inbox")
+	h.mail.SeedFolder("Trash", "\\Trash")
+	h.mail.Append("INBOX", rawMessage("<x1@test>", "One", "", ""))
+	h.start()
+
+	req := h.actionRequest(mailbox.ActionDelete, "INBOX")
+	res, err := h.mgr.Submit(context.Background(), h.userID, NewActionJobWithID(req, "api-minted-id"), func(ctx context.Context) error {
+		return h.mgr.Ensure(ctx, h.params())
+	})
+	if err != nil {
+		t.Fatalf("Submit(delete): %v", err)
+	}
+
+	if res.Err != nil {
+		t.Fatalf("delete error = %v", res.Err)
+	}
+
+	if res.ActionID != "api-minted-id" {
+		t.Errorf("ActionID = %q, want the API-minted id", res.ActionID)
+	}
+
+	if !res.Undoable {
+		t.Error("delete should be undoable")
+	}
+
+	if got := serverUIDs(t, h.mail, "INBOX"); len(got) != 0 {
+		t.Errorf("INBOX still has %v on the server", got)
+	}
+
+	if got := serverUIDs(t, h.mail, "Trash"); len(got) != 1 {
+		t.Errorf("Trash has %v on the server, want one", got)
+	}
+
+	if msgs := h.cacheMessages("INBOX"); len(msgs) != 0 {
+		t.Errorf("cache INBOX has %d rows, want 0", len(msgs))
+	}
+
+	trashed := h.cacheMessages("Trash")
+	if len(trashed) != 1 {
+		t.Fatalf("cache Trash has %d rows, want 1", len(trashed))
+	}
+
+	if trashed[0].Pending != "" {
+		t.Errorf("trashed row pending = %q, want empty", trashed[0].Pending)
+	}
+
+	undo, err := h.mgr.Submit(context.Background(), h.userID, NewUndoJob("api-minted-id"), func(ctx context.Context) error {
+		return h.mgr.Ensure(ctx, h.params())
+	})
+	if err != nil {
+		t.Fatalf("Submit(undo): %v", err)
+	}
+
+	if undo.Err != nil {
+		t.Fatalf("undo error = %v", undo.Err)
+	}
+
+	if got := serverUIDs(t, h.mail, "INBOX"); len(got) != 1 {
+		t.Errorf("INBOX has %v after undo, want one", got)
+	}
+}
+
+// TestEnqueueReturnsWhileForegroundIsHeld proves Manager.Enqueue records the
+// intent and returns without waiting for the IMAP round-trip: the worker is
+// blocked on the held foreground lane when Enqueue answers, and once the lane
+// frees the delete applies and its supplied id is undoable (velo-e1m).
+func TestEnqueueReturnsWhileForegroundIsHeld(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX", "\\Inbox")
+	h.mail.SeedFolder("Trash", "\\Trash")
+	h.mail.Append("INBOX", rawMessage("<q1@test>", "One", "", ""))
+	h.start()
+
+	w := h.mgr.lookup(h.userID)
+	if w == nil || w.pool == nil {
+		t.Fatal("worker pool not built after start")
+	}
+
+	lease, err := w.pool.Acquire(context.Background(), imapc.RoleForeground)
+	if err != nil {
+		t.Fatalf("Acquire(foreground): %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- h.mgr.Enqueue(context.Background(), h.userID, NewActionJobWithID(h.actionRequest(mailbox.ActionDelete, "INBOX"), "enq-id"), func(ctx context.Context) error {
+			return h.mgr.Ensure(ctx, h.params())
+		})
+	}()
+
+	if err := testsupport.Await(t, done, testsupport.DefaultTimeout); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+
+	// The message has not moved yet: the job is still waiting on the lane.
+	if got := serverUIDs(t, h.mail, "INBOX"); len(got) != 1 {
+		t.Fatalf("INBOX has %v while the lane is held, want the message still there", got)
+	}
+
+	lease.Release()
+	h.settle()
+
+	if got := serverUIDs(t, h.mail, "INBOX"); len(got) != 0 {
+		t.Errorf("INBOX still has %v after the enqueued delete ran", got)
+	}
+
+	if got := serverUIDs(t, h.mail, "Trash"); len(got) != 1 {
+		t.Errorf("Trash has %v, want one", got)
+	}
+
+	undo, err := h.mgr.Submit(context.Background(), h.userID, NewUndoJob("enq-id"), func(ctx context.Context) error {
+		return h.mgr.Ensure(ctx, h.params())
+	})
+	if err != nil {
+		t.Fatalf("Submit(undo): %v", err)
+	}
+
+	if undo.Err != nil {
+		t.Fatalf("undo error = %v", undo.Err)
+	}
+
+	if got := serverUIDs(t, h.mail, "INBOX"); len(got) != 1 {
+		t.Errorf("INBOX has %v after undo, want one", got)
+	}
+}
+
 // TestStorePendingExcludesFromList proves a pending row is hidden from list and
 // detail reads until cleared (021, plan §2).
 func TestStorePendingExcludesFromList(t *testing.T) {

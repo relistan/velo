@@ -112,6 +112,17 @@ describe("multiple compose windows (038, SPEC §15.5)", () => {
     expect(store.compose.value?.subject.value).toBe("Second");
   });
 
+  it("remembers a resized window's size as the default for new windows (velo-ql7)", async () => {
+    const store = newStore();
+    await store.start();
+
+    store.openCompose({ mode: "new", subject: "First" });
+    store.compose.value!.setSize({ width: 600, height: 450 });
+
+    store.openCompose({ mode: "new", subject: "Second" });
+    expect(store.compose.value?.size.value).toEqual({ width: 600, height: 450 });
+  });
+
   it("closes one window without touching the other, saving each to its own draft", async () => {
     const api = new FakeApi();
     const store = newStore(api);

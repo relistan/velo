@@ -47,7 +47,8 @@ the UI respond immediately:
   recorded (the pending-action queue the worker already drains, if that is how
   other actions work) and the IMAP work (flag, move or expunge) happens in the
   worker. Follow the pattern the other async actions already use; do not invent a
-  second mechanism. INTENT P1 still holds: the server is the source of truth,
+  second mechanism. For deletes, the worker's in-memory queue is acceptable as
+  "durably recorded"; do not add persistence for it. INTENT P1 still holds: the server is the source of truth,
   so the local view must reconcile with it after the worker finishes or fails.
   Draft deletion also removes the draft from the Drafts folder on the server.
 - Report in `changes.md` where the time was going (client wait, API handler, IMAP

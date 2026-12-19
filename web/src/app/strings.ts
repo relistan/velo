@@ -243,6 +243,7 @@ export const strings = {
     fullscreen: "Full screen",
     close: "Close",
     popOut: "Pop out",
+    resize: "Resize compose window",
     attach: "Attach files",
     removeAttachment: "Remove attachment",
     attachmentsHeading: "Attachments",

@@ -76,8 +76,9 @@ type Deps struct {
 	// bodies are 1 MiB "except uploads (attachment_mb)"). Zero uses a 25 MiB
 	// default; tests set a tiny value to assert the boundary cheaply.
 	UploadMaxBytes int64
-	// Rand mints upload ids (024, TESTING §3.4). nil refuses an upload with a 500
-	// rather than reaching crypto/rand below cmd/velo.
+	// Rand mints upload ids (024, TESTING §3.4) and the action ids async deletes
+	// return before dispatch (velo-e1m). nil refuses either with a 500 rather
+	// than reaching crypto/rand below cmd/velo.
 	Rand io.Reader
 	// DefaultSMTP is the operator's submission endpoint, used when a user row
 	// carries none (025, SPEC §5.6, §12.3). The API never reads config.

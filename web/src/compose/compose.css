@@ -9,9 +9,12 @@
      `right` without fighting an inline style (038 review B1). */
   position: fixed;
   --compose-offset: 0px;
+  --compose-width: 560px;
+  --compose-height: 640px;
   right: calc(16px + var(--compose-offset, 0px));
   bottom: 0;
-  width: 560px;
+  width: var(--compose-width, 560px);
+  height: var(--compose-height, 640px);
   max-width: calc(100vw - 32px);
   max-height: 80vh;
   display: flex;
@@ -33,6 +36,7 @@
   left: 0;
   right: 0;
   width: auto;
+  height: auto;
   max-width: none;
   max-height: none;
   border-radius: 0;
@@ -43,6 +47,7 @@
 }
 
 .compose--minimized {
+  height: auto;
   max-height: none;
   right: calc(16px + var(--compose-offset, 0px));
 }
@@ -55,6 +60,10 @@
   border: 1.5px solid var(--color-peach);
   border-radius: 22px;
   box-shadow: none;
+  /* The inline reply sizes to its content; the docked window's remembered
+     width/height (velo-ql7) must never pin it to a fixed box. */
+  width: auto;
+  height: auto;
 }
 
 .compose--inline .compose__titlebar {
@@ -151,6 +160,10 @@
 
 .compose--fullscreen .compose-editor {
   flex: 1;
+}
+
+.compose:not(.compose--inline) .compose-editor {
+  flex: 1 1 auto;
 }
 
 .recipient-row {
@@ -398,6 +411,36 @@
   outline: none;
 }
 
+/* The top-left corner grip resizes the docked window (velo-ql7). It sits in
+ * the title bar's corner, stays subtle until hover/focus, and uses only shared
+ * tokens so both themes remain readable. */
+.compose__resize {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: var(--radius-xl) 0 0 0;
+  background:
+    linear-gradient(135deg, transparent 45%, color-mix(in srgb, var(--color-accent-text) 34%, transparent) 46% 54%, transparent 55%) 0 0 / 100% 100%;
+  cursor: nwse-resize;
+  touch-action: none;
+  z-index: 2;
+  padding: 0;
+}
+
+.compose__resize:hover,
+.compose__resize:focus-visible {
+  background-color: color-mix(in srgb, var(--color-accent-text) 16%, transparent);
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+.compose__resize:active {
+  background-color: color-mix(in srgb, var(--color-accent-text) 24%, transparent);
+}
+
 .compose-editor__rich .ProseMirror {
   outline: none;
   min-height: 150px;
@@ -635,9 +678,14 @@
     left: 0;
     right: 0;
     width: auto;
+    height: auto;
     max-width: none;
     max-height: none;
     border-radius: 0;
+  }
+
+  .compose:not(.compose--inline) .compose__resize {
+    display: none;
   }
 
   .compose:not(.compose--inline) .compose__titlebar {

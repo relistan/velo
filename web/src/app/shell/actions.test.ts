@@ -107,6 +107,94 @@ describe("store.performAction", () => {
     store.dispose();
   });
 
+  it("removes a deleted row immediately while the request is still held", async () => {
+    const api = new FakeApi()
+      .onFolders(folders)
+      .onThreads("inbox", page("hello"))
+      .holdActions();
+    const store = newStore(api);
+    await store.start();
+
+    const promise = store.performAction({ op: "delete", threads: ["k-hello"], view: "inbox" });
+    const state = store.listState.value;
+    if (state.kind !== "ready") {
+      throw new Error("expected ready list");
+    }
+
+    expect(state.response.items).toHaveLength(0);
+    expect(api.heldActionCount).toBe(1);
+
+    api.releaseActions();
+    await promise;
+    store.dispose();
+  });
+
+  it("runs rapid deletes concurrently instead of serialising them", async () => {
+    const api = new FakeApi()
+      .onFolders(folders)
+      .onThreads("inbox", { total: 2, items: [page("one").items[0]!, { ...page("two").items[0]!, key: "k-two" }] })
+      .holdActions();
+    const store = newStore(api);
+    await store.start();
+
+    const first = store.performAction({ op: "delete", threads: ["k-one"], view: "inbox" });
+    const second = store.performAction({ op: "delete", threads: ["k-two"], view: "inbox" });
+
+    expect(api.heldActionCount).toBe(2);
+    const state = store.listState.value;
+    if (state.kind !== "ready") {
+      throw new Error("expected ready list");
+    }
+    expect(state.response.items).toHaveLength(0);
+
+    api.releaseActions();
+    await Promise.all([first, second]);
+    store.dispose();
+  });
+
+  it("restores a deleted row and reports an error when the request fails", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", page("hello"));
+    const store = newStore(api);
+    await store.start();
+
+    api.onActionError({ status: 502, code: "mail_server_error", message: "Refused." });
+    await store.performAction({ op: "delete", threads: ["k-hello"], view: "inbox" });
+
+    const state = store.listState.value;
+    if (state.kind !== "ready") {
+      throw new Error("expected ready list");
+    }
+    expect(state.response.items[0]).toMatchObject({ key: "k-hello" });
+    expect(store.toasts.value[0]).toMatchObject({ tone: "error", message: "Refused." });
+    store.dispose();
+  });
+
+  it("returns from an open conversation immediately when it is deleted", async () => {
+    const api = new FakeApi()
+      .onFolders(folders)
+      .onThreads("inbox", page("hello"))
+      .onThreadDetail("k-hello", {
+        key: "k-hello",
+        subject: "hello",
+        folders: [{ id: 1, name: "INBOX", role: "inbox" }],
+        unread: false,
+        starred: false,
+        hasAttachment: false,
+        messages: [],
+      })
+      .holdActions();
+    const store = newStore(api);
+    await store.start();
+    await store.showRoute({ view: "inbox", threadKey: "k-hello", page: 1 });
+
+    const promise = store.performAction({ op: "delete", threads: ["k-hello"], view: "inbox" });
+    expect(store.route.value.threadKey).toBeUndefined();
+
+    api.releaseActions();
+    await promise;
+    store.dispose();
+  });
+
   it("Undo on the toast calls the undo endpoint with the reply's id", async () => {
     const api = new FakeApi()
       .onFolders(folders)
@@ -181,6 +269,25 @@ describe("store.performAction", () => {
 
     // Exactly one error toast: from the HTTP outcome, not the event.
     expect(store.toasts.value.filter((t) => t.tone === "error")).toHaveLength(1);
+    store.dispose();
+  });
+
+  it("reports a worker failure that arrives before an async delete's 200 reply", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", page("hello")).holdActions();
+    api.onActionReply({ action_id: "del-1", undoable: true });
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, events);
+    await store.start();
+
+    const promise = store.performAction({ op: "delete", threads: ["k-hello"], view: "inbox" });
+    // A delete answers 200 before the worker runs; its failure is the only
+    // signal. Hold the request so the event cannot race the reply here.
+    events.last()?.push("action_failed", { action_id: "del-1", message: "That message is gone." });
+    api.releaseActions();
+    await promise;
+
+    expect(store.toasts.value).toHaveLength(1);
+    expect(store.toasts.value[0]).toMatchObject({ tone: "error", message: "That message is gone." });
     store.dispose();
   });
 
