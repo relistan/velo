@@ -152,7 +152,10 @@ export const strings = {
     folderDeleted: "Folder deleted.",
     folderActionFailed: "Couldn't update that folder. Please try again.",
     folderNameRequired: "Please give the folder a name.",
-    syncingProgress: "Syncing mail… {done} of {total}",
+    // The first-sync status indicator in the top bar (velo-r7h): a clear,
+    // bounded wording, never the bare "Syncing mail…" text.
+    syncingProgress: "Syncing {folder}: {done} of {total} messages",
+    syncingGeneric: "Syncing mail…",
     skipToContent: "Skip to content",
     drawerClose: "Close navigation",
   },

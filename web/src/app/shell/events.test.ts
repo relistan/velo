@@ -239,11 +239,30 @@ describe("shell events", () => {
     await store.start();
     expect(store.syncProgress.value).toBeNull();
 
-    events.last()?.push("sync", { phase: "syncing", done: 1, total: 4 });
-    expect(store.syncProgress.value).toEqual({ phase: "syncing", done: 1, total: 4 });
+    events.last()?.push("sync", { phase: "syncing", folder: "Inbox", done: 1, total: 4 });
+    expect(store.syncProgress.value).toEqual({ phase: "syncing", folder: "Inbox", done: 1, total: 4 });
 
     events.last()?.push("sync", { phase: "done", done: 4, total: 4 });
     expect(store.syncProgress.value).toBeNull();
+    store.dispose();
+  });
+
+  it("accepts a sync frame without a folder and keeps the folder when present", async () => {
+    // The worker can publish progress with or without a folder name (an early
+    // pass or a generic frame), and the store must not fabricate one (velo-r7h).
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", page(1, "x"));
+    const nav = new FakeNavigation("/inbox");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+
+    events.last()?.push("sync", { phase: "syncing", done: 2, total: 5 });
+    expect(store.syncProgress.value).toEqual({ phase: "syncing", done: 2, total: 5 });
+    expect(store.syncProgress.value?.folder).toBeUndefined();
+
+    events.last()?.push("sync", { phase: "syncing", folder: "INBOX", done: 2, total: 5 });
+    expect(store.syncProgress.value?.folder).toBe("INBOX");
     store.dispose();
   });
 

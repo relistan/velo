@@ -855,3 +855,80 @@ func TestSyncVanishedFolderThenRelistedKeepsCounters(t *testing.T) {
 		t.Errorf("recv_count after relist = %d, want 1 (no drift)", recv)
 	}
 }
+
+// malformedStructureSession simulates a server whose bulk BODYSTRUCTURE exceeds
+// go-imap's parser on one message: the bulk fetch fails as a malformed response,
+// and the per-message structure fetch for malformedUID fails the same way. It
+// implements redial so the worker's recovery path is exercised.
+type malformedStructureSession struct {
+	imapc.Session
+	malformedUID uint32
+	bulkFailed   bool
+	redials      int
+	structCalls  int
+}
+
+// redial replaces the dead connection in production; here it records the swap.
+func (s *malformedStructureSession) redial(_ context.Context) error {
+	s.redials++
+
+	return nil
+}
+
+// Fetch fails a bulk structure fetch once and the malformed UID's per-message
+// structure fetch; everything else delegates to the fake server.
+func (s *malformedStructureSession) Fetch(ctx context.Context, uids imapc.UIDSet, opts *imapc.FetchOptions) ([]imapc.Message, error) {
+	if opts != nil && opts.BodyStructure {
+		s.structCalls++
+
+		if !s.bulkFailed && len(uids) > 1 {
+			s.bulkFailed = true
+
+			return nil, imapc.ErrMalformedResponse
+		}
+
+		if uids.Contains(imapc.UID(s.malformedUID)) {
+			return nil, imapc.ErrMalformedResponse
+		}
+	}
+
+	return s.Session.Fetch(ctx, uids, opts)
+}
+
+// TestSyncFallsBackWhenBodyStructureIsMalformed proves one odd BODYSTRUCTURE
+// does not fail the whole sync (velo-4og): the bulk window falls back to
+// per-message structures, the unparseable message is logged once (uid, folder,
+// error; never its subject or addresses) and ingested with a minimal structure,
+// the healthy message keeps its structure, and the pass continues.
+func TestSyncFallsBackWhenBodyStructureIsMalformed(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX")
+	h.mail.Append("INBOX", rawMessage("<good@test>", "Good subject", "", ""))
+	h.mail.Append("INBOX", rawMessage("<bad@test>", "Secret subject", "", ""))
+
+	w := mustWorker(t, h)
+	sess := &malformedStructureSession{Session: openSession(t, h), malformedUID: 2}
+
+	if err := w.syncPass(t.Context(), sess); err != nil {
+		t.Fatalf("syncPass with malformed structure = %v, want nil", err)
+	}
+
+	if sess.redials == 0 {
+		t.Error("session was never redialled after the malformed response")
+	}
+
+	msgs := h.cacheMessages("INBOX")
+	if len(msgs) != 2 {
+		t.Fatalf("cached %d messages, want 2 (the malformed one ingested minimally)", len(msgs))
+	}
+
+	if h.handler.Contains("Secret subject") || h.handler.Contains("[REDACTED_EMAIL]") {
+		t.Errorf("log leaked message content: %s", h.handler.Text())
+	}
+
+	if !h.handler.Contains("body structure unparseable") || !h.handler.Contains("uid=2") {
+		t.Errorf("malformed structure was not logged with its uid: %s", h.handler.Text())
+	}
+}

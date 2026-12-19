@@ -474,3 +474,88 @@ func TestThreadsSizeFallsBackToSetting(t *testing.T) {
 		t.Errorf("items = %d, want 25 (Settings.PageSize)", len(got.Items))
 	}
 }
+
+// TestThreadsListSchedulesPrefetchForUnreadMessages proves a list load enqueues
+// a background prefetch for the unread messages visible on the page, and never
+// for read rows (velo-qin). The job is enqueued off the request path, so the
+// response still answers 200 before the worker fetches anything.
+func TestThreadsListSchedulesPrefetchForUnreadMessages(t *testing.T) {
+	t.Parallel()
+
+	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
+	workers := &fakeWorkers{}
+	h, c := newAPITestServer(t, accounts, workers)
+
+	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+	unreadID := seedDetailAPIMessage(t, c, inbox, 1, "u1@test", "Unread", nil, "none", 0)
+	readID := seedDetailAPIMessage(t, c, inbox, 2, "r1@test", "Read", []string{"\\Seen"}, "full", 0)
+
+	rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=inbox", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	jobs := waitForJobs(t, workers, 1)
+	var prefetch *worker.Job
+
+	for _, j := range jobs {
+		if j.Kind == worker.JobPrefetch {
+			prefetch = j
+		}
+	}
+
+	if prefetch == nil {
+		t.Fatalf("no prefetch job enqueued: %+v", jobs)
+	}
+
+	if len(prefetch.MessageIDs) != 1 || prefetch.MessageIDs[0] != unreadID {
+		t.Errorf("prefetch ids = %v, want only unread row %d (not read row %d)",
+			prefetch.MessageIDs, unreadID, readID)
+	}
+}
+
+// TestThreadsDraftsSchedulesPrefetchForVisibleDrafts proves opening Drafts
+// prefetches every visible draft row, including seen ones, so opening a draft is
+// immediate (velo-c25).
+func TestThreadsDraftsSchedulesPrefetchForVisibleDrafts(t *testing.T) {
+	t.Parallel()
+
+	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
+	workers := &fakeWorkers{}
+	h, c := newAPITestServer(t, accounts, workers)
+
+	drafts := seedAPIFolder(t, c, "Drafts", store.RoleDrafts)
+	first := seedDetailAPIMessage(t, c, drafts, 1, "d1@test", "Draft one", []string{"\\Seen", "\\Draft"}, "none", 0)
+	second := seedDetailAPIMessage(t, c, drafts, 2, "d2@test", "Draft two", []string{"\\Seen", "\\Draft"}, "none", 0)
+
+	rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=drafts", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	jobs := waitForJobs(t, workers, 1)
+	var prefetch *worker.Job
+
+	for _, j := range jobs {
+		if j.Kind == worker.JobPrefetch {
+			prefetch = j
+		}
+	}
+
+	if prefetch == nil {
+		t.Fatalf("no prefetch job enqueued: %+v", jobs)
+	}
+
+	if len(prefetch.MessageIDs) != 2 {
+		t.Fatalf("prefetch ids = %v, want both draft rows", prefetch.MessageIDs)
+	}
+
+	got := map[int64]bool{}
+	for _, id := range prefetch.MessageIDs {
+		got[id] = true
+	}
+
+	if !got[first] || !got[second] {
+		t.Errorf("prefetch ids = %v, want %d and %d", prefetch.MessageIDs, first, second)
+	}
+}

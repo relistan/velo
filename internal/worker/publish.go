@@ -110,7 +110,10 @@ func (w *worker) publishCounts(ctx context.Context) {
 }
 
 // publishSync emits coarse first-sync progress (phase "syncing" while running,
-// "done" when finished) so the SPA can show a quiet footer indicator.
-func (w *worker) publishSync(phase string, done, total int) {
-	w.publish(events.Event{Name: events.NameSync, Data: events.Sync{Phase: phase, Done: done, Total: total}})
+// "done" when finished) so the SPA can show a quiet status indicator. done and
+// total are message counts; folder names the folder the pass is working on.
+func (w *worker) publishSync(phase, folder string, done, total int) {
+	w.publish(events.Event{Name: events.NameSync, Data: events.Sync{
+		Phase: phase, Done: done, Total: total, Folder: folder,
+	}})
 }

@@ -35,6 +35,10 @@ func mapError(err error) error {
 
 	var imapErr *imap.Error
 	if !errors.As(err, &imapErr) {
+		if isMalformedResponse(err) {
+			return fmt.Errorf("%w: %w", ErrMalformedResponse, err)
+		}
+
 		return err
 	}
 
@@ -46,6 +50,19 @@ func mapError(err error) error {
 	}
 
 	return fmt.Errorf("%w: %w", ErrServerRefused, err)
+}
+
+// isMalformedResponse reports whether err is a go-imap wire decode failure. The
+// library reports a BODYSTRUCTURE it cannot parse as a plain error whose text
+// carries the "imapwire:" and "in response-data:" prefixes (for example
+// `expected '(', got "N"` when a server sends NIL where a list is required);
+// there is no typed error to match (velo-4og).
+func isMalformedResponse(err error) bool {
+	msg := err.Error()
+
+	return strings.Contains(msg, "imapwire:") ||
+		strings.HasPrefix(msg, "in response-data:") ||
+		strings.HasPrefix(msg, "in response:")
 }
 
 // fromUIDSet converts a Velo UIDSet into a go-imap UIDSet.

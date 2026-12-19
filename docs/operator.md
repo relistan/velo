@@ -354,3 +354,23 @@ curl -fsS https://mail.example.com/healthz
 - **The page is blank and `/healthz` is healthy:** the binary was built without
   `web/dist`. Run `make web` before `go build`, or use `make build`/`make docker`,
   which do it for you.
+
+## 8. Logs
+
+Velo logs structured JSON lines to stderr. Every worker line carries a
+`user_hash` (a short, non-reversible prefix of the user key) and never a raw
+email address, password or message content. Sync activity is logged at `INFO`:
+
+- `worker: sync started` — one line at the start of a pass, with `folders`.
+- `worker: sync folder progress` — the cached message count as each folder
+  finishes its pass, with `folder` and `cached`. Throttled to at most one line
+  per folder every ten seconds, so a busy mailbox does not flood the log.
+- `worker: sync completed` — one line when the pass finishes, with `folders`,
+  `messages` and `duration_ms`.
+- `worker: sync folder failed` — a `WARN` naming the `folder` and `error` when a
+  folder's sync fails.
+- `worker: body structure unparseable` — a `WARN` naming the `folder` and `uid`
+  when the server sent a MIME body structure Velo could not parse. That message
+  is ingested with a minimal structure and the rest of the sync continues.
+- `worker: sync failed` — a `WARN` for a retryable whole-pass failure (a
+  transport or server error); the worker retries with backoff up to 60 seconds.

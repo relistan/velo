@@ -23,6 +23,15 @@ imapwire: expected '(', got "N"`. It comes from the IMAP library
 (`github.com/emersion/go-imap/v2`, pinned in `go.mod`) parsing a BODYSTRUCTURE
 that the server sent, where a parenthesised list was expected and `NIL` appeared.
 
+- Already established by earlier attempts (do not re-derive it; check
+  `.backlog/items/04-sync-and-prefetch/changes.md` for the current state of the
+  fix): `go-imap/v2@v2.0.0-beta.10` is the newest release, so there is no
+  upgrade. Its `readBodyType1part` parses a `message/rfc822` part as
+  `(envelope body lines)` and `readEnvelope` requires `(`, so a server that
+  sends `NIL` for that envelope fails with `expected '(', got "N"`. The
+  client's read goroutine closes the connection on any decode error, so one odd
+  message fails the whole FETCH and the sync retries forever. Fix it by
+  falling back when a bulk fetch hits a malformed response (option b below).
 - First reproduce it in a unit test: find which field of a body structure the
   parser reads as a list but real servers send as NIL (a single-part inside a
   multipart, for example message/rfc822 parts with a NIL envelope, or a NIL

@@ -61,17 +61,20 @@ type ThreadFolder struct {
 }
 
 // ThreadRow is one conversation in a §8.3 list: the row the SPA renders.
+// UnreadMessageIDs are the display-set messages that are unread, newest-
+// first, so the API can schedule their body prefetch (velo-qin).
 type ThreadRow struct {
-	Key           string
-	Subject       string
-	Participants  []Address
-	MessageCount  int
-	Snippet       string
-	Date          time.Time
-	Folders       []ThreadFolder
-	Unread        bool
-	Starred       bool
-	HasAttachment bool
+	Key              string
+	Subject          string
+	Participants     []Address
+	MessageCount     int
+	Snippet          string
+	Date             time.Time
+	Folders          []ThreadFolder
+	Unread           bool
+	Starred          bool
+	HasAttachment    bool
+	UnreadMessageIDs []int64
 }
 
 // ThreadPage is one page of conversations plus the total match count.
@@ -352,6 +355,7 @@ func threadPageSQL(match, display predicate) string {
 // displayMessage is one row of a conversation's display set, enough to build the
 // aggregated ThreadRow.
 type displayMessage struct {
+	id            int64
 	folderID      int64
 	messageID     string
 	fromName      string
@@ -444,6 +448,7 @@ func aggregateRow(key string, msgs []displayMessage, chips map[int64]ThreadFolde
 
 		if !messageHasFlag(m.flags, "\\Seen") {
 			row.Unread = true
+			row.UnreadMessageIDs = append(row.UnreadMessageIDs, m.id)
 		}
 
 		if messageHasFlag(m.flags, "\\Flagged") {
@@ -518,6 +523,7 @@ func (c *Cache) displaySets(
 		}
 
 		m.date = time.Unix(date, 0).UTC()
+		m.id = id
 
 		if err := json.Unmarshal([]byte(flags), &m.flags); err != nil {
 			m.flags = nil

@@ -98,6 +98,45 @@
   position: relative;
 }
 
+/* The first-sync status (velo-r7h). It sits between the controls and the
+ * account menu, never in the list or sheet flow, so it cannot shift either.
+ * The text shrinks/ellipses first and the thin track carries progress at narrow
+ * widths. */
+.topbar__sync {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 0 1 220px;
+  min-width: 48px;
+  max-width: 220px;
+}
+
+.topbar__sync-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  text-align: right;
+}
+
+.topbar__sync-track {
+  display: block;
+  height: 3px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-border) 35%, transparent);
+  overflow: hidden;
+}
+
+.topbar__sync-fill {
+  display: block;
+  height: 100%;
+  min-width: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  transition: width var(--motion);
+}
+
 .topbar__account-button {
   border: none;
   background: transparent;
@@ -1276,6 +1315,21 @@
 
   .topbar__account {
     margin-left: 0;
+  }
+
+  .topbar__sync {
+    flex: 0 0 48px;
+  }
+
+  .topbar__sync-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
 }
 

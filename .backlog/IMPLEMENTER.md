@@ -43,8 +43,17 @@ the first edit.
   editing; do not read the whole codebase first.
 - Do not keep re-reading to be sure. Once you know what an issue needs, edit,
   and read further only to fix a specific failure or to finish a listed issue.
-- Update `.backlog/items/<id>/changes.md` after each issue, not at the end, so a
-  cut-off attempt leaves notes for the next one.
+- Keep a record of what you learn in `.backlog/items/<id>/changes.md`, and write
+  it the moment you learn it, not at the end: root causes, library or code
+  behaviour you had to read source to find out, design decisions and why, what is
+  done, and what is left. Your stage can be killed at any time, and the next
+  attempt starts with no memory of yours; anything not in that file gets
+  re-derived at the cost of tens of minutes.
+- At the start, read `changes.md` first and trust it. Do not re-verify a recorded
+  root cause or decision unless a test contradicts it. Keep a "Status" line per
+  issue (done, in progress, not started) up to date.
+- Keep planning short. Write down a plan of a few lines per issue, then edit; do
+  not work out a whole phase's design in one long deliberation.
 - For visual phases, run `timeout 600 bash .meadow/shots.sh` as soon as the gate
   is green, not as a last step.
 - If you are running short of time, call `report_outcome(status='fail')` with a

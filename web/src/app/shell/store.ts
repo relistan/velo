@@ -85,11 +85,13 @@ export type ListState =
   | { readonly kind: "syncing"; readonly message: string }
   | { readonly kind: "error"; readonly message: string };
 
-/** SyncProgress is the first-sync footer indicator (SPEC §14.3). */
+/** SyncProgress is the first-sync status indicator (SPEC §14.3). */
 export interface SyncProgress {
   readonly phase: string;
   readonly done: number;
   readonly total: number;
+  /** folder names the folder being synced, when the worker reported one. */
+  readonly folder?: string;
 }
 
 /** FocusTarget names a control the keyboard asked to receive focus (032). */
@@ -196,7 +198,7 @@ export interface ShellStore {
   readonly folderSectionOpen: Signal<boolean>;
   /** expandedFolders is the set of folder ids whose children are manually expanded. */
   readonly expandedFolders: Signal<ReadonlySet<number>>;
-  /** syncProgress is the first-sync footer indicator, or null when idle. */
+  /** syncProgress is the first-sync status indicator, or null when idle. */
   readonly syncProgress: Signal<SyncProgress | null>;
   /**
    * announce is the last view-change message for the polite live region (033,
@@ -950,7 +952,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         return;
       }
       case "sync": {
-        const payload = parseJSON<{ phase: string; done: number; total: number }>(data);
+        const payload = parseJSON<{ phase: string; done: number; total: number; folder?: string }>(data);
         if (payload === null) {
           return;
         }
@@ -964,7 +966,12 @@ export function createShellStore(deps: ShellDeps): ShellStore {
           // appears without a manual refresh (037, SPEC §8.1).
           void recoverFromEmptyFirstSync();
         } else {
-          syncProgress.value = { phase: payload.phase, done: payload.done, total: payload.total };
+          syncProgress.value = {
+            phase: payload.phase,
+            done: payload.done,
+            total: payload.total,
+            ...(payload.folder !== undefined && payload.folder !== "" ? { folder: payload.folder } : {}),
+          };
         }
 
         return;
