@@ -50,6 +50,7 @@ import type { SelectFilter } from "../keyboard/commands";
 import { clampIndex, step as stepIndex } from "../keyboard/rovingFocus";
 import { baseRequest } from "./actionRequest";
 import { canDrop } from "./listInteractions";
+import { createReadStateEvents, type ReadStateEffect, type ReadStateUpdate } from "./readState";
 
 // draftAttachments maps a parsed draft's in-place parts and pending uploads onto
 // the compose store's attachment list. A reopened draft must carry both, or its
@@ -827,6 +828,367 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     syncTitle();
   };
 
+  // readState is the per-store read-state event bus (velo-2dn). The mark-read
+  // path emits one update; this subscriber is the list store's application of
+  // it: rows in the visible page, every cached page, the open conversation and
+  // its cached copies, and folder unread counts/title all move together, so
+  // Back reads the cached page already marked read with no refetch. It returns
+  // an undo handle that restores exactly the cells this update changed when
+  // the action fails (velo-2dn review).
+  const readState = createReadStateEvents();
+
+  type ListRowChange = { readonly match: (item: ThreadSummary | MessageSummary) => boolean; readonly from: boolean };
+  type DetailChange = { readonly id: number; readonly from: boolean };
+
+  // unambiguousFolderIDs picks the folder chips whose unread count a message
+  // transition certainly affects. A folder unread count counts messages, so a
+  // union of copies across folders (e.g. INBOX and Sent) or several candidate
+  // folders is ambiguous: rely on the server counts hint instead of guessing
+  // and decrementing the wrong folder (velo-2dn review).
+  const unambiguousFolderIDs = (folders: readonly { id: number; role: string | null }[]): number[] => {
+    const unique = [...new Map(folders.map((f) => [f.id, f])).values()];
+    if (unique.length === 0) {
+      return [];
+    }
+
+    if (unique.length === 1) {
+      return [unique[0]!.id];
+    }
+
+    // Outbound folders normally hold copies that are already read when a
+    // conversation is opened/marked read; if exactly one inbound folder
+    // remains, it is the affected one.
+    const inbound = unique.filter((f) => f.role !== "sent" && f.role !== "drafts");
+    return inbound.length === 1 ? [inbound[0]!.id] : [];
+  };
+
+  const applyReadState = (update: ReadStateUpdate): ReadStateEffect | null => {
+    const threadKeys = new Set(update.threads);
+    const messageIDs = new Set(update.messages ?? []);
+    if (threadKeys.size === 0 && messageIDs.size === 0) {
+      return null;
+    }
+
+    const direction = update.unread ? 1 : -1;
+    const folderDeltas = new Map<number, number>();
+    // counted dedupes one transition per row identity across the cache, the
+    // visible page and the open conversation, so no folder is adjusted twice.
+    const counted = new Set<string>();
+    const undos: (() => boolean)[] = [];
+
+    const addFolderDelta = (key: string, folderIDs: readonly number[]): boolean => {
+      if (counted.has(key) || folderIDs.length === 0) {
+        return false;
+      }
+
+      counted.add(key);
+      for (const id of new Set(folderIDs)) {
+        folderDeltas.set(id, (folderDeltas.get(id) ?? 0) + direction);
+      }
+
+      return true;
+    };
+
+    // threadRowFolderIDs returns the delta targets for a list row when no
+    // detail is cached. A multi-message thread's row only says it is unread
+    // somewhere; count that case from the detail or the server hint. A
+    // mark_unread over a thread flags one message, so the folder is exact.
+    const threadRowFolderIDs = (item: ThreadSummary): number[] => {
+      const folders = unambiguousFolderIDs(item.folders);
+      if (folders.length === 0 || (!update.unread && item.messageCount !== 1)) {
+        return [];
+      }
+
+      return folders;
+    };
+
+    const rowMatches = (item: ThreadSummary | MessageSummary): boolean =>
+      "key" in item ? threadKeys.has(item.key) : messageIDs.has(item.id) || threadKeys.has(item.threadKey);
+
+    const updateList = (
+      response: ThreadsResponse,
+    ): { readonly response: ThreadsResponse; readonly changes: readonly ListRowChange[] } => {
+      const changes: ListRowChange[] = [];
+      const items = response.items.map((item) => {
+        if (!rowMatches(item) || item.unread === update.unread) {
+          return item;
+        }
+
+        const from = item.unread;
+        if ("key" in item) {
+          changes.push({ match: (candidate) => "key" in candidate && candidate.key === item.key, from });
+          addFolderDelta(`thread:${item.key}`, threadRowFolderIDs(item));
+        } else {
+          changes.push({ match: (candidate) => !("key" in candidate) && candidate.id === item.id, from });
+          addFolderDelta(`message:${item.id}`, [item.folder.id]);
+        }
+
+        return { ...item, unread: update.unread };
+      });
+
+      return {
+        response: changes.length > 0 ? { ...response, items } : response,
+        changes,
+      };
+    };
+
+    const revertList = (response: ThreadsResponse, changes: readonly ListRowChange[]): ThreadsResponse => {
+      let touched = false;
+      const items = response.items.map((item) => {
+        if (item.unread !== update.unread) {
+          return item;
+        }
+
+        const change = changes.find((candidate) => candidate.match(item));
+        if (change === undefined || change.from === item.unread) {
+          return item;
+        }
+
+        touched = true;
+        return { ...item, unread: change.from };
+      });
+
+      return touched ? { ...response, items } : response;
+    };
+
+    const updateDetail = (
+      detail: ThreadDetail,
+    ): { readonly detail: ThreadDetail; readonly changes: readonly DetailChange[] } => {
+      const wholeThread = threadKeys.has(detail.key);
+      if (!wholeThread && !detail.messages.some((m) => messageIDs.has(m.id))) {
+        return { detail, changes: [] };
+      }
+
+      let targets: DetailMessage[];
+      if (wholeThread && update.unread) {
+        // mark_unread over a whole thread flags only the newest message
+        // (oldest-first detail order; the server's planFlagNewest). If it is
+        // already unread the server plan is a no-op.
+        const newest = detail.messages.at(-1);
+        targets = newest !== undefined && newest.unread !== update.unread ? [newest] : [];
+      } else if (wholeThread) {
+        // mark_read runs over every unread message in the conversation.
+        targets = detail.messages.filter((m) => m.unread !== update.unread);
+      } else {
+        targets = detail.messages.filter((m) => messageIDs.has(m.id) && m.unread !== update.unread);
+      }
+
+      if (targets.length === 0) {
+        return { detail, changes: [] };
+      }
+
+      const changes: DetailChange[] = [];
+      let countedThread = false;
+      for (const m of targets) {
+        changes.push({ id: m.id, from: m.unread });
+        const folders = m.folders.length > 0 ? m.folders : detail.folders;
+        if (addFolderDelta(`message:${m.id}`, unambiguousFolderIDs(folders))) {
+          countedThread = true;
+        }
+      }
+
+      if (wholeThread && countedThread) {
+        counted.add(`thread:${detail.key}`);
+      }
+
+      const targetIDs = new Set(targets.map((m) => m.id));
+      const messages = detail.messages.map((m) => (targetIDs.has(m.id) ? { ...m, unread: update.unread } : m));
+
+      return {
+        detail: { ...detail, messages, unread: messages.some((m) => m.unread) },
+        changes,
+      };
+    };
+
+    const revertDetail = (detail: ThreadDetail, changes: readonly DetailChange[]): ThreadDetail => {
+      const prior = new Map(changes.map((change) => [change.id, change.from]));
+      let touched = false;
+      const messages = detail.messages.map((m) => {
+        const from = prior.get(m.id);
+        if (from === undefined || m.unread !== update.unread) {
+          return m;
+        }
+
+        touched = true;
+        return { ...m, unread: from };
+      });
+
+      if (!touched) {
+        return detail;
+      }
+
+      return { ...detail, messages, unread: messages.some((m) => m.unread) };
+    };
+
+    const detail = detailState.value;
+    if (detail.kind === "ready") {
+      const next = updateDetail(detail.detail);
+      if (next.detail !== detail.detail) {
+        detailState.value = { kind: "ready", detail: next.detail };
+        const key = detail.detail.key;
+        undos.push(() => {
+          const current = detailState.value;
+          if (current.kind !== "ready" || current.detail.key !== key) {
+            return false;
+          }
+
+          const reverted = revertDetail(current.detail, next.changes);
+          if (reverted === current.detail) {
+            return false;
+          }
+
+          detailState.value = { kind: "ready", detail: reverted };
+          return true;
+        });
+      }
+    }
+
+    for (const [key, cached] of [...detailCache]) {
+      const next = updateDetail(cached);
+      if (next.detail !== cached) {
+        detailCache.set(key, next.detail);
+        undos.push(() => {
+          const current = detailCache.get(key);
+          if (current === undefined) {
+            return false;
+          }
+
+          const reverted = revertDetail(current, next.changes);
+          if (reverted === current) {
+            return false;
+          }
+
+          detailCache.set(key, reverted);
+          return true;
+        });
+      }
+    }
+
+    for (const [key, response] of [...cache]) {
+      const next = updateList(response);
+      if (next.response !== response) {
+        cache.set(key, next.response);
+        undos.push(() => {
+          const current = cache.get(key);
+          if (current === undefined) {
+            return false;
+          }
+
+          const reverted = revertList(current, next.changes);
+          if (reverted === current) {
+            return false;
+          }
+
+          cache.set(key, reverted);
+          return true;
+        });
+      }
+    }
+
+    const list = listState.value;
+    if (list.kind === "ready") {
+      const next = updateList(list.response);
+      if (next.response !== list.response) {
+        listState.value = { kind: "ready", response: next.response };
+        undos.push(() => {
+          const current = listState.value;
+          if (current.kind !== "ready") {
+            return false;
+          }
+
+          const reverted = revertList(current.response, next.changes);
+          if (reverted === current.response) {
+            return false;
+          }
+
+          listState.value = { kind: "ready", response: reverted };
+          return true;
+        });
+      }
+    }
+
+    // Folder counts are adjusted by the delta actually applied after clamping
+    // at zero, so reverting a failed action cannot invent an extra unread
+    // message (e.g. mark-read from zero then fail stays zero).
+    const currentFolders = folders.value;
+    if (currentFolders !== null && folderDeltas.size > 0) {
+      const applied: [number, number][] = [];
+      const nextFolders = currentFolders.folders.map((f) => {
+        const delta = folderDeltas.get(f.id);
+        if (delta === undefined || delta === 0) {
+          return f;
+        }
+
+        const unread = Math.max(0, f.unread + delta);
+        if (unread === f.unread) {
+          return f;
+        }
+
+        applied.push([f.id, unread - f.unread]);
+        return { ...f, unread };
+      });
+
+      if (applied.length > 0) {
+        folders.value = { ...currentFolders, folders: nextFolders };
+        syncTitle();
+        undos.push(() => {
+          const current = folders.value;
+          if (current === null) {
+            return false;
+          }
+
+          let touched = false;
+          const reverted = current.folders.map((f) => {
+            const entry = applied.find(([id]) => id === f.id);
+            if (entry === undefined) {
+              return f;
+            }
+
+            const unread = Math.max(0, f.unread - entry[1]);
+            if (unread === f.unread) {
+              return f;
+            }
+
+            touched = true;
+            return { ...f, unread };
+          });
+
+          if (!touched) {
+            return false;
+          }
+
+          folders.value = { ...current, folders: reverted };
+          syncTitle();
+          return true;
+        });
+      }
+    }
+
+    if (undos.length === 0) {
+      return null;
+    }
+
+    let reverted = false;
+    return {
+      revert: () => {
+        if (reverted) {
+          return false;
+        }
+
+        reverted = true;
+        let changed = false;
+        for (let i = undos.length - 1; i >= 0; i--) {
+          if (undos[i]!()) {
+            changed = true;
+          }
+        }
+
+        return changed;
+      },
+    };
+  };
+  const unsubscribeReadState = readState.subscribe(applyReadState);
+
   // refetchIfAffected refreshes the visible page or conversation only when the
   // changed hint names it (SPEC §14.3). Folders are compared by id, threads by
   // key, and an empty affected set means "everything" (a broad pass).
@@ -1535,7 +1897,6 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       req.op === "empty_trash" ||
       req.op === "empty_junk";
     const starred = req.op === "star" ? true : req.op === "unstar" ? false : undefined;
-    const unread = req.op === "mark_unread" ? true : req.op === "mark_read" ? false : undefined;
     const empties = req.op === "empty_trash" || req.op === "empty_junk";
 
     const matchesThread = (key: string): boolean => empties || keys.has(key);
@@ -1553,7 +1914,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
           return [];
         }
 
-        return [{ ...item, starred: starred ?? item.starred, unread: unread ?? item.unread }];
+        return [{ ...item, starred: starred ?? item.starred }];
       });
       const removed = list.response.items.length - items.length;
       listState.value = {
@@ -1572,15 +1933,9 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
 
     const detail = detailState.value;
-    if (detail.kind === "ready" && route.value.threadKey !== undefined) {
-      const messages = detail.detail.messages.map((m) =>
-        starred === undefined && unread === undefined ? m : { ...m, starred: starred ?? m.starred, unread: unread ?? m.unread },
-      );
-      const next: ThreadDetail = {
-        ...detail.detail,
-        messages,
-        unread: unread === undefined ? detail.detail.unread : messages.some((m) => m.unread),
-      };
+    if (detail.kind === "ready" && route.value.threadKey !== undefined && starred !== undefined) {
+      const messages = detail.detail.messages.map((m) => ({ ...m, starred: starred ?? m.starred }));
+      const next: ThreadDetail = { ...detail.detail, messages };
       detailState.value = { kind: "ready", detail: next };
       for (const [key, cached] of detailCache) {
         if (cached.key === detail.detail.key) {
@@ -1650,10 +2005,23 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   const performAction = async (req: ActionRequest): Promise<void> => {
     cancelPrefetch();
     endDrag();
+    // A read/unread action changes state through the read-state event bus: the
+    // list store subscribes and applies the row flags, cached pages, folder
+    // unread counts and title (velo-2dn). It is emitted from here, the code path
+    // that issues the mark-read call, and reverted if the call fails.
+    const readUpdate: ReadStateUpdate | undefined =
+      req.op === "mark_read" || req.op === "mark_unread"
+        ? {
+            threads: req.threads ?? [],
+            ...(req.messages !== undefined ? { messages: req.messages } : {}),
+            unread: req.op === "mark_unread",
+          }
+        : undefined;
     const deleteSnapshot = isDeleteAction(req.op) ? applyOptimisticDelete(req) : undefined;
-    if (deleteSnapshot === undefined) {
+    if (deleteSnapshot === undefined && readUpdate === undefined) {
       applyOptimistic(req);
     }
+    const readEffect = readUpdate === undefined ? null : readState.emit(readUpdate);
     inFlight++;
 
     try {
@@ -1662,6 +2030,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       if (failed !== null) {
         // A worker failure settled before the reply (an async delete answers
         // 200), so the event is this action's outcome, not a second report.
+        // Revert any optimistic read-state change before showing the failure.
+        readEffect?.revert();
         showToast(failed, { tone: "error" });
       } else if (reply.undoable) {
         showToast(actionDoneLabel(req.op), { undo: () => void undoAction(reply.action_id) });
@@ -1675,6 +2045,12 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
       // The HTTP outcome names the failure: drop the worker's duplicate event.
       takePendingFailure("");
+
+      if (readEffect !== null) {
+        // Put the rows (and their folder counts/title) back to their prior
+        // state before refreshing the server's truth.
+        readEffect.revert();
+      }
 
       if (deleteSnapshot !== undefined) {
         // A delete failure restores the rows and any open conversation at once,
@@ -2299,6 +2675,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       unsubscribe = undefined;
       unsubscribeViewport?.();
       unsubscribeViewport = undefined;
+      unsubscribeReadState();
       eventSource?.close();
       eventSource = undefined;
       clearSearchNotice();
