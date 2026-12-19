@@ -21,6 +21,8 @@ import (
 func (w *worker) syncFolders(ctx context.Context, sess imapc.Session) error {
 	caps := sess.Capabilities()
 
+	w.yieldSync()
+
 	list, err := sess.List(ctx, &imapc.ListOptions{SpecialUse: caps.SpecialUse})
 	if err != nil {
 		return err
@@ -63,6 +65,7 @@ func (w *worker) syncFolders(ctx context.Context, sess imapc.Session) error {
 		if cannotSelect(f) {
 			w.unselectable[f.Name] = struct{}{}
 		} else {
+			w.yieldSync()
 			counters = w.folderStatus(ctx, sess, f.Name)
 		}
 

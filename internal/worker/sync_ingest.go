@@ -42,6 +42,12 @@ func (w *worker) syncPass(ctx context.Context, sess imapc.Session) error {
 // sync is mid-pass, without the fetch waiting for the whole pass to finish
 // (SPEC §6.5, 016 §2.7). A nil checkpoint is a no-op.
 func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoint func()) error {
+	// Every sync command boundary yields through this hook, so pending user jobs
+	// and prefetches preempt the background pass without a second connection
+	// (velo-39k). The loop goroutine owns the worker, so the field needs no lock.
+	w.syncCheckpoint = checkpoint
+	defer func() { w.syncCheckpoint = nil }()
+
 	// Snapshot the pre-pass folder counters so a pass that only moves totals (no
 	// new headers) still emits a `changed` hint (020, plan §2).
 	before, _ := w.cache.Folders(ctx)
@@ -375,6 +381,8 @@ func (w *worker) selectFolder(ctx context.Context, sess imapc.Session, folder st
 		return imapc.SelectData{}, false, nil
 	}
 
+	w.yieldSync()
+
 	sel, err := sess.Select(ctx, folder.Name, nil)
 	if err != nil {
 		if errors.Is(err, imapc.ErrFolderNotFound) || errors.Is(err, imapc.ErrServerRefused) {
@@ -427,6 +435,8 @@ type redialer interface {
 // plus one BODYSTRUCTURE per message, and any structure that still cannot be
 // parsed is logged once and ingested with a minimal (nil) structure (velo-4og).
 func (w *worker) fetchAndIngest(ctx context.Context, sess imapc.Session, folder store.CachedFolder, idx *storeIndex, start, stop uint32, now time.Time) error {
+	w.yieldSync()
+
 	msgs, err := sess.Fetch(ctx, imapc.RangeUIDs(imapc.UID(start), imapc.UID(stop)), headerFetchOptions())
 	if err != nil {
 		if errors.Is(err, imapc.ErrFolderNotFound) {
@@ -474,6 +484,8 @@ func (w *worker) fetchAndIngestResilient(ctx context.Context, sess imapc.Session
 	opts := headerFetchOptions()
 	opts.BodyStructure = false
 
+	w.yieldSync()
+
 	msgs, err := sess.Fetch(ctx, imapc.RangeUIDs(imapc.UID(start), imapc.UID(stop)), opts)
 	if err != nil {
 		if errors.Is(err, imapc.ErrFolderNotFound) {
@@ -489,6 +501,8 @@ func (w *worker) fetchAndIngestResilient(ctx context.Context, sess imapc.Session
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+
+		w.yieldSync()
 
 		body, berr := w.fetchOneStructure(ctx, sess, folder, msg.UID)
 		if berr != nil {
@@ -520,6 +534,8 @@ func (w *worker) fetchAndIngestResilient(ctx context.Context, sess imapc.Session
 
 // fetchOneStructure fetches one message's BODYSTRUCTURE.
 func (w *worker) fetchOneStructure(ctx context.Context, sess imapc.Session, folder store.CachedFolder, uid imapc.UID) (*imapc.BodyStructure, error) {
+	w.yieldSync()
+
 	msgs, err := sess.Fetch(ctx, imapc.UIDs(uid), &imapc.FetchOptions{BodyStructure: true})
 	if err != nil {
 		return nil, err
