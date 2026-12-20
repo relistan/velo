@@ -165,7 +165,7 @@ export interface ShellStore {
   readonly searching: Signal<boolean>;
   /** detailState is what the conversation area renders when a key is open. */
   readonly detailState: Signal<DetailState>;
-  /** title is the document title the shell shows (e.g. "Inbox (12) – Velo"). */
+  /** title is the document title the shell shows (e.g. "Inbox (12) – Vélo"). */
   readonly title: Signal<string>;
   /**
    * nav is the navigation's explicit user override (033, SPEC §15.9). `null`
@@ -367,6 +367,15 @@ export interface ShellStore {
   signOut(others: boolean): Promise<void>;
   /** dispose unsubscribes from navigation. */
   dispose(): void;
+}
+
+/**
+ * sameDetail compares two conversation details by value. Details are plain JSON
+ * from the API, so a serialized comparison is exact and key-order stable
+ * enough: both sides come from the same server encoder.
+ */
+function sameDetail(a: ThreadDetail, b: ThreadDetail): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
 }
 
 /** The cache key for one conversation detail: key + view + folder. */
@@ -623,6 +632,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       size: composeSize(),
       viewport: composeViewport(),
       onResize: rememberComposeSize,
+      onDiscardStart: (draftKey) => discardDraftRow(draftKey),
       onDiscardFailed: (message) => showToast(message, { tone: "error" }),
     });
     addComposeWindow(store);
@@ -661,6 +671,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       size: composeSize(),
       viewport: composeViewport(),
       onResize: rememberComposeSize,
+      onDiscardStart: (draftKey) => discardDraftRow(draftKey),
       onDiscardFailed: (message) => showToast(message, { tone: "error" }),
     });
     inlineReply.value = current;
@@ -741,6 +752,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       current.cc.value = parsed.cc;
       current.bcc.value = parsed.bcc;
       current.adoptIdentity({ messageId: parsed.messageId, uid: parsed.uid, uidValidity: parsed.uidValidity });
+      // Remember which list row this window edits, so a discard can hide it at once.
+      draftRows.set(current.draftKey, id);
     }
   };
 
@@ -801,7 +814,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   const title = computed(() => {
     const label = viewLabel(route.value);
     const unread = unreadCount(route.value, folders.value);
-    return unread > 0 ? `${label} (${unread}) – Velo` : `${label} – Velo`;
+    return unread > 0 ? `${label} (${unread}) – ${strings.appName}` : `${label} – ${strings.appName}`;
   });
 
   // syncTitle pushes the computed title through the injected seam.
@@ -1353,6 +1366,12 @@ export function createShellStore(deps: ShellDeps): ShellStore {
           pendingFailures.push({ id: payload?.action_id ?? "", message });
         }
 
+        // A failed draft discard carries no action id; release its hidden row
+        // before the reload so the server's copy shows again.
+        if (payload?.action_id === undefined || payload.action_id === "") {
+          recoverFailedDiscards();
+        }
+
         void refresh();
 
         return;
@@ -1469,13 +1488,27 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     listState.value = { kind: "error", message: apiErr.message ?? "" };
   };
 
-  const handleDetailError = (err: unknown): void => {
+  const handleDetailError = (err: unknown, key: string): void => {
     if (isSignedOut(err)) {
       signedOutOnce();
       return;
     }
 
     const apiErr = err as Partial<ApiError>;
+
+    // A failed background revalidation of the conversation being read keeps it
+    // on screen: replacing it with an error unmounts the view and loses the
+    // reader's place (velo-0l0). A transient failure (network, 5xx) is not worth
+    // that; a 404 means the thread is gone, so it still replaces the view.
+    const transient = apiErr.status === undefined || apiErr.status >= 500;
+    if (transient && showingDetail(key)) {
+      if (apiErr.code !== "syncing") {
+        showToast(strings.conversation.refreshFailed, { tone: "error" });
+      }
+
+      return;
+    }
+
     if (apiErr.status === 503 && apiErr.code === "syncing") {
       detailState.value = { kind: "syncing", message: apiErr.message ?? "" };
       return;
@@ -1564,6 +1597,15 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     return resolved === undefined ? base : { ...base, folder: resolved };
   };
 
+  // showingDetail reports whether the conversation area already renders this
+  // thread. A background revalidation (a changed hint, a refresh) then keeps it
+  // on screen instead of flashing the loading state, which would unmount the
+  // view and its message frames and throw the reader back to the top (velo-0l0).
+  const showingDetail = (key: string): boolean => {
+    const shown = detailState.value;
+    return shown.kind === "ready" && shown.detail.key === key;
+  };
+
   const loadDetail = async (current: Route, useCache: boolean): Promise<ThreadDetail | null> => {
     const key = current.threadKey;
     if (key === undefined) {
@@ -1583,7 +1625,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       if (!prefetchedDetails.has(cacheKey)) {
         return null;
       }
-    } else {
+    } else if (!showingDetail(key)) {
       detailState.value = { kind: "loading" };
     }
 
@@ -1617,6 +1659,13 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         }
       }
 
+      // A revalidation that returns the same conversation keeps the object the
+      // view already renders, so nothing re-renders under the reader.
+      const shown = detailState.value;
+      if (shown.kind === "ready" && sameDetail(shown.detail, detail)) {
+        return detail;
+      }
+
       detailState.value = { kind: "ready", detail };
       return detail;
     } catch (err) {
@@ -1624,7 +1673,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         return null;
       }
 
-      handleDetailError(err);
+      handleDetailError(err, key);
       return null;
     }
   };
@@ -1718,8 +1767,9 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         return;
       }
 
-      setCache(key, response);
-      listState.value = { kind: "ready", response };
+      const shown = withoutPendingDiscards(key, response);
+      setCache(key, shown);
+      listState.value = { kind: "ready", response: shown };
       if (current.view === "search") {
         // The notice follows the answer: `searching` raises it, a later answer
         // without it (the merge is done) drops it (030 plan §3).
@@ -2000,6 +2050,286 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
 
     return snapshot;
+  };
+
+  // draftRows maps an open compose window's draft key to the Drafts list row it
+  // was reopened from, so a discard can hide that row at once (velo-9fc). A draft
+  // composed this session has no known row and is absent here.
+  const draftRows = new Map<string, number>();
+  // activeDiscards are rows hidden by a discard, with the cached page keys that
+  // held them. The server answers 204 when a delete is only queued, so the
+  // worker may still be deleting after the HTTP call succeeds: a list reload in
+  // that window must not bring the row back. A marker is in flight until the
+  // HTTP delete settles; a settled one is kept for a grace window and then
+  // expires, because a discard can succeed without deleting (the copy changed or
+  // vanished, so the worker leaves it alone) and the row must not stay hidden
+  // forever. Settled markers expire on the injected Clock; in-flight markers
+  // are never evicted.
+  const discardGraceMs = 30_000;
+  type DiscardMarker = { readonly keys: readonly string[]; settled: boolean; timer: number | undefined };
+  const activeDiscards = new Map<number, DiscardMarker>();
+
+  const dropDiscard = (id: number): void => {
+    const marker = activeDiscards.get(id);
+    if (marker?.timer !== undefined) {
+      deps.clock.clearTimeout(marker.timer);
+    }
+
+    activeDiscards.delete(id);
+  };
+
+  const clearDiscards = (): void => {
+    for (const id of [...activeDiscards.keys()]) {
+      dropDiscard(id);
+    }
+  };
+
+  type HiddenRow = { readonly item: MessageSummary; readonly index: number };
+  const isRowFor = (item: ThreadSummary | MessageSummary, id: number): item is MessageSummary =>
+    !("key" in item) && item.id === id;
+
+  // filteredPages are the cache keys a freshly fetched page was stored under
+  // after a hidden row was filtered out of it. Those pages are stale once the
+  // hiding ends (the server may have kept the row), so expiry and recovery drop
+  // them along with the pages the discard itself hid the row from.
+  const filteredPages = new Set<string>();
+
+  // withoutPendingDiscards drops rows whose discard is still held hidden from a
+  // freshly fetched page, noting the cache key it will be stored under.
+  const withoutPendingDiscards = (key: string, response: ThreadsResponse): ThreadsResponse => {
+    if (activeDiscards.size === 0) {
+      return response;
+    }
+
+    const items = response.items.filter((item) => "key" in item || !activeDiscards.has(item.id));
+    if (items.length === response.items.length) {
+      return response;
+    }
+
+    filteredPages.add(key);
+    return { ...response, total: Math.max(0, response.total - (response.items.length - items.length)), items };
+  };
+
+  const dropFilteredPages = (): void => {
+    for (const key of filteredPages) {
+      cache.delete(key);
+    }
+
+    filteredPages.clear();
+  };
+
+  const hideRow = (response: ThreadsResponse, id: number): { response: ThreadsResponse; hidden: HiddenRow | null } => {
+    const index = response.items.findIndex((item) => isRowFor(item, id));
+    const item = response.items[index];
+    if (item === undefined || "key" in item) {
+      return { response, hidden: null };
+    }
+
+    return {
+      response: { ...response, total: Math.max(0, response.total - 1), items: response.items.filter((_, i) => i !== index) },
+      hidden: { item, index },
+    };
+  };
+
+  const unhideRow = (response: ThreadsResponse, hidden: HiddenRow): ThreadsResponse => {
+    if (response.items.some((item) => isRowFor(item, hidden.item.id))) {
+      return response;
+    }
+
+    const items = [...response.items];
+    items.splice(Math.min(hidden.index, items.length), 0, hidden.item);
+    return { ...response, total: response.total + 1, items };
+  };
+
+  // adjustFolderTotal moves a folder's message total, clamped at zero; it returns
+  // the delta actually applied so a rollback inverts exactly that.
+  const adjustFolderTotal = (folderID: number, delta: number): number => {
+    const current = folders.value;
+    const folder = current?.folders.find((f) => f.id === folderID);
+    if (current === null || folder === undefined) {
+      return 0;
+    }
+
+    const total = Math.max(0, folder.total + delta);
+    if (total === folder.total) {
+      return 0;
+    }
+
+    folders.value = { ...current, folders: current.folders.map((f) => (f.id === folderID ? { ...f, total } : f)) };
+    return total - folder.total;
+  };
+
+  // discardDraftRow is the list side of a draft discard (velo-9fc). The compose
+  // window has already closed; this hides the draft's row from the visible page,
+  // every cached page and the Drafts count right away, and returns the callback
+  // the background delete reports to. A failure puts the row back where it was;
+  // a success keeps it hidden. A draft with no known row (composed this session)
+  // has nothing to hide, so its lists are reloaded once the delete lands.
+  const discardDraftRow = (draftKey: string): ((ok: boolean) => void) => {
+    const id = draftRows.get(draftKey);
+    draftRows.delete(draftKey);
+    if (id === undefined) {
+      return (ok) => {
+        if (ok) {
+          refreshSentAndDrafts();
+        }
+      };
+    }
+
+    const hiddenInCache = new Map<string, HiddenRow>();
+    for (const [key, response] of cache) {
+      const next = hideRow(response, id);
+      if (next.hidden !== null) {
+        cache.set(key, next.response);
+        hiddenInCache.set(key, next.hidden);
+      }
+    }
+
+    const visibleKey = cacheKey(route.value, pageSize(), conversationView());
+    let hiddenVisible: HiddenRow | null = null;
+    const list = listState.value;
+    if (list.kind === "ready") {
+      const next = hideRow(list.response, id);
+      if (next.hidden !== null) {
+        hiddenVisible = next.hidden;
+        listState.value = { kind: "ready", response: next.response };
+        // Drop a selection that named the vanished row, as the other removals do.
+        const present = new Set(next.response.items.map(rowKey));
+        const kept = [...selection.value].filter((key) => present.has(key));
+        if (kept.length !== selection.value.size) {
+          selection.value = new Set(kept);
+        }
+      }
+    }
+
+    // The draft counted in its own folder's total, whichever list showed it.
+    const folderID = (hiddenVisible ?? [...hiddenInCache.values()][0])?.item.folder.id;
+    const applied = folderID === undefined ? 0 : adjustFolderTotal(folderID, -1);
+
+    activeDiscards.set(id, { keys: [...hiddenInCache.keys()], settled: false, timer: undefined });
+
+    return (ok) => {
+      // A worker failure event may already have recovered this discard, reloading
+      // the lists and counts: nothing is left to roll back or to keep hidden.
+      const marker = activeDiscards.get(id);
+      if (marker === undefined) {
+        return;
+      }
+
+      if (ok) {
+        // Queued, not necessarily done (204): keep the row hidden through the
+        // grace window, then let the server's truth decide.
+        marker.settled = true;
+        marker.timer = deps.clock.setTimeout(() => expireDiscard(id), discardGraceMs);
+        return;
+      }
+
+      dropDiscard(id);
+      // Pages fetched meanwhile were filtered of this row, which the server keeps.
+      dropFilteredPages();
+
+      for (const [key, hidden] of hiddenInCache) {
+        const cached = cache.get(key);
+        if (cached !== undefined) {
+          cache.set(key, unhideRow(cached, hidden));
+        }
+      }
+
+      const now = listState.value;
+      if (hiddenVisible !== null && now.kind === "ready" && cacheKey(route.value, pageSize(), conversationView()) === visibleKey) {
+        listState.value = { kind: "ready", response: unhideRow(now.response, hiddenVisible) };
+      }
+
+      if (folderID !== undefined && applied !== 0) {
+        adjustFolderTotal(folderID, -applied);
+      }
+    };
+  };
+
+  // refetchFoldersQuietly refreshes the folder counts; a failure leaves them as
+  // they are, since a count is not worth an error state.
+  const refetchFoldersQuietly = (): void => {
+    void deps.api.folders().then(
+      (next) => {
+        folders.value = next;
+        syncTitle();
+      },
+      (err: unknown) => {
+        if (isSignedOut(err)) {
+          signedOutOnce();
+        }
+      },
+    );
+  };
+
+  // reloadDraftsQuietly refetches the visible Drafts page and swaps it in without
+  // the loading state, so a row the server really deleted does not flicker and
+  // one it still has simply reappears.
+  const reloadDraftsQuietly = async (): Promise<void> => {
+    const current = route.value;
+    if (current.view !== "drafts" || current.threadKey !== undefined) {
+      return;
+    }
+
+    const key = cacheKey(current, pageSize(), conversationView());
+    const gen = generation;
+    const seq = (sequences.get(key) ?? 0) + 1;
+    sequences.set(key, seq);
+
+    try {
+      const response = withoutPendingDiscards(key, await deps.api.threads(queryFor(current)));
+      if (generation !== gen || sequences.get(key) !== seq) {
+        return;
+      }
+
+      setCache(key, response);
+      listState.value = { kind: "ready", response };
+    } catch (err) {
+      if (isSignedOut(err)) {
+        signedOutOnce();
+      }
+    }
+  };
+
+  // expireDiscard ends a settled marker's grace window: the row is no longer
+  // held hidden, so a copy the server kept (a discard that found the draft
+  // changed or gone and left it alone) comes back, and the counts follow.
+  const expireDiscard = (id: number): void => {
+    const marker = activeDiscards.get(id);
+    if (marker === undefined) {
+      return;
+    }
+
+    dropDiscard(id);
+    for (const key of marker.keys) {
+      cache.delete(key);
+    }
+
+    dropFilteredPages();
+    refetchFoldersQuietly();
+    void reloadDraftsQuietly();
+  };
+
+  // recoverFailedDiscards runs on a worker failure that names no action: a draft
+  // discard answers 204 once queued, so an IMAP failure reaches the SPA only as
+  // that event (velo-e1m). The event does not say which discard failed, so every
+  // hidden row is released and the server's truth is reloaded: the cached pages
+  // that held them are dropped, the folder counts are refetched, and the caller
+  // reloads the visible page.
+  const recoverFailedDiscards = (): void => {
+    if (activeDiscards.size === 0) {
+      return;
+    }
+
+    for (const marker of activeDiscards.values()) {
+      for (const key of marker.keys) {
+        cache.delete(key);
+      }
+    }
+
+    dropFilteredPages();
+    clearDiscards();
+    refetchFoldersQuietly();
   };
 
   const performAction = async (req: ActionRequest): Promise<void> => {
@@ -2681,6 +3011,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       clearSearchNotice();
       cancelPrefetch();
       endDrag();
+      clearDiscards();
       inlineReply.value?.dispose();
       inlineReply.value = null;
       inlineReplyThread.value = null;

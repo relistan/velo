@@ -77,8 +77,8 @@ export const fakeMessages = {
   wrongCredentials: "Wrong username or password",
   rateLimited: "Too many sign-in attempts. Please wait a few minutes and try again.",
   capabilities:
-    "This server is missing features Velo needs to keep your mail safe (MOVE or UIDPLUS).",
-  customServersDisabled: "This Velo does not allow custom mail servers.",
+    "This server is missing features Vélo needs to keep your mail safe (MOVE or UIDPLUS).",
+  customServersDisabled: "This Vélo does not allow custom mail servers.",
 } as const;
 
 /** The sign-in scenario a test scripts; the fake derives status and body from it. */
@@ -171,6 +171,9 @@ export class FakeApi implements ApiClient {
   private draftSaveReplies: { omittedAttachments: boolean; duplicate: boolean }[] = [];
   /** The next discard failure (null: succeed). */
   private deleteDraftError: ApiError | null = null;
+  /** An optional gate that holds deleteDraft calls for optimistic-discard tests. */
+  private deleteDraftGate: Promise<void> | null = null;
+  private releaseDeleteDraftGate: (() => void) | null = null;
   /** The scripted parsed-draft answer keyed by message row id (024). */
   private parsedDraftData = new Map<number, ParsedDraft>();
   /** The next upload failure (null: succeed). */
@@ -589,6 +592,21 @@ export class FakeApi implements ApiClient {
     return this;
   }
 
+  /** holdDeleteDrafts makes every following deleteDraft wait for releaseDeleteDrafts. */
+  holdDeleteDrafts(): this {
+    this.deleteDraftGate = new Promise<void>((resolve) => {
+      this.releaseDeleteDraftGate = resolve;
+    });
+    return this;
+  }
+
+  /** releaseDeleteDrafts releases every deleteDraft held by holdDeleteDrafts. */
+  releaseDeleteDrafts(): void {
+    this.releaseDeleteDraftGate?.();
+    this.deleteDraftGate = null;
+    this.releaseDeleteDraftGate = null;
+  }
+
   /** onParsedDraft scripts GET /api/drafts/{id}: compose state and its copy. */
   onParsedDraft(id: number, parsed: ParsedDraft): this {
     this.parsedDraftData.set(id, parsed);
@@ -715,6 +733,10 @@ export class FakeApi implements ApiClient {
 
   async deleteDraft(key: string, identity: DraftIdentity): Promise<void> {
     this.calls.push({ kind: "deleteDraft", key, identity });
+
+    if (this.deleteDraftGate !== null) {
+      await this.deleteDraftGate;
+    }
 
     if (this.deleteDraftError !== null) {
       throw this.deleteDraftError;

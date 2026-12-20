@@ -30,8 +30,8 @@ describe("FakeNavigation", () => {
 
   it("records the title set through the seam", () => {
     const nav = new FakeNavigation();
-    nav.setTitle("Inbox (3) – Velo");
+    nav.setTitle("Inbox (3) – Vélo");
 
-    expect(nav.titleText()).toBe("Inbox (3) – Velo");
+    expect(nav.titleText()).toBe("Inbox (3) – Vélo");
   });
 });

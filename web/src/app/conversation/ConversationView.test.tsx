@@ -194,6 +194,54 @@ describe("ConversationView", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("does not exist"));
   });
 
+  it("keeps the article and message frames mounted when a changed hint refetches the thread (velo-0l0)", async () => {
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", inbox([threadRow("k1", "Hello there")]))
+      .onThreadDetail("k1", detail("k1"));
+
+    const { eventSource } = renderApp({ api, signedIn: true, path: "/inbox/k1" });
+
+    // The loading view is also an article, so wait for the ready one (its frame) first.
+    await waitFor(() => expect(document.querySelector("iframe")).not.toBeNull());
+    const article = screen.getByRole("article");
+    const frame = document.querySelector("iframe");
+    const before = api.threadCalls().length;
+
+    // The reader has scrolled; a background hint must not rebuild the page.
+    eventSource.last()?.push("changed", { threads: ["k1"], folders: [] });
+    await waitFor(() => expect(api.threadCalls().length).toBe(before + 1));
+
+    expect(screen.getByRole("article")).toBe(article);
+    expect(document.querySelector("iframe")).toBe(frame);
+  });
+
+  it("keeps the article and message frames mounted when the background refetch fails (velo-0l0)", async () => {
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", inbox([threadRow("k1", "Hello there")]))
+      .onThreadDetail("k1", detail("k1"));
+
+    const { eventSource } = renderApp({ api, signedIn: true, path: "/inbox/k1" });
+
+    // The loading view is also an article, so wait for the ready one (its frame) first.
+    await waitFor(() => expect(document.querySelector("iframe")).not.toBeNull());
+    const article = screen.getByRole("article");
+    const frame = document.querySelector("iframe");
+    const before = api.threadCalls().length;
+
+    api.onThreadDetailError({ status: 503, code: "unavailable", message: "try later" });
+    eventSource.last()?.push("changed", { threads: ["k1"], folders: [] });
+    await waitFor(() => expect(api.threadCalls().length).toBe(before + 1));
+    await screen.findByText(strings.conversation.refreshFailed);
+
+    expect(screen.getByRole("article")).toBe(article);
+    expect(document.querySelector("iframe")).toBe(frame);
+    expect(screen.queryByText(strings.conversation.error)).toBeNull();
+  });
+
   it("expands older messages as a native button and resets the state on navigation", async () => {
     const api = new FakeApi()
       .onSession(session)

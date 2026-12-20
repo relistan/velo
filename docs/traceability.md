@@ -11,7 +11,7 @@ implements the capability; `—` means not yet implemented.
 | Operator lists trusted proxies | §4, §5.4 | `TestValidateTable` (`trusted_proxies` hostname rejected), `TestParseTrustedProxies` |
 | Operator keeps the data directory | §4, §9.1 | `TestDefaults`, `TestValidateTable` |
 | Extra CA bundle for mail servers | §4, §6.2 | `TestLoadFullFile`, `TestNewTrust`, `TestImplicitTLS`, `TestUnknownCA` |
-| Effective config logged once, secrets masked | §17 | `TestLogStartupMasksSecrets`, `TestMaskFunction`, `TestP2NoCredentialCanaryInConfigLog` |
+| Effective config printed once as plain text to stdout, secrets masked | §17 | `TestPrintStartupMasksSecrets`, `TestPrintStartupIsPlainMultiLineText`, `TestMaskFunction`, `TestP2NoCredentialCanaryInConfigLog` |
 | Custom servers may not reach private networks | §6.3 | `TestIsGlobal`, `TestRefusalUniformity`, `TestPolicy`, `TestRefusedNeverContactsServer` |
 | Data directory holds velo.db and per-user state | §9.1 | `TestPathsLayout`, `TestOpenCreatesPrivateBase`, `TestOpenDSNEscaping` |
 | User input never forms a path (`users/<hash>/`) | §9.1 | `TestUserKeyHashStable`, `TestUserKeyHashSeparation`, `TestParseUserHashRejectsTraversal`, `TestEnsureUserDirRefusesForgedHash` |
@@ -57,7 +57,7 @@ implements the capability; `—` means not yet implemented.
 | Web unit tier runs under a speed budget | §7, §12.3 | `summarize`, `formatReport` (vitest), `TestBudgetReporter` |
 | Tests never reach the network | §10 | `network guard` (vitest) |
 | Operator runs one binary: config, store, edge, graceful shutdown | §17, §20 | `TestNewServerTLSOff`, `TestNewServerTLSCertPair`, `TestNewServerTLSMissingFile`, `TestNewServerTLSACME`, `TestEdgePolicy`, `TestServeWholeProcess`, `TestServeSIGTERM` |
-| Effective config logged once start-up, env read only in main | §4, §17 | `TestLogStartupMasksSecrets`, `TestServeWholeProcess` (child logs to stdout) |
+| Effective config printed once at start-up, env read only in main | §4, §17 | `TestPrintStartupMasksSecrets`, `TestServeSIGTERM` (config on stdout, JSON log on stderr) |
 | HTTP responses carry the §16 security headers; HSTS only under HTTPS | §16 | `TestSecurityHeaders` |
 | State-changing API needs `X-Velo` and a matching `Origin`; GET/HEAD exempt | §5.3 | `TestCSRFMatrix`, `TestServeWholeProcess/csrf_refusal` |
 | API bodies capped at 1 MiB → `413 request_too_large` | §16 | `TestBodyCap` |

@@ -504,7 +504,7 @@ func (s *server) withSession(w http.ResponseWriter, r *http.Request) (authResult
 func (s *server) writeSyncing(w http.ResponseWriter, r *http.Request) {
 	writeFailure(w, s.apiLogger(), Failure{
 		Status: http.StatusServiceUnavailable, Code: "syncing",
-		Message: "Velo is still getting your mail ready. Please try again in a moment.",
+		Message: "Vélo is still getting your mail ready. Please try again in a moment.",
 	})
 }
 
@@ -513,7 +513,7 @@ func (s *server) writeInternal(w http.ResponseWriter, r *http.Request, err error
 	s.apiLogger().Error("api: request failed", userLogAttrs(r, "path", logPath(r.URL.Path), "error", err)...)
 	writeFailure(w, s.apiLogger(), Failure{
 		Status: http.StatusInternalServerError, Code: "internal",
-		Message: "Something went wrong on Velo's side.",
+		Message: "Something went wrong on Vélo's side.",
 	})
 }
 

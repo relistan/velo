@@ -36,13 +36,13 @@ func Classify(err error) Failure {
 			Message: "Too many sign-in attempts. Please wait a few minutes and try again."}
 	case errors.Is(err, signin.ErrCustomServersDisabled):
 		return Failure{Status: 400, Code: "custom_servers_disabled",
-			Message: "This Velo does not allow custom mail servers."}
+			Message: "This Vélo does not allow custom mail servers."}
 	case errors.Is(err, signin.ErrInvalidRequest):
 		return Failure{Status: 400, Code: "invalid_request",
 			Message: "Please fill in your username, password and server details."}
 	case errors.Is(err, netguard.ErrRefused):
 		return Failure{Status: 400, Code: "server_refused",
-			Message: "Velo can't connect to that server."}
+			Message: "Vélo can't connect to that server."}
 	case errors.Is(err, netguard.ErrCertificate):
 		return Failure{Status: 502, Code: "certificate",
 			Message: "Couldn't verify the server's certificate."}
@@ -51,7 +51,7 @@ func Classify(err error) Failure {
 			Message: "This server doesn't support STARTTLS."}
 	case errors.Is(err, imapc.ErrMissingCapability):
 		return Failure{Status: 502, Code: "capabilities",
-			Message: "This server is missing features Velo needs to keep your mail safe (MOVE or UIDPLUS)."}
+			Message: "This server is missing features Vélo needs to keep your mail safe (MOVE or UIDPLUS)."}
 	case errors.Is(err, signin.ErrTimeout):
 		return Failure{Status: 502, Code: "server_unreachable",
 			Message: "The mail server took too long to respond."}
@@ -62,6 +62,6 @@ func Classify(err error) Failure {
 		return Failure{Status: 502, Code: "server_unreachable",
 			Message: "Couldn't establish a secure connection to the server."}
 	default:
-		return Failure{Status: 500, Code: "internal", Message: "Something went wrong on Velo's side."}
+		return Failure{Status: 500, Code: "internal", Message: "Something went wrong on Vélo's side."}
 	}
 }

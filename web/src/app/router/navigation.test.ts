@@ -35,7 +35,7 @@ function fakeWindow() {
     state.hash = hash !== "" ? `#${hash}` : "";
   }
 
-  const doc = { title: "Velo" } as Document;
+  const doc = { title: "Vélo" } as Document;
 
   return { win, doc, pushes, firePopstate: () => listeners.forEach((fn) => fn(new Event("popstate"))), state };
 }
@@ -80,9 +80,9 @@ describe("browserNavigation", () => {
 
   it("sets the document title", () => {
     const { win, doc } = fakeWindow();
-    browserNavigation(win, doc).setTitle("Inbox (12) – Velo");
+    browserNavigation(win, doc).setTitle("Inbox (12) – Vélo");
 
-    expect(doc.title).toBe("Inbox (12) – Velo");
+    expect(doc.title).toBe("Inbox (12) – Vélo");
   });
 
   it("unsubscribes cleanly", () => {

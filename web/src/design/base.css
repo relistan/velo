@@ -47,22 +47,26 @@ textarea {
 }
 
 /* Skip to content (SPEC.md §15.8): the first thing a keyboard user meets, it
- * jumps to <main>. Hidden until focused, then a plain floating affordance. */
+ * jumps to <main>. Hidden until focused, then a plain floating affordance.
+ * It rests fully above the viewport by translating its own height (plus a
+ * margin) rather than a fixed offset, so a taller link can never leave a sliver
+ * of the accent colour showing above the logo. */
 .skip-link {
   position: absolute;
   left: var(--space-2);
-  top: calc(-1 * var(--space-6));
+  top: var(--space-2);
+  transform: translateY(calc(-100% - var(--space-4)));
   z-index: 200;
   padding: var(--space-2) var(--space-4);
   border-radius: var(--radius-md);
   background: var(--color-accent);
   color: var(--color-accent-text);
   text-decoration: none;
-  transition: top var(--motion);
+  transition: transform var(--motion);
 }
 
 .skip-link:focus-visible {
-  top: var(--space-2);
+  transform: translateY(0);
 }
 
 /* Motion: floating things only, and nothing at all under reduced motion

@@ -10,7 +10,7 @@
   "response": {
     "error": {
       "code": "capabilities",
-      "message": "This server is missing features Velo needs to keep your mail safe (MOVE or UIDPLUS)."
+      "message": "This server is missing features Vélo needs to keep your mail safe (MOVE or UIDPLUS)."
     }
   }
 }
