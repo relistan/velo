@@ -237,9 +237,10 @@ func startParams(ev signin.SignInEvent) worker.StartParams {
 			Security: smtpc.Security(ev.SMTP.Security),
 			Trusted:  ev.SMTPTrusted,
 		},
-		// A separate sending password supplied at sign-in reaches the worker here,
-		// so its first send authenticates with it instead of the IMAP password
-		// (SPEC §5.6). The plaintext travels only through the deferred hook.
+		// A separate sending login and password supplied at sign-in reach the
+		// worker here, so its first send authenticates with them instead of the
+		// IMAP ones (SPEC §5.6). The plaintext travels only through the deferred hook.
+		SMTPUsername:    ev.SMTPUsername,
 		SMTPPassword:    smtpPasswordFunc(ev),
 		SMTPPasswordSet: ev.SMTPPasswordSet,
 	}

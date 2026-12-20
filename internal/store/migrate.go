@@ -8,7 +8,7 @@ import (
 
 // schemaVersion is the version the current migrations bring the database to.
 // It is the value stored in PRAGMA user_version.
-const schemaVersion = 3
+const schemaVersion = 4
 
 // migration is one forward step: the SQL to run and the version it installs.
 type migration struct {
@@ -24,8 +24,16 @@ func migrations() []migration {
 		{version: 1, sql: schemaV1},
 		{version: 2, sql: schemaV2},
 		{version: 3, sql: schemaV3},
+		{version: 4, sql: schemaV4},
 	}
 }
+
+// schemaV4 adds the separate SMTP login to a session (SPEC §5.6). It sits beside
+// the sealed smtp_secret because a login is not a secret (the users table holds
+// the IMAP one in the clear). Existing rows backfill to empty (same as IMAP).
+const schemaV4 = `
+ALTER TABLE sessions ADD COLUMN smtp_username TEXT NOT NULL DEFAULT '';
+`
 
 // schemaV3 adds the SMTP submission endpoint to the user identity (025,
 // SPEC §5.6, §12.3). Like the IMAP columns it is durable user-row data, not a

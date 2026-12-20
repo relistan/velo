@@ -43,6 +43,7 @@ import {
   isThreadRow,
   rowKey,
   selectBy,
+  selectRange,
   targetsFor,
   toggle as toggleSelection,
 } from "../keyboard/selection";
@@ -250,6 +251,13 @@ export interface ShellStore {
   setActiveRow(key: string): void;
   /** selectActive toggles the active row's selection (`x`). */
   selectActive(): void;
+  /**
+   * selectRow is a click on a row's select affordance (SPEC §15.3). A plain
+   * click toggles the row and makes it the anchor; with `range` it selects (or
+   * deselects, as the anchor is) every row from the anchor to this one, keeps
+   * other selections, and moves the anchor here.
+   */
+  selectRow(key: string, range: boolean): void;
   /** selectFilter applies a `*` filter to the page. */
   selectFilter(filter: SelectFilter): void;
   /** clearSelection empties the selection. */
@@ -535,6 +543,9 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // The keyboard layer's screen state (032, SPEC §15.6/§15.8). These are per-mount
   // signals like the rest, never module-level (TESTING §12.2).
   const selection = signal<ReadonlySet<string>>(new Set());
+  // selectionAnchor is the row key a shift-click ranges from: the row last
+  // toggled by click or `x`. It is not a signal; nothing renders from it.
+  let selectionAnchor: string | null = null;
   const activeIndex = signal(-1);
   const helpOpen = signal(false);
   const pickerOpen = signal(false);
@@ -632,7 +643,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       size: composeSize(),
       viewport: composeViewport(),
       onResize: rememberComposeSize,
-      onDiscardStart: (draftKey) => discardDraftRow(draftKey),
+      onDiscardStart: (messageId) => discardDraftRow(messageId),
       onDiscardFailed: (message) => showToast(message, { tone: "error" }),
     });
     addComposeWindow(store);
@@ -671,7 +682,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       size: composeSize(),
       viewport: composeViewport(),
       onResize: rememberComposeSize,
-      onDiscardStart: (draftKey) => discardDraftRow(draftKey),
+      onDiscardStart: (messageId) => discardDraftRow(messageId),
       onDiscardFailed: (message) => showToast(message, { tone: "error" }),
     });
     inlineReply.value = current;
@@ -752,8 +763,6 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       current.cc.value = parsed.cc;
       current.bcc.value = parsed.bcc;
       current.adoptIdentity({ messageId: parsed.messageId, uid: parsed.uid, uidValidity: parsed.uidValidity });
-      // Remember which list row this window edits, so a discard can hide it at once.
-      draftRows.set(current.draftKey, id);
     }
   };
 
@@ -1819,6 +1828,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     // (032 plan §1, §4).
     if (next.threadKey === undefined && formatRoute(previous) !== formatRoute(next)) {
       selection.value = new Set();
+      selectionAnchor = null;
     }
 
     // Settings is a shell screen, not a list: it loads no threads (031).
@@ -2052,14 +2062,14 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     return snapshot;
   };
 
-  // draftRows maps an open compose window's draft key to the Drafts list row it
-  // was reopened from, so a discard can hide that row at once (velo-9fc). A draft
-  // composed this session has no known row and is absent here.
-  const draftRows = new Map<string, number>();
-  // activeDiscards are rows hidden by a discard, with the cached page keys that
-  // held them. The server answers 204 when a delete is only queued, so the
-  // worker may still be deleting after the HTTP call succeeds: a list reload in
-  // that window must not bring the row back. A marker is in flight until the
+  // activeDiscards are draft rows hidden by a discard, keyed by the draft's
+  // Message-ID (velo-r6u), with the cached page keys that held them. A draft's
+  // Message-ID is the one identity that survives its saves (each save appends a
+  // new copy with a new row id and UID) and that a Drafts row exposes, so a draft
+  // reopened from the list and one composed this session are hidden the same way.
+  // The server answers 204 when a delete is only queued, so the worker may
+  // still be deleting after the HTTP call succeeds: a list reload in that
+  // window must not bring the row back. A marker is in flight until the
   // HTTP delete settles; a settled one is kept for a grace window and then
   // expires, because a discard can succeed without deleting (the copy changed or
   // vanished, so the worker leaves it alone) and the row must not stay hidden
@@ -2067,26 +2077,26 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // are never evicted.
   const discardGraceMs = 30_000;
   type DiscardMarker = { readonly keys: readonly string[]; settled: boolean; timer: number | undefined };
-  const activeDiscards = new Map<number, DiscardMarker>();
+  const activeDiscards = new Map<string, DiscardMarker>();
 
-  const dropDiscard = (id: number): void => {
-    const marker = activeDiscards.get(id);
+  const dropDiscard = (messageId: string): void => {
+    const marker = activeDiscards.get(messageId);
     if (marker?.timer !== undefined) {
       deps.clock.clearTimeout(marker.timer);
     }
 
-    activeDiscards.delete(id);
+    activeDiscards.delete(messageId);
   };
 
   const clearDiscards = (): void => {
-    for (const id of [...activeDiscards.keys()]) {
-      dropDiscard(id);
+    for (const messageId of [...activeDiscards.keys()]) {
+      dropDiscard(messageId);
     }
   };
 
   type HiddenRow = { readonly item: MessageSummary; readonly index: number };
-  const isRowFor = (item: ThreadSummary | MessageSummary, id: number): item is MessageSummary =>
-    !("key" in item) && item.id === id;
+  const isRowFor = (item: ThreadSummary | MessageSummary, messageId: string): item is MessageSummary =>
+    !("key" in item) && item.messageId === messageId;
 
   // filteredPages are the cache keys a freshly fetched page was stored under
   // after a hidden row was filtered out of it. Those pages are stale once the
@@ -2101,7 +2111,9 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       return response;
     }
 
-    const items = response.items.filter((item) => "key" in item || !activeDiscards.has(item.id));
+    const items = response.items.filter(
+      (item) => "key" in item || item.messageId === undefined || !activeDiscards.has(item.messageId),
+    );
     if (items.length === response.items.length) {
       return response;
     }
@@ -2118,8 +2130,11 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     filteredPages.clear();
   };
 
-  const hideRow = (response: ThreadsResponse, id: number): { response: ThreadsResponse; hidden: HiddenRow | null } => {
-    const index = response.items.findIndex((item) => isRowFor(item, id));
+  const hideRow = (
+    response: ThreadsResponse,
+    messageId: string,
+  ): { response: ThreadsResponse; hidden: HiddenRow | null } => {
+    const index = response.items.findIndex((item) => isRowFor(item, messageId));
     const item = response.items[index];
     if (item === undefined || "key" in item) {
       return { response, hidden: null };
@@ -2131,8 +2146,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     };
   };
 
-  const unhideRow = (response: ThreadsResponse, hidden: HiddenRow): ThreadsResponse => {
-    if (response.items.some((item) => isRowFor(item, hidden.item.id))) {
+  const unhideRow = (response: ThreadsResponse, hidden: HiddenRow, messageId: string): ThreadsResponse => {
+    if (response.items.some((item) => isRowFor(item, messageId))) {
       return response;
     }
 
@@ -2163,22 +2178,14 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // window has already closed; this hides the draft's row from the visible page,
   // every cached page and the Drafts count right away, and returns the callback
   // the background delete reports to. A failure puts the row back where it was;
-  // a success keeps it hidden. A draft with no known row (composed this session)
-  // has nothing to hide, so its lists are reloaded once the delete lands.
-  const discardDraftRow = (draftKey: string): ((ok: boolean) => void) => {
-    const id = draftRows.get(draftKey);
-    draftRows.delete(draftKey);
-    if (id === undefined) {
-      return (ok) => {
-        if (ok) {
-          refreshSentAndDrafts();
-        }
-      };
-    }
-
+  // a success keeps it hidden. The row is found by the draft's Message-ID
+  // (velo-r6u), so a draft composed or autosaved this session is hidden as well
+  // as one reopened from the list. A draft whose row is on no loaded page has
+  // nothing to hide, so its lists are reloaded once the delete lands.
+  const discardDraftRow = (messageId: string): ((ok: boolean) => void) => {
     const hiddenInCache = new Map<string, HiddenRow>();
     for (const [key, response] of cache) {
-      const next = hideRow(response, id);
+      const next = hideRow(response, messageId);
       if (next.hidden !== null) {
         cache.set(key, next.response);
         hiddenInCache.set(key, next.hidden);
@@ -2189,7 +2196,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     let hiddenVisible: HiddenRow | null = null;
     const list = listState.value;
     if (list.kind === "ready") {
-      const next = hideRow(list.response, id);
+      const next = hideRow(list.response, messageId);
       if (next.hidden !== null) {
         hiddenVisible = next.hidden;
         listState.value = { kind: "ready", response: next.response };
@@ -2206,12 +2213,13 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     const folderID = (hiddenVisible ?? [...hiddenInCache.values()][0])?.item.folder.id;
     const applied = folderID === undefined ? 0 : adjustFolderTotal(folderID, -1);
 
-    activeDiscards.set(id, { keys: [...hiddenInCache.keys()], settled: false, timer: undefined });
+    const nothingHidden = hiddenVisible === null && hiddenInCache.size === 0;
+    activeDiscards.set(messageId, { keys: [...hiddenInCache.keys()], settled: false, timer: undefined });
 
     return (ok) => {
       // A worker failure event may already have recovered this discard, reloading
       // the lists and counts: nothing is left to roll back or to keep hidden.
-      const marker = activeDiscards.get(id);
+      const marker = activeDiscards.get(messageId);
       if (marker === undefined) {
         return;
       }
@@ -2220,24 +2228,28 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         // Queued, not necessarily done (204): keep the row hidden through the
         // grace window, then let the server's truth decide.
         marker.settled = true;
-        marker.timer = deps.clock.setTimeout(() => expireDiscard(id), discardGraceMs);
+        marker.timer = deps.clock.setTimeout(() => expireDiscard(messageId), discardGraceMs);
+        if (nothingHidden) {
+          refreshSentAndDrafts();
+        }
+
         return;
       }
 
-      dropDiscard(id);
+      dropDiscard(messageId);
       // Pages fetched meanwhile were filtered of this row, which the server keeps.
       dropFilteredPages();
 
       for (const [key, hidden] of hiddenInCache) {
         const cached = cache.get(key);
         if (cached !== undefined) {
-          cache.set(key, unhideRow(cached, hidden));
+          cache.set(key, unhideRow(cached, hidden, messageId));
         }
       }
 
       const now = listState.value;
       if (hiddenVisible !== null && now.kind === "ready" && cacheKey(route.value, pageSize(), conversationView()) === visibleKey) {
-        listState.value = { kind: "ready", response: unhideRow(now.response, hiddenVisible) };
+        listState.value = { kind: "ready", response: unhideRow(now.response, hiddenVisible, messageId) };
       }
 
       if (folderID !== undefined && applied !== 0) {
@@ -2294,13 +2306,13 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // expireDiscard ends a settled marker's grace window: the row is no longer
   // held hidden, so a copy the server kept (a discard that found the draft
   // changed or gone and left it alone) comes back, and the counts follow.
-  const expireDiscard = (id: number): void => {
-    const marker = activeDiscards.get(id);
+  const expireDiscard = (messageId: string): void => {
+    const marker = activeDiscards.get(messageId);
     if (marker === undefined) {
       return;
     }
 
-    dropDiscard(id);
+    dropDiscard(messageId);
     for (const key of marker.keys) {
       cache.delete(key);
     }
@@ -2547,14 +2559,27 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
 
     selection.value = toggleSelection(selection.value, rowKey(item));
+    selectionAnchor = rowKey(item);
+  };
+
+  // selectRow is the pointer's one selection path (checkbox and shift-click on
+  // a row). The anchor is a key, not an index, so a row that has since left the
+  // page stops matching and the next shift-click acts as a plain one.
+  const selectRow = (key: string, range: boolean): void => {
+    selection.value = range
+      ? selectRange(listItems(), selection.value, selectionAnchor, key)
+      : toggleSelection(selection.value, key);
+    selectionAnchor = key;
   };
 
   const selectFilter = (filter: SelectFilter): void => {
     selection.value = selectBy(listItems(), filter);
+    selectionAnchor = null;
   };
 
   const clearSelection = (): void => {
     selection.value = new Set();
+    selectionAnchor = null;
   };
 
   // actOnRow applies an action to exactly one row, for the checkbox's star and
@@ -2923,6 +2948,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     moveActive,
     setActiveRow,
     selectActive,
+    selectRow,
     selectFilter,
     clearSelection,
     actOnRow,

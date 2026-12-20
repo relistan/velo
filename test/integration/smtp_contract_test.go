@@ -53,6 +53,15 @@ func (b *sinkBackend) setPassword(password string) {
 	b.password = password
 }
 
+// setUsername replaces the login the sink accepts, so a test can prove a split
+// account's distinct sending login is the one used.
+func (b *sinkBackend) setUsername(username string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.username = username
+}
+
 // Accepted returns the recorded message bodies.
 func (b *sinkBackend) Accepted() [][]byte {
 	b.mu.Lock()

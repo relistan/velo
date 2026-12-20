@@ -96,6 +96,7 @@ type ThreadPage struct {
 type MessageRow struct {
 	ID            int64
 	ThreadKey     string
+	MessageID     string
 	From          Address
 	Subject       string
 	Snippet       string
@@ -681,7 +682,7 @@ func (c *Cache) countMessages(ctx context.Context, match predicate) (int, error)
 // messagePage selects one page of matching message rows, newest-first.
 func (c *Cache) messagePage(ctx context.Context, match predicate, page, size int) ([]MessageRow, error) {
 	q := `
-		SELECT m.id, COALESCE(t.key, ''), m.from_name, m.from_addr, m.subject, m.snippet,
+		SELECT m.id, COALESCE(t.key, ''), m.message_id, m.from_name, m.from_addr, m.subject, m.snippet,
 		       m.flags, m.has_attachment, m.body_state, ` + newestDateSQL + `,
 		       f.id, f.name, f.role
 		FROM messages m
@@ -710,7 +711,7 @@ func (c *Cache) messagePage(ctx context.Context, match predicate, page, size int
 			role  sql.NullString
 		)
 
-		if err := rows.Scan(&m.ID, &m.ThreadKey, &m.From.Name, &m.From.Addr, &m.Subject,
+		if err := rows.Scan(&m.ID, &m.ThreadKey, &m.MessageID, &m.From.Name, &m.From.Addr, &m.Subject,
 			&m.Snippet, &flags, &m.HasAttachment, &m.BodyState, &date,
 			&m.Folder.ID, &m.Folder.Name, &role); err != nil {
 			return nil, fmt.Errorf("store: scan message row: %w", err)

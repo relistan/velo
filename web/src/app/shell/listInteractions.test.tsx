@@ -126,6 +126,146 @@ describe("row affordances (034)", () => {
     expect(navigation.path()).toBe("/inbox");
   });
 
+  const rowCheckbox = (subject: string): Promise<HTMLInputElement> =>
+    screen.findByRole("checkbox", {
+      name: strings.shell.rowCheckbox.replace("{subject}", subject),
+    }) as Promise<HTMLInputElement>;
+
+  const fourRows = (): FakeApi =>
+    new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads(
+        "inbox",
+        page([thread("a", "Alpha"), thread("b", "Beta"), thread("c", "Gamma"), thread("d", "Delta")]),
+      );
+
+  it("range-selects from the anchor with a shift-click on a checkbox, without opening", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { navigation } = app(fourRows());
+
+    await user.click(await rowCheckbox("Beta"));
+    await user.keyboard("{Shift>}");
+    await user.click(await rowCheckbox("Delta"));
+    await user.keyboard("{/Shift}");
+
+    expect((await rowCheckbox("Alpha")).checked).toBe(false);
+    expect((await rowCheckbox("Beta")).checked).toBe(true);
+    expect((await rowCheckbox("Gamma")).checked).toBe(true);
+    expect((await rowCheckbox("Delta")).checked).toBe(true);
+    expect(navigation.path()).toBe("/inbox");
+  });
+
+  it("keeps other selections and ranges upward from the moved anchor", async () => {
+    const user = userEvent.setup({ delay: null });
+    app(fourRows());
+
+    await user.click(await rowCheckbox("Alpha"));
+    await user.click(await rowCheckbox("Delta"));
+    await user.keyboard("{Shift>}");
+    await user.click(await rowCheckbox("Beta"));
+    await user.keyboard("{/Shift}");
+
+    expect((await rowCheckbox("Alpha")).checked).toBe(true);
+    expect((await rowCheckbox("Beta")).checked).toBe(true);
+    expect((await rowCheckbox("Gamma")).checked).toBe(true);
+    expect((await rowCheckbox("Delta")).checked).toBe(true);
+  });
+
+  it("deselects the range when the anchor was unchecked", async () => {
+    const user = userEvent.setup({ delay: null });
+    app(fourRows());
+
+    await user.click(await rowCheckbox("Alpha"));
+    await user.keyboard("{Shift>}");
+    await user.click(await rowCheckbox("Delta"));
+    await user.keyboard("{/Shift}");
+    await user.click(await rowCheckbox("Beta"));
+    await user.keyboard("{Shift>}");
+    await user.click(await rowCheckbox("Gamma"));
+    await user.keyboard("{/Shift}");
+
+    expect((await rowCheckbox("Alpha")).checked).toBe(true);
+    expect((await rowCheckbox("Beta")).checked).toBe(false);
+    expect((await rowCheckbox("Gamma")).checked).toBe(false);
+    expect((await rowCheckbox("Delta")).checked).toBe(true);
+  });
+
+  it("range-selects on a shift-click anywhere on the row instead of opening it", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { navigation } = app(fourRows());
+
+    await user.click(await rowCheckbox("Alpha"));
+    const gamma = await rowFor("Gamma");
+    await user.keyboard("{Shift>}");
+    await user.click(within(gamma).getByText("Gamma", { selector: ".row__subject-text" }));
+    await user.keyboard("{/Shift}");
+
+    expect((await rowCheckbox("Alpha")).checked).toBe(true);
+    expect((await rowCheckbox("Beta")).checked).toBe(true);
+    expect((await rowCheckbox("Gamma")).checked).toBe(true);
+    expect((await rowCheckbox("Delta")).checked).toBe(false);
+    expect(gamma.getAttribute("aria-selected")).toBe("true");
+    expect(navigation.path()).toBe("/inbox");
+  });
+
+  it("still opens a row on a plain click", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = fourRows().onThreadDetail("b", detail("b"));
+    const { navigation } = app(api);
+
+    await user.click(within(await rowFor("Beta")).getByText("Beta", { selector: ".row__subject-text" }));
+
+    await waitFor(() => expect(navigation.path()).toBe("/inbox/b"));
+  });
+
+  it("suppresses the browser's text selection on a shift-press, not on a plain press", async () => {
+    app(fourRows());
+
+    const row = await rowFor("Beta");
+    expect(fireEvent.mouseDown(row, { shiftKey: true })).toBe(false);
+    expect(fireEvent.mouseDown(row)).toBe(true);
+  });
+
+  it("moves focus to the clicked row on a shift-press, since the default is suppressed", async () => {
+    app(fourRows());
+
+    const row = await rowFor("Beta");
+    expect(document.activeElement).not.toBe(row);
+    fireEvent.mouseDown(row, { shiftKey: true });
+    expect(document.activeElement).toBe(row);
+  });
+
+  it("range-selects message rows when conversation view is off", async () => {
+    const user = userEvent.setup({ delay: null });
+    const message = (id: number, subject: string): MessageSummary => ({
+      id,
+      threadKey: `k${id}`,
+      from: { name: "Ann Lee", addr: address("ann.lee") },
+      subject,
+      snippet: "the snippet",
+      date: "2024-03-04T14:14:00Z",
+      folder: { id: 1, name: "INBOX", role: "inbox" },
+      unread: false,
+      starred: false,
+      hasAttachment: false,
+    });
+    const api = new FakeApi()
+      .onSession({ ...session, settings: { ...session.settings, conversationView: false } })
+      .onFolders(folders)
+      .onThreads("inbox", { total: 3, items: [message(1, "One"), message(2, "Two"), message(3, "Three")] });
+    app(api);
+
+    await user.click(await rowCheckbox("One"));
+    await user.keyboard("{Shift>}");
+    await user.click(await rowCheckbox("Three"));
+    await user.keyboard("{/Shift}");
+
+    expect((await rowCheckbox("One")).checked).toBe(true);
+    expect((await rowCheckbox("Two")).checked).toBe(true);
+    expect((await rowCheckbox("Three")).checked).toBe(true);
+  });
+
   it("stars and unstars one row without opening", async () => {
     const user = userEvent.setup({ delay: null });
     const api = new FakeApi()

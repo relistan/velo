@@ -302,8 +302,29 @@ func TestSendKill9LeavesDraftNothingSent(t *testing.T) {
 func (s *sendServer) signInWithSMTPPassword(t *testing.T, base, smtpPassword string) *http.Cookie {
 	t.Helper()
 
-	body := fmt.Sprintf(`{"username":%q,"password":%q,"smtp_password":%q}`,
-		s.username, s.password, smtpPassword)
+	return s.signInWithSMTP(t, base, "", smtpPassword)
+}
+
+// signInWithSMTP signs the child in with an optional separate sending login and
+// password (either may be empty), returning the session cookie (SPEC §5.6).
+func (s *sendServer) signInWithSMTP(t *testing.T, base, smtpUsername, smtpPassword string) *http.Cookie {
+	t.Helper()
+
+	fields := map[string]string{"username": s.username, "password": s.password}
+	if smtpUsername != "" {
+		fields["smtp_username"] = smtpUsername
+	}
+
+	if smtpPassword != "" {
+		fields["smtp_password"] = smtpPassword
+	}
+
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("marshal sign-in body: %v", err)
+	}
+
+	body := string(raw)
 
 	resp := mustPostJSON(t, base+"/api/session", body, nil)
 	defer drain(t, resp)
@@ -356,6 +377,44 @@ func TestSendSignInSeparateSMTPPassword(t *testing.T) {
 
 	if n := len(mail.smtpSink.Accepted()); n != 1 {
 		t.Fatalf("SMTP accepted %d messages after SIGTERM, want 1 (the separate sending password was not used)", n)
+	}
+}
+
+// TestSendSignInSeparateSMTPUsername proves a split account: the separate sending
+// login and password supplied at sign-in are what the first send authenticates
+// SMTP with, while the IMAP login is the account's own (SPEC §5.6). The sink
+// accepts only the relay login, so a fallback to the IMAP username is refused.
+func TestSendSignInSeparateSMTPUsername(t *testing.T) {
+	t.Parallel()
+
+	bin := buildVelo(t)
+	mail := newSendServer(t)
+
+	const (
+		relayUser = "relay-login"
+		relayPass = "relay-password"
+	)
+
+	mail.smtpSink.setUsername(relayUser)
+	mail.smtpSink.setPassword(relayPass)
+
+	proc := startVeloWith(t, bin, mail.configFor)
+
+	base := "http://" + proc.addr
+	cookie := mail.signInWithSMTP(t, base, relayUser, relayPass)
+
+	sendDraft(t, base, cookie, "k-split")
+
+	if err := proc.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("SIGTERM: %v", err)
+	}
+
+	if err := testsupport.Await(t, proc.wait, 30*time.Second); err != nil {
+		t.Fatalf("child exited with error after SIGTERM: %v", err)
+	}
+
+	if n := len(mail.smtpSink.Accepted()); n != 1 {
+		t.Fatalf("SMTP accepted %d messages after SIGTERM, want 1 (the separate sending login was not used)", n)
 	}
 }
 

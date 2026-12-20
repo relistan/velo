@@ -74,6 +74,19 @@ describe("HttpApiClient.signIn", () => {
   });
 });
 
+describe("HttpApiClient.setSMTPCredentials", () => {
+  it("PUTs the separate sending username and password", async () => {
+    const captured: Captured = {};
+    const client = new HttpApiClient("", fakeFetch(jsonResponse(204, null), captured));
+
+    await client.setSMTPCredentials("relay-user", "relay-pass");
+
+    expect(captured.url).toBe("/api/smtp_credentials");
+    expect(captured.init?.method).toBe("PUT");
+    expect(JSON.parse(String(captured.init?.body))).toEqual({ username: "relay-user", password: "relay-pass" });
+  });
+});
+
 describe("HttpApiClient.discover", () => {
   it("GETs the email in the query string and parses the answer", async () => {
     const captured: Captured = {};

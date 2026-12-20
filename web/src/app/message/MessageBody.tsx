@@ -4,7 +4,15 @@ import type { ApiClient, ApiError } from "../api/types";
 import type { Clock } from "../clock";
 import { DelayedSpinner } from "../loading/DelayedSpinner";
 import { strings } from "../strings";
-import { foldQuotes, frameError, frameSandbox, frameSrc, hiddenImageCount, type ImageConsent } from "./frame";
+import {
+  foldQuotes,
+  frameError,
+  frameSandbox,
+  frameSrc,
+  hiddenImageCount,
+  type ImageConsent,
+  releaseDocumentHeight,
+} from "./frame";
 import "./message.css";
 
 // MessageBody renders one message inside the strict, script-less iframe
@@ -40,6 +48,9 @@ function fitFrame(frame: HTMLIFrameElement | null, doc: Document): void {
   if (frame === null) {
     return;
   }
+
+  // Without this, a sender's html{height:100%} measures as the frame itself.
+  releaseDocumentHeight(doc);
 
   const fit = (): void => {
     const height = Math.ceil(doc.documentElement.getBoundingClientRect().height);

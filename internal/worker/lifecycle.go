@@ -162,9 +162,12 @@ type worker struct {
 	sendNotify chan struct{}
 	flushCh    chan flushRequest
 
-	// smtpMu guards the in-memory SMTP password, which PUT/DELETE
+	// smtpMu guards the in-memory SMTP login and password, which PUT/DELETE
 	// /api/smtp_credentials replaces from another goroutine (SPEC §5.6).
+	// smtpUsername "" means the IMAP username; smtpSet false means the IMAP
+	// password.
 	smtpMu       sync.Mutex
+	smtpUsername string
 	smtpPassword string
 	smtpSet      bool
 
@@ -212,6 +215,7 @@ func newWorker(cfg Config, p StartParams, cache *store.Cache) *worker {
 		flushCh:         make(chan flushRequest),
 		prefetchWake:    make(chan struct{}, 1),
 		parkCh:          make(chan struct{}),
+		smtpUsername:    p.SMTPUsername,
 		smtpSet:         p.SMTPPasswordSet,
 	}
 

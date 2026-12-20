@@ -1,0 +1,34 @@
+{
+  "method": "GET",
+  "path": "/api/threads",
+  "request": {
+    "view": "drafts"
+  },
+  "status": 200,
+  "content_type": "application/json",
+  "response": {
+    "total": 1,
+    "items": [
+      {
+        "id": 1,
+        "threadKey": "goldenThreadD",
+        "messageId": "goldenDraft@test",
+        "from": {
+          "name": "Ann",
+          "addr": "[REDACTED_EMAIL]"
+        },
+        "subject": "Draft to finish",
+        "snippet": "a snippet",
+        "date": "2023-11-14T22:16:40Z",
+        "folder": {
+          "id": 1,
+          "name": "Drafts",
+          "role": "drafts"
+        },
+        "unread": false,
+        "starred": false,
+        "hasAttachment": false
+      }
+    ]
+  }
+}

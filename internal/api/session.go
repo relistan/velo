@@ -29,14 +29,17 @@ type userSettingsJSON struct {
 
 // currentSessionResponse is the GET /api/session answer: the signed-in user
 // summary plus their settings (014, plan §2.1) and whether this session carries a
-// separate SMTP password (025, SPEC §5.6, §14.2).
+// separate SMTP login or password (025, SPEC §5.6, §14.2).
 type currentSessionResponse struct {
 	User     userSummary      `json:"user"`
 	Settings userSettingsJSON `json:"settings"`
-	// SMTPCredentialsSet reports a separate SMTP password on this session. It is
-	// an explicit flag, not inferred from a non-empty password, because "" also
-	// means "same as IMAP" (plan-review note 4).
+	// SMTPCredentialsSet reports a separate SMTP login or password on this
+	// session. It is an explicit flag, not inferred from a non-empty password,
+	// because "" also means "same as IMAP" (plan-review note 4).
 	SMTPCredentialsSet bool `json:"smtpCredentialsSet"`
+	// SMTPUsername is the session's separate SMTP login, omitted when it sends as
+	// the IMAP username. A login is not a secret, so Settings can show it.
+	SMTPUsername string `json:"smtpUsername,omitempty"`
 }
 
 // settingsToJSON maps store.Settings onto the wire shape.
@@ -80,5 +83,6 @@ func (s *server) serveSession(w http.ResponseWriter, r *http.Request) {
 		User:               userSummary{ID: user.ID, Username: user.Key.Username},
 		Settings:           settingsToJSON(settings),
 		SMTPCredentialsSet: sess.auth.SMTPCredentialsSet,
+		SMTPUsername:       sess.auth.SMTPUsername,
 	})
 }

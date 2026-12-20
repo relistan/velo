@@ -146,19 +146,6 @@ function ReadyList(props: {
     }
   };
 
-  const toggleRow = (key: string): void => {
-    // One model: the checkbox follows the same selection signal as `x`/`*` and
-    // the toolbar menu (034 plan §4.1).
-    const next = new Set(selection);
-    if (next.has(key)) {
-      next.delete(key);
-    } else {
-      next.add(key);
-    }
-
-    store.selection.value = next;
-  };
-
   return (
     <>
       <ListToolbar store={store} items={response.items} locale={locale} />
@@ -184,7 +171,7 @@ function ReadyList(props: {
                   tabbable={tabbable}
                   selected={selected}
                   dropActive={store.dragKeys.value?.has(key) === true}
-                  toggleSelected={() => toggleRow(key)}
+                  selectRow={(range) => store.selectRow(key, range)}
                   registerRef={(el) => registerRow(key, el)}
                 />
               ) : isMessage(item) ? (
@@ -199,7 +186,7 @@ function ReadyList(props: {
                   tabbable={tabbable}
                   selected={selected}
                   dropActive={store.dragKeys.value?.has(key) === true}
-                  toggleSelected={() => toggleRow(key)}
+                  selectRow={(range) => store.selectRow(key, range)}
                   registerRef={(el) => registerRow(key, el)}
                 />
               ) : null;
@@ -242,8 +229,8 @@ interface RowProps {
   readonly selected: boolean;
   /** dropActive is true while this row is part of the current drag payload. */
   readonly dropActive: boolean;
-  /** toggleSelected flips this row in the shared selection model. */
-  readonly toggleSelected: () => void;
+  /** selectRow toggles this row, or with `range` selects from the anchor to it. */
+  readonly selectRow: (range: boolean) => void;
   readonly registerRef: (el: HTMLElement | null) => void;
 }
 
@@ -266,7 +253,7 @@ function ThreadRow(props: {
       tabbable={tabbable}
       selected={selected}
       dropActive={props.dropActive}
-      toggleSelected={props.toggleSelected}
+      selectRow={props.selectRow}
       registerRef={props.registerRef}
       openKey={thread.key}
       unread={thread.unread}
@@ -298,7 +285,7 @@ function MessageRow(props: {
       tabbable={tabbable}
       selected={selected}
       dropActive={props.dropActive}
-      toggleSelected={props.toggleSelected}
+      selectRow={props.selectRow}
       registerRef={props.registerRef}
       openKey={message.threadKey}
       unread={message.unread}
@@ -331,7 +318,7 @@ function RowShell(props: {
   readonly tabbable: boolean;
   readonly selected: boolean;
   readonly dropActive: boolean;
-  readonly toggleSelected: () => void;
+  readonly selectRow: (range: boolean) => void;
   readonly registerRef: (el: HTMLElement | null) => void;
   readonly openKey: string;
   readonly unread: boolean;
@@ -353,7 +340,7 @@ function RowShell(props: {
     tabbable,
     selected,
     dropActive,
-    toggleSelected,
+    selectRow,
     registerRef,
     openKey,
     unread,
@@ -390,8 +377,6 @@ function RowShell(props: {
   const destructive = store.route.value.view === "trash" || store.route.value.view === "spam";
   const deleteOp = destructive ? "delete_forever" : "delete";
   const deleteLabel = destructive ? strings.actions.deleteForever : strings.actions.delete;
-  const stop = (ev: Event): void => ev.stopPropagation();
-
   const dragKeysForRow = (): Set<string> => {
     // A selected row drags the whole selection; an unselected row drags itself.
     return selected ? new Set(store.selection.value) : new Set([key]);
@@ -405,7 +390,27 @@ function RowShell(props: {
       tabIndex={rowAria(tabbable, selected).tabIndex}
       aria-selected={rowAria(tabbable, selected)["aria-selected"]}
       data-unread={unread ? "true" : "false"}
-      onClick={() => {
+      onMouseDown={(ev: MouseEvent) => {
+        // A shift-press would start a browser text selection across the rows
+        // the click is about to range-select. Preventing it also suppresses the
+        // native focus move, so focus the row ourselves to keep the keyboard
+        // cursor on the clicked row.
+        if (ev.shiftKey) {
+          ev.preventDefault();
+          if (ev.currentTarget instanceof HTMLElement) {
+            ev.currentTarget.focus();
+          }
+        }
+      }}
+      onClick={(ev: MouseEvent) => {
+        // Shift-click anywhere on a row range-selects instead of opening it
+        // (SPEC §15.3); the star and hover controls stop propagation and
+        // never get here.
+        if (ev.shiftKey) {
+          selectRow(true);
+          return;
+        }
+
         // A Drafts row reopens compose instead of a read-only conversation
         // (SPEC §12.1): the message id is the parse-back key.
         if (store.route.value.view === "drafts" && isMessage(item)) {
@@ -458,8 +463,12 @@ function RowShell(props: {
           type="checkbox"
           checked={selected}
           aria-label={strings.shell.rowCheckbox.replace("{subject}", subject)}
-          onClick={stop}
-          onChange={() => toggleSelected()}
+          onClick={(ev: MouseEvent) => {
+            // The click carries the shift state; a keyboard Space press is a
+            // plain click, so it toggles. The checkbox never opens the row.
+            ev.stopPropagation();
+            selectRow(ev.shiftKey);
+          }}
         />
       </td>
       <td role="gridcell" class="row__star">

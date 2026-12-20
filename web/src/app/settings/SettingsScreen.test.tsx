@@ -169,4 +169,60 @@ describe("settings account actions", () => {
 
     await waitFor(() => expect(api.calls.some((c) => c.kind === "clearSMTPCredentials")).toBe(true));
   });
+
+  it("saves a separate sending username with the password", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = new FakeApi().onSession(session).onFolders(folders).onThreads("inbox", { total: 0, items: [] });
+    settingsApp(api, "/settings/accounts");
+
+    await user.type(await screen.findByLabelText(strings.settings.sendingUsernameLabel), "relay-user");
+    await user.type(screen.getByLabelText(strings.settings.sendingPasswordLabel), "relay-pass");
+    await user.click(screen.getByRole("button", { name: strings.settings.setSendingPassword }));
+
+    await waitFor(() =>
+      expect(api.calls).toContainEqual({
+        kind: "setSMTPCredentials",
+        username: "relay-user",
+        password: "relay-pass",
+      }),
+    );
+  });
+
+  it("allows a username alone and pre-fills the stored one", async () => {
+    const user = userEvent.setup({ delay: null });
+    const withUsername = { ...session, smtpCredentialsSet: true, smtpUsername: "relay-user" };
+    const api = new FakeApi().onSession(withUsername).onFolders(folders).onThreads("inbox", { total: 0, items: [] });
+    settingsApp(api, "/settings/accounts");
+
+    const field = (await screen.findByLabelText(strings.settings.sendingUsernameLabel)) as HTMLInputElement;
+    expect(field.value).toBe("relay-user");
+
+    await user.clear(field);
+    await user.type(field, "other-user");
+    await user.click(screen.getByRole("button", { name: strings.settings.setSendingPassword }));
+
+    await waitFor(() =>
+      expect(api.calls).toContainEqual({ kind: "setSMTPCredentials", username: "other-user", password: "" }),
+    );
+  });
+
+  it("disables save while both sending fields are blank", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = new FakeApi().onSession(session).onFolders(folders).onThreads("inbox", { total: 0, items: [] });
+    settingsApp(api, "/settings/accounts");
+
+    const save = await screen.findByRole("button", { name: strings.settings.setSendingPassword });
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+
+    await user.click(save);
+    expect(api.calls.some((c) => c.kind === "setSMTPCredentials")).toBe(false);
+
+    // Whitespace alone still counts as blank.
+    await user.type(screen.getByLabelText(strings.settings.sendingUsernameLabel), "   ");
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+
+    // Either field enables it.
+    await user.type(screen.getByLabelText(strings.settings.sendingPasswordLabel), "x");
+    expect((save as HTMLButtonElement).disabled).toBe(false);
+  });
 });

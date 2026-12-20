@@ -88,6 +88,14 @@ proxy.
 | `tls_trust.ca_file` | empty | Extra CA bundle for your mail servers. |
 | `[[user_migration]]` | none | `from` and `to` `host:port` pairs adopted across a server move. |
 
+SMTP sign-in credentials are not operator settings. By default Velo
+authenticates to SMTP with the user's IMAP username and password. A user whose
+mail server sends from a different login (a split account) can set a separate
+sending username, password or both under Advanced at sign-in, or later in
+Settings (saving there replaces both values, so a blank field goes back to the
+sign-in value). They are kept per session, so there is nothing to put in `velo.toml`,
+the environment or the startup configuration dump.
+
 Velo rejects unknown keys, so a typo fails at startup instead of being ignored.
 The default config path is `./velo.toml`; choose another with
 `velo -config /etc/velo/velo.toml`.

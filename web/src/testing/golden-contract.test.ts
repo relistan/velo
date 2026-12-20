@@ -171,8 +171,9 @@ describe("FakeApi matches the folder-list goldens", () => {
 });
 
 describe("FakeApi matches the thread-list goldens", () => {
-  it("found the inbox, starred, folder and messages goldens", () => {
+  it("found the inbox, starred, folder, drafts and messages goldens", () => {
     expect(threadsGoldens.map((g) => g.name).sort()).toEqual([
+      "threads_drafts.golden",
       "threads_folder.golden",
       "threads_inbox.golden",
       "threads_messages.golden",

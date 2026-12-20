@@ -303,9 +303,14 @@ func TestStartParamsCarriesSeparateSMTPPassword(t *testing.T) {
 		IMAP:            signin.Endpoint{Host: "imap.example.com", Port: 993, Security: imapc.SecurityTLS},
 		IMAPPassword:    "canary-password",
 		SMTP:            signin.Endpoint{Host: "smtp.example.com", Port: 587, Security: imapc.SecurityStartTLS},
+		SMTPUsername:    "relay-login",
 		SMTPPassword:    separate,
 		SMTPPasswordSet: true,
 	})
+
+	if p.SMTPUsername != "relay-login" {
+		t.Fatalf("StartParams.SMTPUsername = %q, want relay-login", p.SMTPUsername)
+	}
 
 	if !p.SMTPPasswordSet {
 		t.Fatal("StartParams.SMTPPasswordSet = false, want true")
@@ -338,8 +343,8 @@ func TestStartParamsNoSeparatePasswordLeavesHookNil(t *testing.T) {
 		IMAPPassword: "canary-password",
 	})
 
-	if p.SMTPPasswordSet {
-		t.Error("StartParams.SMTPPasswordSet = true, want false")
+	if p.SMTPPasswordSet || p.SMTPUsername != "" {
+		t.Errorf("StartParams SMTP = %q set=%v, want unset", p.SMTPUsername, p.SMTPPasswordSet)
 	}
 
 	if p.SMTPPassword != nil {

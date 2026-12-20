@@ -221,6 +221,38 @@ describe("SignInPage Advanced", () => {
     expect(api.signInCalls()[0]?.smtp_password).toBe("send-canary");
   });
 
+  it("sends smtp_username trimmed, only when non-empty", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { api } = renderApp();
+
+    await typeCredentials(user);
+    await user.click(screen.getByText(strings.signIn.advancedSummary));
+    await user.type(screen.getByLabelText(strings.signIn.imapHostLabel), "imap.test");
+    await user.type(screen.getByLabelText(strings.signIn.imapPortLabel), "993");
+    await user.type(screen.getByLabelText(strings.signIn.smtpUsernameLabel), "  relay-user ");
+
+    await user.click(screen.getByRole("button", { name: strings.signIn.submit }));
+    await waitFor(() => expect(api.signInCalls()).toHaveLength(1));
+
+    expect(api.signInCalls()[0]?.smtp_username).toBe("relay-user");
+    expect(api.signInCalls()[0]?.smtp_password).toBeUndefined();
+  });
+
+  it("omits smtp_username when left blank", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { api } = renderApp();
+
+    await typeCredentials(user);
+    await user.click(screen.getByText(strings.signIn.advancedSummary));
+    await user.type(screen.getByLabelText(strings.signIn.imapHostLabel), "imap.test");
+    await user.type(screen.getByLabelText(strings.signIn.imapPortLabel), "993");
+
+    await user.click(screen.getByRole("button", { name: strings.signIn.submit }));
+    await waitFor(() => expect(api.signInCalls()).toHaveLength(1));
+
+    expect(api.signInCalls()[0]?.smtp_username).toBeUndefined();
+  });
+
   it("omits smtp_password when left blank", async () => {
     const user = userEvent.setup({ delay: null });
     const { api } = renderApp();
@@ -358,6 +390,7 @@ describe("pure helpers", () => {
       password: "p",
       remember: false,
       advanced: false,
+      smtpUsername: "",
       smtpPassword: "",
       imap: { host: "imap.test", port: "993", security: "tls" },
       smtp: { host: "smtp.test", port: "465", security: "tls" },

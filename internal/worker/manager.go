@@ -104,6 +104,9 @@ type StartParams struct {
 	// API fills it from the user row, resolving the operator default when the row
 	// carries none.
 	SMTP smtpc.Config
+	// SMTPUsername is this session's separate SMTP login, or "" to authenticate
+	// as the IMAP username (SPEC §5.6). It is not a secret.
+	SMTPUsername string
 	// SMTPPassword returns this session's separate SMTP password, or ("", nil)
 	// for same-as-IMAP (SPEC §5.6). nil means same-as-IMAP.
 	SMTPPassword func() (string, error)
@@ -311,16 +314,17 @@ func (m *Manager) FlushSends(ctx context.Context) {
 	}
 }
 
-// SetSMTPCredentials updates a live worker's in-memory SMTP password so a change
-// takes effect without a restart (SPEC §5.6). It is a no-op when no worker is
+// SetSMTPCredentials updates a live worker's in-memory SMTP login and password
+// so a change takes effect without a restart (SPEC §5.6). username "" means the
+// IMAP username and set false the IMAP password. It is a no-op when no worker is
 // live, because the next start reads the session's new sealed secret.
-func (m *Manager) SetSMTPCredentials(userID int64, password string, set bool) {
+func (m *Manager) SetSMTPCredentials(userID int64, username, password string, set bool) {
 	w := m.liveWorker(userID)
 	if w == nil {
 		return
 	}
 
-	w.setSMTPPassword(password, set)
+	w.setSMTPCredentials(username, password, set)
 }
 
 // count reports the number of tracked workers. It exists for tests in this

@@ -40,6 +40,7 @@ type fakeAuth struct {
 	smtpSet          bool
 	updateCalls      int
 	lastSMTPPassword string
+	smtpUsername     string
 	// signOutCalls and signOutOthersCalls record DELETE /api/session (031).
 	signOutCalls       int
 	signOutOthersCalls int
@@ -58,7 +59,9 @@ func (f *fakeAuth) Authenticate(_ context.Context, raw string) (auth.Authenticat
 		SessionHash:        f.sessionHash,
 		IMAPPassword:       func() (string, error) { return "canary-password", nil },
 		SMTPPassword:       func() (string, error) { return "", nil },
+		SMTPUsername:       f.smtpUsername,
 		SMTPCredentialsSet: f.smtpSet,
+		SMTPPasswordSet:    f.lastSMTPPassword != "",
 		NewCookie:          f.newCookie,
 	}
 
@@ -67,7 +70,9 @@ func (f *fakeAuth) Authenticate(_ context.Context, raw string) (auth.Authenticat
 
 // UpdateSMTPCredentials records the last set/clear and the password, so a test
 // can assert PUT/DELETE /api/smtp_credentials reached the manager (025).
-func (f *fakeAuth) UpdateSMTPCredentials(_ context.Context, raw string, password *string) error {
+func (f *fakeAuth) UpdateSMTPCredentials(
+	_ context.Context, raw string, username string, password *string,
+) error {
 	f.calls++
 
 	if f.userID == 0 || raw != testSessionValue {
@@ -76,8 +81,10 @@ func (f *fakeAuth) UpdateSMTPCredentials(_ context.Context, raw string, password
 
 	f.updateCalls++
 
+	f.smtpUsername = username
+
 	if password == nil {
-		f.smtpSet = false
+		f.smtpSet = username != ""
 		f.lastSMTPPassword = ""
 
 		return nil
@@ -220,6 +227,7 @@ type fakeWorkers struct {
 	submitErr error
 	jobs      []*worker.Job
 	// smtpUpdates records SetSMTPCredentials calls (025).
+	smtpUsername string
 	smtpPassword string
 	smtpSet      bool
 	smtpUpdates  int
@@ -228,10 +236,11 @@ type fakeWorkers struct {
 }
 
 // SetSMTPCredentials records a live-worker credential change (025).
-func (f *fakeWorkers) SetSMTPCredentials(_ int64, password string, set bool) {
+func (f *fakeWorkers) SetSMTPCredentials(_ int64, username, password string, set bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	f.smtpUsername = username
 	f.smtpPassword = password
 	f.smtpSet = set
 	f.smtpUpdates++

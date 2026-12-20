@@ -75,6 +75,7 @@ export function buildSignInRequest(state: {
   password: string;
   remember: boolean;
   advanced: boolean;
+  smtpUsername: string;
   smtpPassword: string;
   imap: EndpointFields;
   smtp: EndpointFields;
@@ -95,6 +96,11 @@ export function buildSignInRequest(state: {
     if (imap !== undefined || smtp !== undefined) {
       req.servers = { ...(imap && { imap }), ...(smtp && { smtp }) };
     }
+  }
+
+  const smtpUsername = state.smtpUsername.trim();
+  if (smtpUsername !== "") {
+    req.smtp_username = smtpUsername;
   }
 
   const smtpPassword = state.smtpPassword.trim();
@@ -143,6 +149,7 @@ export function SignInForm({ onSignedIn }: { readonly onSignedIn: () => void }):
   const [advanced, setAdvanced] = useState(false);
   const [imap, setImap] = useState<EndpointFields>(initialEndpoint);
   const [smtp, setSmtp] = useState<EndpointFields>(initialEndpoint);
+  const [smtpUsername, setSmtpUsername] = useState("");
   const [smtpPassword, setSmtpPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -209,7 +216,16 @@ export function SignInForm({ onSignedIn }: { readonly onSignedIn: () => void }):
 
       try {
         await api.signIn(
-          buildSignInRequest({ username: username.trim(), password, remember, advanced, smtpPassword, imap, smtp }),
+          buildSignInRequest({
+            username: username.trim(),
+            password,
+            remember,
+            advanced,
+            smtpUsername,
+            smtpPassword,
+            imap,
+            smtp,
+          }),
         );
         setPassword("");
         onSignedIn();
@@ -220,7 +236,7 @@ export function SignInForm({ onSignedIn }: { readonly onSignedIn: () => void }):
         setSubmitting(false);
       }
     },
-    [api, username, password, remember, advanced, smtpPassword, imap, smtp, onSignedIn],
+    [api, username, password, remember, advanced, smtpUsername, smtpPassword, imap, smtp, onSignedIn],
   );
 
   return (
@@ -302,6 +318,20 @@ export function SignInForm({ onSignedIn }: { readonly onSignedIn: () => void }):
               endpoint={smtp}
               onChange={setSmtp}
             />
+            <div class="signin__field">
+              <label class="signin__label" for="signin-smtp-username">
+                {strings.signIn.smtpUsernameLabel}
+              </label>
+              <input
+                id="signin-smtp-username"
+                class="signin__input"
+                type="text"
+                autoComplete="off"
+                value={smtpUsername}
+                onInput={(e) => setSmtpUsername((e.currentTarget as HTMLInputElement).value)}
+              />
+              <p class="signin__hint">{strings.signIn.smtpUsernameHint}</p>
+            </div>
             <div class="signin__field">
               <label class="signin__label" for="signin-smtp-password">
                 {strings.signIn.smtpPasswordLabel}

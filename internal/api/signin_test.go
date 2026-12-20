@@ -175,6 +175,58 @@ func TestSignInHandlerCustomServers(t *testing.T) {
 	}
 }
 
+// TestSignInHandlerSeparateSMTPCredentials proves smtp_username and
+// smtp_password reach the service, and that omitting them leaves both unset
+// (same as IMAP, SPEC §5.6).
+func TestSignInHandlerSeparateSMTPCredentials(t *testing.T) {
+	t.Parallel()
+
+	svc := &fakeService{result: okResult()}
+	h := NewSignInHandler(svc, nil, nil)
+
+	body := `{"username":"u","password":"p","smtp_username":"relay-user","smtp_password":"relay-pass"}`
+
+	if rec := doRequest(t, h, body, "203.0.113.9"); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+
+	if svc.lastReq.SMTPUsername != "relay-user" ||
+		svc.lastReq.SMTPPassword == nil || *svc.lastReq.SMTPPassword != "relay-pass" {
+		t.Fatalf("request SMTP = %q/%v, want relay-user/relay-pass", svc.lastReq.SMTPUsername, svc.lastReq.SMTPPassword)
+	}
+
+	if rec := doRequest(t, h, `{"username":"u","password":"p"}`, "203.0.113.9"); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+
+	if svc.lastReq.SMTPUsername != "" || svc.lastReq.SMTPPassword != nil {
+		t.Fatalf("request SMTP = %q/%v, want unset", svc.lastReq.SMTPUsername, svc.lastReq.SMTPPassword)
+	}
+}
+
+// TestSignInHandlerInvalidSMTPUsername proves a malformed separate login from the
+// service answers 400 invalid_request with a safe message that does not echo it.
+func TestSignInHandlerInvalidSMTPUsername(t *testing.T) {
+	t.Parallel()
+
+	svc := &fakeService{err: auth.ErrInvalidSMTPUsername}
+	h := NewSignInHandler(svc, nil, nil)
+
+	rec := doRequest(t, h, `{"username":"u","password":"p","smtp_username":"bad\r\nname"}`, "203.0.113.9")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+
+	body := rec.Body.String()
+	if !strings.Contains(body, `"invalid_request"`) || strings.Contains(body, "bad") {
+		t.Errorf("body = %s, want invalid_request without the value", body)
+	}
+
+	if len(rec.Result().Cookies()) != 0 {
+		t.Error("a failed sign-in set a cookie")
+	}
+}
+
 // TestSignInHandlerBadSecurity proves an unknown security mode is a 400 before
 // the service is reached.
 func TestSignInHandlerBadSecurity(t *testing.T) {
@@ -273,6 +325,7 @@ func TestClassify(t *testing.T) {
 		{"rate limited", signin.ErrRateLimited, 429, "rate_limited"},
 		{"custom disabled", signin.ErrCustomServersDisabled, 400, "custom_servers_disabled"},
 		{"invalid request", signin.ErrInvalidRequest, 400, "invalid_request"},
+		{"invalid smtp username", auth.ErrInvalidSMTPUsername, 400, "invalid_request"},
 		{"refused", netguard.ErrRefused, 400, "server_refused"},
 		{"certificate", netguard.ErrCertificate, 502, "certificate"},
 		{"starttls", imapc.ErrNoSTARTTLS, 502, "starttls"},

@@ -191,6 +191,101 @@ describe("store selection and roving focus (032)", () => {
   });
 });
 
+describe("store shift-click range selection (SPEC §15.3)", () => {
+  const rows = () => page([thread("a"), thread("b"), thread("c"), thread("d")]);
+
+  it("anchors on a plain click and ranges on a shift-click, keeping other selections", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", rows());
+    const store = newStore(api);
+    await store.start();
+
+    store.selectRow("d", false);
+    store.selectRow("a", false);
+    store.selectRow("a", false);
+    store.selectRow("b", false);
+    store.selectRow("d", true);
+    expect([...store.selection.value].sort()).toEqual(["b", "c", "d"]);
+    store.dispose();
+  });
+
+  it("moves the anchor to the shift-clicked row", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", rows());
+    const store = newStore(api);
+    await store.start();
+
+    store.selectRow("a", false);
+    store.selectRow("b", true);
+    store.selectRow("d", true);
+    expect([...store.selection.value].sort()).toEqual(["a", "b", "c", "d"]);
+    store.dispose();
+  });
+
+  it("deselects the range when the anchor was just unselected", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", rows());
+    const store = newStore(api);
+    await store.start();
+
+    store.selectFilter("all");
+    store.selectRow("b", false);
+    store.selectRow("d", true);
+    expect([...store.selection.value]).toEqual(["a"]);
+    store.dispose();
+  });
+
+  it("anchors on the row `x` toggled", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", rows());
+    const store = newStore(api);
+    await store.start();
+
+    store.selectActive();
+    store.selectRow("c", true);
+    expect([...store.selection.value].sort()).toEqual(["a", "b", "c"]);
+    store.dispose();
+  });
+
+  it("treats a shift-click with no anchor as a plain click", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", rows());
+    const store = newStore(api);
+    await store.start();
+
+    store.selectRow("c", true);
+    expect([...store.selection.value]).toEqual(["c"]);
+    store.dispose();
+  });
+
+  it("forgets the anchor when the selection is cleared or re-filtered", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", rows());
+    const store = newStore(api);
+    await store.start();
+
+    store.selectRow("a", false);
+    store.clearSelection();
+    store.selectRow("c", true);
+    expect([...store.selection.value]).toEqual(["c"]);
+
+    store.selectRow("a", false);
+    store.selectFilter("none");
+    store.selectRow("d", true);
+    expect([...store.selection.value]).toEqual(["d"]);
+    store.dispose();
+  });
+
+  it("treats the anchor as absent after a route change", async () => {
+    const api = new FakeApi()
+      .onFolders(folders)
+      .onThreads("inbox", rows())
+      .onThreads("starred", page([thread("s1"), thread("s2")]));
+    const store = newStore(api);
+    await store.start();
+
+    store.selectRow("a", false);
+    await store.showRoute({ view: "starred", page: 1 });
+    store.selectRow("s2", true);
+    expect([...store.selection.value]).toEqual(["s2"]);
+    store.dispose();
+  });
+});
+
 describe("store act-on-current-or-selection (032)", () => {
   it("acts on the selection when there is one", async () => {
     const api = new FakeApi().onFolders(folders).onThreads("inbox", page([thread("a"), thread("b")]));

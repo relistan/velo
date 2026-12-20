@@ -136,10 +136,15 @@ type threadJSON struct {
 	HasAttachment bool                `json:"hasAttachment"`
 }
 
-// messageJSON is one conversation-off message row (plan §2.8).
+// messageJSON is one conversation-off message row (plan §2.8). MessageID is set
+// only on a draft's row: a draft's cache row id and UID change with every save,
+// while its Message-ID is the identity the SPA already holds from the save, so
+// it can match a row to the draft it just saved or discarded (velo-r6u).
+// omitempty keeps every other row byte-identical.
 type messageJSON struct {
 	ID            int64             `json:"id"`
 	ThreadKey     string            `json:"threadKey"`
+	MessageID     string            `json:"messageId,omitempty"`
 	From          threadParticipant `json:"from"`
 	Subject       string            `json:"subject"`
 	Snippet       string            `json:"snippet"`
@@ -467,9 +472,15 @@ func threadToJSON(t store.ThreadRow) threadJSON {
 
 // messageToJSON maps a store row onto the wire shape.
 func messageToJSON(m store.MessageRow) messageJSON {
+	var messageID string
+	if m.Folder.Role != nil && *m.Folder.Role == store.RoleDrafts {
+		messageID = m.MessageID
+	}
+
 	return messageJSON{
 		ID:            m.ID,
 		ThreadKey:     m.ThreadKey,
+		MessageID:     messageID,
 		From:          threadParticipant{Name: m.From.Name, Addr: m.From.Addr},
 		Subject:       m.Subject,
 		Snippet:       m.Snippet,
