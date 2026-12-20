@@ -390,23 +390,40 @@ another client (P1).
 
 ### 6.5 Connection budget
 
-Each signed-in user has at most three IMAP connections, all owned by the
-worker:
+Each signed-in user has at most nine IMAP connections, all owned by the
+worker: three fixed lanes and a bounded set of part-fetch connections.
 
 - **Idle** — `SELECT INBOX` and `IDLE`, re-issued every 25 minutes.
 - **Foreground** — user-driven work: opening a message, actions, drafts,
   live search. Never waits behind background work.
 - **Background** — initial sync, backfill, body fetching.
+- **Part fetch** — up to six connections, each fetching one MIME part (an
+  inline `cid:` image, an attachment, or the raw message) at a time. A
+  message with many inline images makes the browser ask for up to six at
+  once (its per-host limit), so the server fetches up to six at once: a
+  seventh waits for one to finish. Part fetches skip the worker's job loop
+  and never take a lane, so they neither wait behind other work nor delay
+  it. These connections are dialled on demand, reused while part fetches
+  keep coming, closed after 30 seconds without one, and all closed when
+  the worker stops. If the server refuses an extra connection, the fetch
+  falls back to the foreground lane, one at a time.
 
 SMTP connections are opened per send and closed afterwards. Mail servers
-commonly limit connections per user and IP (Dovecot defaults to 10), and
-three stays well inside that even when the user also runs a desktop
-client.
+commonly limit connections per user and IP (Dovecot defaults to 10). Three
+lanes plus six part connections is nine, which stays inside that when
+nothing else is connected; because the part connections are short-lived,
+a user who also runs a desktop client is squeezed only while, and shortly
+after, an image-heavy message loads.
+
+Inline images are the one part response the browser may cache: privately,
+for five minutes, varying on the session cookie (§13.5). A cached part is
+keyed by message row id and part, and row ids are cache ids, not stable
+for ever, so the lifetime is kept short.
 
 The design target is roughly one to five signed-in users on an instance
 (intent: a family or a small team). At that scale — a handful of workers,
-at most fifteen IMAP connections — memory and connection budgets are
-trivial, and per-user resources cost nothing to allocate this way.
+at most forty-five IMAP connections, and usually far fewer — memory and
+connection budgets are trivial, and per-user resources cost nothing to allocate this way.
 
 ## 7. The account worker
 
@@ -966,6 +983,10 @@ Each message body is shown in an `iframe` loaded from
   download-only.
 - **Show original** serves the raw message as `text/plain`, and
   **Download message** as `.eml`.
+- Everything here is `no-store` except an inline image part, which the
+  browser may keep privately for five minutes (`Cache-Control: private,
+  max-age=300`, `Vary: Cookie`), so reopening a message does not refetch
+  each `cid:` image from the mail server (§6.5).
 
 ## 14. HTTP API
 
@@ -1414,7 +1435,11 @@ can be revisited.
 - **SMTP verified lazily, at first send, with optional separate
   credentials stored under the vault** (§5.1, §5.6).
 - **`MOVE` or `UIDPLUS` required** (§6.4).
-- **Three IMAP connections per user** (§6.5).
+- **Three IMAP lanes plus up to six on-demand part-fetch connections per
+  user** (§6.5): six matches a browser's per-host limit, so a message full
+  of inline images loads in parallel instead of one image at a time. The
+  cost is up to nine connections against a server's per-user limit
+  (Dovecot's default is ten), paid only while parts are being fetched.
 - **One worker per user, stopping ten minutes after last use** (§7).
 - **Cache not encrypted at rest** in this version (§9.6).
 - **Cache schema changes rebuild rather than migrate** (§9.2).

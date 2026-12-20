@@ -20,7 +20,8 @@
 }
 
 .message-body__show,
-.message-body__always {
+.message-body__always,
+.message-body__retry {
   border: none;
   background: transparent;
   color: var(--color-link);
@@ -40,6 +41,23 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface-muted);
+}
+
+.message-body__retry {
+  align-self: flex-start;
+}
+
+/* The frame's stage: the loading spinner floats over the frame's blank paper
+ * (velo-3xm), so the frame can load in place and nothing shifts on arrival. */
+.message-body__stage {
+  position: relative;
+}
+
+.message-body__loading {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  pointer-events: none;
 }
 
 .message-body__frame {
@@ -199,6 +217,7 @@
 
 .attachments__raw {
   margin: 0;
+  padding: 0 24px 18px 74px;
   font-size: var(--text-sm);
 }
 

@@ -79,6 +79,11 @@ type worker struct {
 	jobNotify chan struct{}
 	pool      *imapc.Pool
 
+	// parts is the part-fetch state (partfetch.go): part fetches run off the
+	// loop, bounded by the pool's part semaphore, so it has its own lock and
+	// owns the pool the loop and the fetches share.
+	parts partState
+
 	// window and inboxWindow bound header/backfill fetch windows. They are the
 	// §9.3 defaults and exist as fields so a test can shrink them to exercise
 	// multi-window backfill cheaply (TESTING §4.5).
@@ -289,7 +294,11 @@ func (w *worker) run() {
 		}
 	}()
 
-	pass, err := w.params.Password()
+	// Part fetches run on their callers' goroutines and read the cache, so they
+	// are joined here: after the pool closes under them, before the cache does.
+	defer w.joinParts()
+
+	pool, err := w.connPool()
 	if err != nil {
 		// Never render the password (there is none) or its error chain (P2).
 		w.log.Error("worker: imap password unavailable", "user_hash", w.hash)
@@ -297,10 +306,13 @@ func (w *worker) run() {
 		return
 	}
 
-	pool := imapc.NewPool(w.cfg.Opener, w.params.IMAP, w.params.UserKey.Username, pass)
 	w.pool = pool
 
 	defer func() {
+		// Cancel in-flight part fetches first, so closing their connections
+		// under them is a clean abort, not a surprise.
+		w.stopParts()
+
 		if cerr := pool.Close(); cerr != nil {
 			w.log.Warn("worker: close pool", "user_hash", w.hash, "error", cerr)
 		}
@@ -345,6 +357,9 @@ func (w *worker) run() {
 		if !now.Before(idleDeadline) {
 			return
 		}
+
+		// Part connections that have sat idle long enough are closed (SPEC §6.5).
+		w.reapIdleParts(now)
 
 		// A due poll requests a pass, on its own cadence (022).
 		if !now.Before(st.nextPoll) {
@@ -424,6 +439,10 @@ func (w *worker) run() {
 
 		if st.nextPoll.Before(wakeAt) {
 			wakeAt = st.nextPoll
+		}
+
+		if idle := w.partIdleDeadline(); !idle.IsZero() && idle.Before(wakeAt) {
+			wakeAt = idle
 		}
 
 		if w.idleHandle != nil && w.idleReissue.Before(wakeAt) {

@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/preact";
 import { describe, expect, it } from "vitest";
 import { strings } from "../strings";
 import { AttachmentList } from "./AttachmentList";
+import { RawLinks } from "./RawLinks";
 import { Lightbox } from "./Lightbox";
 import { isPDFPart, partDownloadURL, partURL, previewURL, rawURL, type PartMeta } from "./attachments";
 
@@ -61,17 +62,22 @@ describe("AttachmentList", () => {
     expect(downloads[0]!.hasAttribute("download")).toBe(true);
   });
 
-  it("links a non-image part and the raw message via the helpers", () => {
+  it("links a non-image part via the helper", () => {
     render(<AttachmentList messageId={7} parts={[pdfPart]} />);
 
     const download = screen.getByText(strings.message.downloadAttachment) as HTMLAnchorElement;
     expect(download.getAttribute("href")).toBe(partDownloadURL(7, "1.3"));
+  });
+
+  it("links the raw message via the helpers, with no attachments needed", () => {
+    render(<RawLinks messageId={7} />);
 
     const original = screen.getByText(strings.message.showOriginal) as HTMLAnchorElement;
     expect(original.getAttribute("href")).toBe(rawURL(7, false));
 
     const eml = screen.getByText(strings.message.downloadMessage) as HTMLAnchorElement;
     expect(eml.getAttribute("href")).toBe(rawURL(7, true));
+    expect(eml.hasAttribute("download")).toBe(true);
   });
 
   it("offers Preview for a PDF and opens the viewer overlay", () => {

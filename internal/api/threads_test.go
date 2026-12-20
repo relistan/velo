@@ -400,6 +400,10 @@ func TestFolderRenameMoveEndpoint(t *testing.T) {
 	}
 }
 
+// twoPageInboxFixture holds an INBOX with 26 one-message threads, ingested once
+// per process (velo-e49).
+var twoPageInboxFixture seededFixture[struct{}] //nolint:gochecknoglobals // one immutable seeded cache per test process, built by sync.Once
+
 // TestThreadsSizeFallsBackToSetting proves an invalid or absent size falls back
 // to the user's Settings.PageSize, not a hard-coded 50 (013, review finding 1).
 func TestThreadsSizeFallsBackToSetting(t *testing.T) {
@@ -409,30 +413,36 @@ func TestThreadsSizeFallsBackToSetting(t *testing.T) {
 	settings.PageSize = 25
 
 	accounts := &fakeAccounts{settings: settings, paths: store.NewPaths(t.TempDir())}
-	h, c := newAPITestServer(t, accounts, nil)
-
-	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
 
 	// 26 rows is the smallest fixture that still needs two pages at
 	// PageSize=25, so a request that fell back to the setting returns 25 items
 	// (and a hard-coded 50 would return all 26) — the distinguishing case.
-	for i := 1; i <= 26; i++ {
-		uid := uint32(i)
-		when := time.Unix(1_700_000_000+int64(i), 0).UTC()
+	h, _, _ := seededAPITestServer(t, &twoPageInboxFixture, accounts, nil,
+		func(t *testing.T, c *store.Cache) struct{} {
+			t.Helper()
 
-		if _, _, err := c.IngestMessage(context.Background(), store.IngestMessage{
-			Message: store.CachedMessage{
-				FolderID: inbox.ID, UID: uid, MessageID: "m" + strconv.Itoa(i) + "@test",
-				Subject: "S", FromAddr: "[REDACTED_EMAIL]", InternalDate: when, Date: when,
-				BodyState: "none",
-			},
-			Thread: store.Thread{Key: "key-" + strconv.Itoa(i), SubjectNorm: "s"},
-			New:    true,
-			Now:    when,
-		}); err != nil {
-			t.Fatalf("IngestMessage: %v", err)
-		}
-	}
+			inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+
+			for i := 1; i <= 26; i++ {
+				uid := uint32(i)
+				when := time.Unix(1_700_000_000+int64(i), 0).UTC()
+
+				if _, _, err := c.IngestMessage(context.Background(), store.IngestMessage{
+					Message: store.CachedMessage{
+						FolderID: inbox.ID, UID: uid, MessageID: "m" + strconv.Itoa(i) + "@test",
+						Subject: "S", FromAddr: "[REDACTED_EMAIL]", InternalDate: when, Date: when,
+						BodyState: "none",
+					},
+					Thread: store.Thread{Key: "key-" + strconv.Itoa(i), SubjectNorm: "s"},
+					New:    true,
+					Now:    when,
+				}); err != nil {
+					t.Fatalf("IngestMessage: %v", err)
+				}
+			}
+
+			return struct{}{}
+		})
 
 	// Both invalid forms (a number outside the allowed set, and a non-number)
 	// must reach the fallback branch: parseSize returns 0 for each, and only a

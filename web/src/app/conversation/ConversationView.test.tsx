@@ -1,8 +1,10 @@
-import { screen, waitFor } from "@testing-library/preact";
+import { act, screen, waitFor } from "@testing-library/preact";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { SessionResponse, ThreadDetail, ThreadSummary, ThreadsResponse } from "../api/types";
 import { FakeApi } from "../../testing/FakeApi";
+import { FakeClock } from "../../testing/FakeClock";
+import { spinnerDelayMs } from "../loading/useDelayedFlag";
 import { renderApp } from "../../testing/renderApp";
 import { strings } from "../strings";
 
@@ -162,6 +164,25 @@ describe("ConversationView", () => {
     expect(article.textContent).toContain("Spam");
   });
 
+  it("offers the original message download on an expanded message without attachments", async () => {
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", inbox([threadRow("k1", "Hello there")]))
+      .onThreadDetail("k1", detail("k1"));
+
+    renderApp({ api, signedIn: true, path: "/inbox/k1" });
+
+    // Only the newest message (id 2, no parts) is expanded; the older one is collapsed.
+    const download = (await screen.findByText(strings.message.downloadMessage)) as HTMLAnchorElement;
+    expect(download.getAttribute("href")).toBe("/api/messages/2/raw?download=1");
+    expect(download.hasAttribute("download")).toBe(true);
+
+    const original = screen.getByText(strings.message.showOriginal) as HTMLAnchorElement;
+    expect(original.getAttribute("href")).toBe("/api/messages/2/raw");
+    expect(screen.queryByText(strings.message.attachmentsHeading)).toBeNull();
+  });
+
   it("shows a detail 404 as an error state", async () => {
     const api = new FakeApi()
       .onSession(session)
@@ -201,5 +222,108 @@ describe("ConversationView", () => {
       const run = screen.getByRole("button", { name: "1 older message" });
       expect(run.getAttribute("aria-expanded")).toBe("false");
     });
+  });
+});
+
+// The loading and failure states of an opened conversation (velo-3xm): the
+// header paints at once from the list row, the spinner appears only after the
+// injected clock passes the delay, and a failed load offers a retry.
+describe("ConversationView loading", () => {
+  function loadingApi(): FakeApi {
+    return new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", inbox([threadRow("k1", "Hello there")]))
+      .onThreadDetail("k1", detail("k1"))
+      .holdThreadDetail();
+  }
+
+  async function openFromList(clock: FakeClock, api: FakeApi): Promise<void> {
+    renderApp({ api, clock, signedIn: true, path: "/inbox" });
+    await userEvent.click(await screen.findByText("Hello there"));
+    await waitFor(() => expect(api.threadCalls()).toHaveLength(1));
+  }
+
+  it("shows the list subject at once and no spinner for a load inside the delay", async () => {
+    const clock = new FakeClock();
+    const api = loadingApi();
+    await openFromList(clock, api);
+
+    const heading = screen.getByRole("heading", { level: 1 });
+    expect(heading.textContent).toBe("Hello there");
+    expect(screen.getByRole("button", { name: strings.conversation.back })).toBeTruthy();
+    expect(screen.queryByText(strings.conversation.loading)).toBeNull();
+
+    act(() => clock.advance(spinnerDelayMs - 1));
+    expect(screen.queryByText(strings.conversation.loading)).toBeNull();
+
+    api.releaseThreadDetail();
+    await screen.findByRole("button", { name: "1 older message" });
+
+    act(() => clock.advance(spinnerDelayMs * 5));
+    expect(screen.queryByText(strings.conversation.loading)).toBeNull();
+  });
+
+  it("shows a spinner once the delay passes and replaces it with the content", async () => {
+    const clock = new FakeClock();
+    const api = loadingApi();
+    await openFromList(clock, api);
+
+    act(() => clock.advance(spinnerDelayMs));
+    const spinner = screen.getByText(strings.conversation.loading);
+    expect(spinner.closest("[role=status]")).not.toBeNull();
+    expect(screen.getByRole("article").getAttribute("aria-busy")).toBe("true");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Hello there");
+
+    api.releaseThreadDetail();
+    await screen.findByRole("button", { name: "1 older message" });
+
+    expect(screen.queryByText(strings.conversation.loading)).toBeNull();
+    expect(screen.getByRole("article").getAttribute("aria-busy")).toBeNull();
+  });
+
+  it("shows the error with a retry that loads the conversation instead of spinning forever", async () => {
+    const clock = new FakeClock();
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", inbox([threadRow("k1", "Hello there")]))
+      .onThreadDetail("k1", detail("k1"))
+      .onThreadDetailError({ status: 500, code: "internal", message: "Server hiccup." });
+
+    renderApp({ api, clock, signedIn: true, path: "/inbox" });
+    await userEvent.click(await screen.findByText("Hello there"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Server hiccup.");
+    expect(screen.queryByText(strings.conversation.loading)).toBeNull();
+
+    api.onThreadDetailError(null);
+    await userEvent.click(screen.getByRole("button", { name: strings.conversation.retry }));
+
+    await screen.findByRole("button", { name: "1 older message" });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(api.threadCalls()).toHaveLength(2);
+  });
+
+  it("falls back to no heading when the subject is unknown (direct link)", async () => {
+    const clock = new FakeClock();
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreadDetail("k9", detail("k9"))
+      .holdThreadDetail();
+
+    renderApp({ api, clock, signedIn: true, path: "/inbox/k9" });
+    await waitFor(() => expect(api.threadCalls()).toHaveLength(1));
+
+    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+    expect(screen.getByRole("article").getAttribute("aria-label")).toBe(strings.conversation.loading);
+
+    act(() => clock.advance(spinnerDelayMs));
+    expect(screen.getByText(strings.conversation.loading).closest("[role=status]")).not.toBeNull();
+
+    api.releaseThreadDetail();
+    await screen.findByRole("heading", { level: 1, name: "Hello there" });
   });
 });

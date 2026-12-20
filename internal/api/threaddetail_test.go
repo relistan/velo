@@ -78,50 +78,60 @@ func waitForJobs(t *testing.T, w *fakeWorkers, n int) []*worker.Job {
 	return jobs
 }
 
+// threadDetailFixture holds the two-message conversation, its parts and legacy
+// part rows TestThreadDetailGolden reads, ingested once per process and valued
+// with the first message's id (velo-e49).
+var threadDetailFixture seededFixture[int64] //nolint:gochecknoglobals // one immutable seeded cache per test process, built by sync.Once
+
 // TestThreadDetailGolden pins GET /api/threads/{key}: oldest-first messages,
 // per-message folders and parts (018, plan §5).
 func TestThreadDetailGolden(t *testing.T) {
 	t.Parallel()
 
 	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
-	h, c := newAPITestServer(t, accounts, &fakeWorkers{})
+	h, _, firstID := seededAPITestServer(t, &threadDetailFixture, accounts, &fakeWorkers{},
+		func(t *testing.T, c *store.Cache) int64 {
+			t.Helper()
 
-	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+			inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
 
-	firstID := seedDetailAPIMessage(t, c, inbox, 1, "m1@test", "Hello there", []string{"\\Flagged"}, "full", 0)
+			firstID := seedDetailAPIMessage(t, c, inbox, 1, "m1@test", "Hello there", []string{"\\Flagged"}, "full", 0)
 
-	m, err := c.Message(context.Background(), firstID)
-	if err != nil {
-		t.Fatalf("Message: %v", err)
-	}
+			m, err := c.Message(context.Background(), firstID)
+			if err != nil {
+				t.Fatalf("Message: %v", err)
+			}
 
-	seedDetailAPIMessage(t, c, inbox, 2, "m2@test", "Re: Hello there", nil, "none", *m.ThreadID)
+			seedDetailAPIMessage(t, c, inbox, 2, "m2@test", "Re: Hello there", nil, "none", *m.ThreadID)
 
-	if err := c.PutPart(context.Background(), store.Part{
-		MessageRowID: firstID, Part: "1.2", Filename: "a.txt", ContentType: "text/plain", Size: 12,
-	}); err != nil {
-		t.Fatalf("PutPart: %v", err)
-	}
+			if err := c.PutPart(context.Background(), store.Part{
+				MessageRowID: firstID, Part: "1.2", Filename: "a.txt", ContentType: "text/plain", Size: 12,
+			}); err != nil {
+				t.Fatalf("PutPart: %v", err)
+			}
 
-	if err := c.PutPart(context.Background(), store.Part{
-		MessageRowID: firstID, Part: "1.3", ContentType: "image/png", ContentID: "cid-1", Inline: true,
-	}); err != nil {
-		t.Fatalf("PutPart cid image: %v", err)
-	}
+			if err := c.PutPart(context.Background(), store.Part{
+				MessageRowID: firstID, Part: "1.3", ContentType: "image/png", ContentID: "cid-1", Inline: true,
+			}); err != nil {
+				t.Fatalf("PutPart cid image: %v", err)
+			}
 
-	// Legacy cache rows: older ingest versions stored the body sections and
-	// multipart container as parts. The API must filter them from the list.
-	legacyParts := []store.Part{
-		{MessageRowID: firstID, Part: "1.1", ContentType: "text/plain"},
-		{MessageRowID: firstID, Part: "1.4", ContentType: "text/html; charset=utf-8"},
-		{MessageRowID: firstID, Part: "1.5", ContentType: "multipart/alternative"},
-		{MessageRowID: firstID, Part: "1.6", ContentType: "text/plain", Inline: true},
-	}
-	for _, part := range legacyParts {
-		if err := c.PutPart(context.Background(), part); err != nil {
-			t.Fatalf("PutPart legacy (%s): %v", part.Part, err)
-		}
-	}
+			// Legacy cache rows: older ingest versions stored the body sections and
+			// multipart container as parts. The API must filter them from the list.
+			legacyParts := []store.Part{
+				{MessageRowID: firstID, Part: "1.1", ContentType: "text/plain"},
+				{MessageRowID: firstID, Part: "1.4", ContentType: "text/html; charset=utf-8"},
+				{MessageRowID: firstID, Part: "1.5", ContentType: "multipart/alternative"},
+				{MessageRowID: firstID, Part: "1.6", ContentType: "text/plain", Inline: true},
+			}
+			for _, part := range legacyParts {
+				if err := c.PutPart(context.Background(), part); err != nil {
+					t.Fatalf("PutPart legacy (%s): %v", part.Part, err)
+				}
+			}
+
+			return firstID
+		})
 
 	rec := authedRequest(t, h, http.MethodGet, "/api/threads/keym1@test", "", nil)
 	if rec.Code != http.StatusOK {

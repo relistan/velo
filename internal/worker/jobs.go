@@ -317,6 +317,8 @@ func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
 	case JobFetchBody:
 		return w.fetchBody(ctx, j.MessageID)
 	case JobFetchPart:
+		w.promotePrefetch(j.MessageID)
+
 		return w.fetchPart(ctx, j.MessageID, j.Part)
 	case JobMarkRead:
 		return w.markRead(ctx, j.MessageIDs)
@@ -349,7 +351,13 @@ func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
 // releases (poisoning on a transport failure so the next acquire redials). §7's
 // foreground lane never waits behind background work (SPEC §6.5).
 func (w *worker) withForeground(ctx context.Context, fn func(imapc.Session) error) error {
-	lease, err := w.pool.Acquire(ctx, imapc.RoleForeground)
+	return w.withForegroundOn(ctx, w.pool, fn)
+}
+
+// withForegroundOn is withForeground over an explicit pool, for callers off the
+// loop goroutine, which must not read w.pool.
+func (w *worker) withForegroundOn(ctx context.Context, pool *imapc.Pool, fn func(imapc.Session) error) error {
+	lease, err := pool.Acquire(ctx, imapc.RoleForeground)
 	if err != nil {
 		return err
 	}

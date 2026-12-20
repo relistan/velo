@@ -1,6 +1,8 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/preact";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/preact";
 import { describe, expect, it } from "vitest";
 import { FakeApi } from "../../testing/FakeApi";
+import { FakeClock } from "../../testing/FakeClock";
+import { spinnerDelayMs } from "../loading/useDelayedFlag";
 import { MessageBody } from "./MessageBody";
 import { foldQuotes, frameError, frameSandbox, frameSrc, hiddenImageCount, quoteFoldClass } from "./frame";
 import { strings } from "../strings";
@@ -28,10 +30,16 @@ function stubFrameBody(frame: HTMLIFrameElement, html: string): void {
 
 const hiddenBody = `<body data-velo-message="1" data-velo-hidden-images="3"></body>`;
 
-function renderBody(api: FakeApi, imagesSetting: "ask" | "always" = "ask", onSignedOut = () => undefined) {
+function renderBody(
+  api: FakeApi,
+  imagesSetting: "ask" | "always" = "ask",
+  onSignedOut = () => undefined,
+  clock: FakeClock = new FakeClock(),
+) {
   return render(
     <MessageBody
       api={api}
+      clock={clock}
       imagesSetting={imagesSetting}
       messageId={7}
       sender={"ann" + "@" + "example.test"}
@@ -199,5 +207,110 @@ describe("MessageBody", () => {
     // It did not reload to show images after a signed-out refusal.
     const after = screen.getByTitle(strings.message.iframeTitle) as HTMLIFrameElement;
     expect(after.getAttribute("src")).toBe("/api/messages/7/html");
+  });
+});
+
+describe("MessageBody loading (velo-3xm)", () => {
+  it("shows no spinner for a body that loads within the delay", () => {
+    const clock = new FakeClock();
+    renderBody(new FakeApi(), "ask", () => undefined, clock);
+
+    const frame = screen.getByTitle(strings.message.iframeTitle) as HTMLIFrameElement;
+    act(() => clock.advance(spinnerDelayMs - 1));
+    stubFrameBody(frame, `<body data-velo-message="1"></body>`);
+    fireEvent.load(frame);
+
+    act(() => clock.advance(spinnerDelayMs * 5));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(clock.pending()).toBe(0);
+  });
+
+  it("shows a busy spinner after the delay and removes it when the body arrives", () => {
+    const clock = new FakeClock();
+    const { container } = renderBody(new FakeApi(), "ask", () => undefined, clock);
+    const root = container.querySelector(".message-body");
+    expect(root?.getAttribute("aria-busy")).toBe("true");
+    expect(screen.queryByRole("status")).toBeNull();
+
+    act(() => clock.advance(spinnerDelayMs));
+    expect(screen.getByRole("status").textContent).toBe(strings.message.loading);
+
+    const frame = screen.getByTitle(strings.message.iframeTitle) as HTMLIFrameElement;
+    stubFrameBody(frame, `<body data-velo-message="1"></body>`);
+    fireEvent.load(frame);
+
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(root?.getAttribute("aria-busy")).toBe("false");
+  });
+
+  it("clears the spinner even when the loaded frame cannot be read", () => {
+    const clock = new FakeClock();
+    renderBody(new FakeApi(), "ask", () => undefined, clock);
+    act(() => clock.advance(spinnerDelayMs));
+    expect(screen.queryByRole("status")).not.toBeNull();
+
+    const frame = screen.getByTitle(strings.message.iframeTitle) as HTMLIFrameElement;
+    Object.defineProperty(frame, "contentDocument", { configurable: true, get: () => null });
+    fireEvent.load(frame);
+
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("starts a fresh delayed spinner when images are displayed and the frame reloads", () => {
+    const clock = new FakeClock();
+    renderBody(new FakeApi(), "ask", () => undefined, clock);
+
+    const frame = screen.getByTitle(strings.message.iframeTitle) as HTMLIFrameElement;
+    stubFrameBody(frame, hiddenBody);
+    fireEvent.load(frame);
+    expect(clock.pending()).toBe(0);
+
+    // The hidden-images banner is also a status region, so match the label.
+    fireEvent.click(screen.getByText(strings.message.displayImages));
+    expect(screen.queryByText(strings.message.loading)).toBeNull();
+    expect(clock.pending()).toBe(1);
+
+    act(() => clock.advance(spinnerDelayMs));
+    expect(screen.queryByText(strings.message.loading)).not.toBeNull();
+  });
+
+  it("offers a retry on a failed body that reloads the frame", () => {
+    const clock = new FakeClock();
+    renderBody(new FakeApi(), "ask", () => undefined, clock);
+
+    const frame = screen.getByTitle(strings.message.iframeTitle) as HTMLIFrameElement;
+    stubFrameBody(frame, `<body data-velo-error="not-found"></body>`);
+    fireEvent.load(frame);
+
+    expect(screen.getByRole("alert").textContent).toBe(strings.message.showImagesError);
+    expect(screen.queryByRole("status")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: strings.message.retry }));
+
+    // The error is gone, a fresh frame is loading, and its spinner is delayed.
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: strings.message.retry })).toBeNull();
+    const reloaded = screen.getByTitle(strings.message.iframeTitle) as HTMLIFrameElement;
+    expect(reloaded).not.toBe(frame);
+    expect(reloaded.getAttribute("src")).toBe("/api/messages/7/html");
+    expect(screen.queryByRole("status")).toBeNull();
+
+    act(() => clock.advance(spinnerDelayMs));
+    expect(screen.getByRole("status").textContent).toBe(strings.message.loading);
+
+    stubFrameBody(reloaded, `<body data-velo-message="1"></body>`);
+    fireEvent.load(reloaded);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("offers no retry for a body that loaded", () => {
+    renderBody(new FakeApi());
+
+    const frame = screen.getByTitle(strings.message.iframeTitle) as HTMLIFrameElement;
+    stubFrameBody(frame, hiddenBody);
+    fireEvent.load(frame);
+
+    expect(screen.queryByRole("button", { name: strings.message.retry })).toBeNull();
   });
 });

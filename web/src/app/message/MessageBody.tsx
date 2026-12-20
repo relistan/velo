@@ -1,6 +1,8 @@
 import type { JSX } from "preact";
 import { useCallback, useRef, useState } from "preact/hooks";
 import type { ApiClient, ApiError } from "../api/types";
+import type { Clock } from "../clock";
+import { DelayedSpinner } from "../loading/DelayedSpinner";
 import { strings } from "../strings";
 import { foldQuotes, frameError, frameSandbox, frameSrc, hiddenImageCount, type ImageConsent } from "./frame";
 import "./message.css";
@@ -17,6 +19,8 @@ import "./message.css";
 // generous default height.
 export interface MessageBodyProps {
   readonly api: ApiClient;
+  /** clock times the loading spinner's delay (velo-3xm, TESTING §4.5). */
+  readonly clock: Clock;
   /** The session's images setting: "always" shows images on the first load. */
   readonly imagesSetting: "ask" | "always";
   readonly messageId: number;
@@ -55,7 +59,7 @@ function fitFrame(frame: HTMLIFrameElement | null, doc: Document): void {
 
 /** MessageBody is the sandboxed body frame plus its consent banner. */
 export function MessageBody(props: MessageBodyProps): JSX.Element {
-  const { api, imagesSetting, messageId, sender, onSignedOut } = props;
+  const { api, clock, imagesSetting, messageId, sender, onSignedOut } = props;
 
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   // The first load honours the "always" setting so it needs no extra click.
@@ -63,8 +67,19 @@ export function MessageBody(props: MessageBodyProps): JSX.Element {
   const [hidden, setHidden] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // frameFailed is the server's own error document in the frame (not-found,
+  // too-large, ...): the only failure the SPA can see, and the only one a retry
+  // helps. retries bumps to remount the frame, which refetches the body.
+  const [frameFailed, setFrameFailed] = useState(false);
+  const [retries, setRetries] = useState(0);
+  // loadedKey is the frame load the SPA has seen finish. The body is loading
+  // whenever the frame being shown (its URL plus retry count) is not that one,
+  // so a consent change or a retry starts a fresh loading state with no effect.
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
 
   const src = frameSrc(messageId, consent);
+  const frameKey = `${src}#${retries}`;
+  const loading = loadedKey !== frameKey;
 
   // readFrame inspects the loaded document for the server markers. Same-origin
   // (allow-same-origin) so the SPA can size the frame and read the banner count;
@@ -72,12 +87,17 @@ export function MessageBody(props: MessageBodyProps): JSX.Element {
   const readFrame = useCallback(() => {
     const doc = frameRef.current?.contentDocument ?? null;
 
+    // The frame finished loading either way; an unreadable document must not
+    // leave the spinner up forever.
+    setLoadedKey(frameKey);
+
     if (doc === null) {
       return;
     }
 
     const code = frameError(doc);
     setError(code === null ? null : strings.message.showImagesError);
+    setFrameFailed(code !== null);
 
     // Fold quoted history behind a "•••" toggle (038). This mutates the
     // same-origin frame document from the parent; nothing in it can run.
@@ -87,7 +107,7 @@ export function MessageBody(props: MessageBodyProps): JSX.Element {
 
     setHidden(consent === "hidden" ? hiddenImageCount(doc) : 0);
     fitFrame(frameRef.current, doc);
-  }, [consent]);
+  }, [consent, frameKey]);
 
   const onLoad = (): void => {
     readFrame();
@@ -95,6 +115,13 @@ export function MessageBody(props: MessageBodyProps): JSX.Element {
 
   const displayImages = (): void => {
     setConsent("shown");
+  };
+
+  const retry = (): void => {
+    setError(null);
+    setFrameFailed(false);
+    setHidden(0);
+    setRetries((count) => count + 1);
   };
 
   const alwaysFromSender = async (): Promise<void> => {
@@ -116,11 +143,17 @@ export function MessageBody(props: MessageBodyProps): JSX.Element {
   };
 
   return (
-    <div class="message-body">
+    <div class="message-body" aria-busy={loading}>
       {error !== null ? (
         <p class="message-body__error" role="alert">
           {error}
         </p>
+      ) : null}
+
+      {frameFailed ? (
+        <button type="button" class="message-body__retry" onClick={retry}>
+          {strings.message.retry}
+        </button>
       ) : null}
 
       {hidden > 0 ? (
@@ -141,16 +174,20 @@ export function MessageBody(props: MessageBodyProps): JSX.Element {
         </div>
       ) : null}
 
-      <iframe
-        ref={frameRef}
-        class="message-body__frame"
-        title={strings.message.iframeTitle}
-        sandbox={frameSandbox}
-        scrolling="no"
-        referrerPolicy="no-referrer"
-        src={src}
-        onLoad={onLoad}
-      />
+      <div class="message-body__stage">
+        <iframe
+          key={retries}
+          ref={frameRef}
+          class="message-body__frame"
+          title={strings.message.iframeTitle}
+          sandbox={frameSandbox}
+          scrolling="no"
+          referrerPolicy="no-referrer"
+          src={src}
+          onLoad={onLoad}
+        />
+        <DelayedSpinner clock={clock} active={loading} label={strings.message.loading} class="message-body__loading" />
+      </div>
     </div>
   );
 }

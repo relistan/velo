@@ -143,6 +143,9 @@ export class FakeApi implements ApiClient {
   private detailData = new Map<string, ThreadDetail>();
   /** The next detail failure (null: succeed). */
   private detailError: ApiError | null = null;
+  /** A gate holding thread-detail reads open until releaseThreadDetail (velo-3xm). */
+  private detailGate: Promise<void> | null = null;
+  private releaseDetailGate: (() => void) | null = null;
   /** The next folder-mutation failure (null: succeed). */
   private folderError: ApiError | null = null;
   /** The next action failure (null: succeed); undo uses the same hook. */
@@ -320,6 +323,25 @@ export class FakeApi implements ApiClient {
     return this;
   }
 
+  /**
+   * holdThreadDetail makes every following detail read wait until
+   * releaseThreadDetail, so a test can show the loading state while the server
+   * is "working" and then let the answer land.
+   */
+  holdThreadDetail(): this {
+    this.detailGate = new Promise<void>((resolve) => {
+      this.releaseDetailGate = resolve;
+    });
+    return this;
+  }
+
+  /** releaseThreadDetail lets every held detail read proceed. */
+  releaseThreadDetail(): void {
+    this.releaseDetailGate?.();
+    this.detailGate = null;
+    this.releaseDetailGate = null;
+  }
+
   /** threadCalls returns the recorded detail requests. */
   threadCalls(): { key: string; query: ThreadDetailQuery }[] {
     return this.calls
@@ -363,6 +385,10 @@ export class FakeApi implements ApiClient {
 
   async thread(key: string, query: ThreadDetailQuery): Promise<ThreadDetail> {
     this.calls.push({ kind: "thread", key, query });
+
+    if (this.detailGate !== null) {
+      await this.detailGate;
+    }
 
     // A prefetch read (034) is non-mutating on the server; the fake only records
     // the flag on the call and answers from the same scripted detail.

@@ -347,9 +347,18 @@ func (m *Manager) lookup(userID int64) *worker {
 // the worker stopped between Ensure and submission (the idle-stop race, plan
 // §3). It returns ctx.Err() when the caller gives up; the job still runs to
 // completion and its buffered reply is discarded.
+//
+// A part fetch (JobFetchPart) does not join the worker's queue: it runs on the
+// caller's goroutine over a bounded set of part connections (up to
+// imapc.MaxPartConns per user), so a page of inline images fetches in parallel
+// and neither waits for nor delays the loop's other work (SPEC §6.5).
 func (m *Manager) Submit(
 	ctx context.Context, userID int64, j *Job, ensure func(context.Context) error,
 ) (JobResult, error) {
+	if j.Kind == JobFetchPart {
+		return m.submitPart(ctx, userID, j, ensure)
+	}
+
 	for attempt := 0; attempt < 2; attempt++ {
 		w := m.liveWorker(userID)
 
@@ -383,6 +392,40 @@ func (m *Manager) Submit(
 			// Let the worker finish the command; its buffered reply is dropped.
 			return JobResult{}, ctx.Err()
 		}
+	}
+
+	return JobResult{}, ErrNoWorker
+}
+
+// submitPart runs a part fetch off the job loop. Like Submit it starts a worker
+// when none is live and retries once when the worker stopped in between.
+func (m *Manager) submitPart(
+	ctx context.Context, userID int64, j *Job, ensure func(context.Context) error,
+) (JobResult, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		w := m.liveWorker(userID)
+
+		if w == nil {
+			if ensure == nil {
+				return JobResult{}, ErrNoWorker
+			}
+
+			if err := ensure(ctx); err != nil {
+				return JobResult{}, err
+			}
+
+			w = m.liveWorker(userID)
+			if w == nil {
+				return JobResult{}, ErrNoWorker
+			}
+		}
+
+		res, err := w.runPart(ctx, j)
+		if errors.Is(err, errWorkerStopped) {
+			continue
+		}
+
+		return res, err
 	}
 
 	return JobResult{}, ErrNoWorker
