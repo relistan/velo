@@ -8,7 +8,6 @@ import {
   isPDFPart,
   openLightbox,
   partDownloadURL,
-  rawURL,
   type LightboxState,
   type PartMeta,
 } from "./attachments";
@@ -26,7 +25,7 @@ export interface AttachmentListProps {
   readonly parts: readonly PartMeta[];
 }
 
-/** AttachmentList renders the part list plus the raw message download. */
+/** AttachmentList renders the part list. */
 export function AttachmentList(props: AttachmentListProps): JSX.Element {
   const { messageId, parts } = props;
   const [lightbox, setLightbox] = useState<LightboxState>({ open: false, part: null });
@@ -71,15 +70,6 @@ export function AttachmentList(props: AttachmentListProps): JSX.Element {
           </li>
         ))}
       </ul>
-      <p class="attachments__raw">
-        <a href={rawURL(messageId, false)} target="_blank" rel="noopener noreferrer">
-          {strings.message.showOriginal}
-        </a>
-        {" · "}
-        <a href={rawURL(messageId, true)} download>
-          {strings.message.downloadMessage}
-        </a>
-      </p>
       {lightbox.open && lightbox.part !== null ? (
         <Lightbox
           messageId={messageId}

@@ -26,7 +26,18 @@ func seedSearchInbox(t *testing.T) (http.Handler, *store.Cache) {
 	t.Helper()
 
 	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
-	h, c := newAPITestServer(t, accounts, &fakeWorkers{})
+	h, c, _ := seededAPITestServer(t, &searchInboxFixture, accounts, &fakeWorkers{}, buildSearchInbox)
+
+	return h, c
+}
+
+// searchInboxFixture is the seeded INBOX seedSearchInbox hands every caller,
+// ingested once per process (velo-e49).
+var searchInboxFixture seededFixture[struct{}] //nolint:gochecknoglobals // one immutable seeded cache per test process, built by sync.Once
+
+// buildSearchInbox ingests the seedSearchInbox rows into a scratch cache.
+func buildSearchInbox(t *testing.T, c *store.Cache) struct{} {
+	t.Helper()
 
 	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
 
@@ -51,7 +62,7 @@ func seedSearchInbox(t *testing.T) (http.Handler, *store.Cache) {
 		t.Fatalf("PutSearchText: %v", err)
 	}
 
-	return h, c
+	return struct{}{}
 }
 
 // TestSearchViewReturnsCachedRows proves view=search returns the matching cached
@@ -200,6 +211,43 @@ func TestSearchViewSubmitsOnePass(t *testing.T) {
 	}
 }
 
+// TestSearchViewSchedulesPrefetchForUncachedHit proves the search view also
+// prefetches its first-page uncached message bodies ahead of background sync,
+// like every other view (velo-39k). It uses a header-only query so no server
+// search pass is submitted and the prefetch job is the only job enqueued.
+func TestSearchViewSchedulesPrefetchForUncachedHit(t *testing.T) {
+	t.Parallel()
+
+	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
+	workers := &fakeWorkers{}
+	h, c := newAPITestServer(t, accounts, workers)
+
+	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+	id := seedDetailAPIMessage(t, c, inbox, 1, "hit@test", "Search hit", nil, "none", 0)
+
+	rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=search&q=is%3Aunread", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	jobs := waitForJobs(t, workers, 1)
+	var prefetch *worker.Job
+
+	for _, j := range jobs {
+		if j.Kind == worker.JobPrefetch {
+			prefetch = j
+		}
+	}
+
+	if prefetch == nil {
+		t.Fatalf("no prefetch job enqueued: %+v", jobs)
+	}
+
+	if len(prefetch.MessageIDs) != 1 || prefetch.MessageIDs[0] != id {
+		t.Errorf("prefetch ids = %v, want the uncached search hit %d", prefetch.MessageIDs, id)
+	}
+}
+
 // seedSearchRow ingests one message with a subject for a search handler test.
 func seedSearchRow(t *testing.T, c *store.Cache, folder store.CachedFolder, messageID, subject string, uid uint32) {
 	t.Helper()
@@ -259,18 +307,27 @@ func TestSearchViewConversationOff(t *testing.T) {
 	}
 }
 
+// searchPagingFixture holds an INBOX with 30 "Quokka" rows, ingested once per
+// process (velo-e49).
+var searchPagingFixture seededFixture[struct{}] //nolint:gochecknoglobals // one immutable seeded cache per test process, built by sync.Once
+
 // TestSearchViewPagingFollowsListRules proves page/size behave like a list.
 func TestSearchViewPagingFollowsListRules(t *testing.T) {
 	t.Parallel()
 
 	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
-	h, c := newAPITestServer(t, accounts, &fakeWorkers{})
+	h, _, _ := seededAPITestServer(t, &searchPagingFixture, accounts, &fakeWorkers{},
+		func(t *testing.T, c *store.Cache) struct{} {
+			t.Helper()
 
-	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+			inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
 
-	for i := range 30 {
-		seedSearchRow(t, c, inbox, "m"+strconv.Itoa(i)+"@test", "Quokka "+strconv.Itoa(i), uint32(i+1))
-	}
+			for i := range 30 {
+				seedSearchRow(t, c, inbox, "m"+strconv.Itoa(i)+"@test", "Quokka "+strconv.Itoa(i), uint32(i+1))
+			}
+
+			return struct{}{}
+		})
 
 	rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=search&q=Quokka&page=2&size=25", "", nil)
 	if rec.Code != http.StatusOK {
@@ -320,6 +377,10 @@ func TestThreadDetailAcceptsSearchView(t *testing.T) {
 	}
 }
 
+// actionMessageFixture holds an INBOX with the one "actionkey" conversation,
+// ingested once per process (velo-e49).
+var actionMessageFixture seededFixture[struct{}] //nolint:gochecknoglobals // one immutable seeded cache per test process, built by sync.Once
+
 // TestActionsAcceptSearchView proves the action endpoint accepts view=search and
 // hands the planner ViewSearch (029 plan §2.6).
 func TestActionsAcceptSearchView(t *testing.T) {
@@ -332,10 +393,15 @@ func TestActionsAcceptSearchView(t *testing.T) {
 
 		return worker.JobResult{ActionID: "a1", Undoable: true}
 	}}
-	h, c := newAPITestServer(t, accounts, workers)
+	h, _, _ := seededAPITestServer(t, &actionMessageFixture, accounts, workers,
+		func(t *testing.T, c *store.Cache) struct{} {
+			t.Helper()
 
-	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
-	seedActionMessage(t, c, inbox, "actionkey", 1, "a1@test")
+			inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+			seedActionMessage(t, c, inbox, "actionkey", 1, "a1@test")
+
+			return struct{}{}
+		})
 
 	body := `{"op":"star","threads":["actionkey"],"view":"search"}`
 	rec := authedRequest(t, h, http.MethodPost, "/api/actions", body, mutationHeaders())
@@ -421,6 +487,10 @@ func TestSearchGolden(t *testing.T) {
 		autogold.Dir("../../testdata/api"), autogold.Name("search_threads"))
 }
 
+// labelJunkFixture holds an INBOX row and a Junk row matching "quokka", ingested
+// once per process (velo-e49).
+var labelJunkFixture seededFixture[struct{}] //nolint:gochecknoglobals // one immutable seeded cache per test process, built by sync.Once
+
 // TestSearchViewLabelJunkShowsRows proves a `label:` naming the junk folder
 // returns its rows, not a nonzero total with an empty page (029 review B2, SPEC
 // §11.1: `label:` means the same as the folder views). The compiled predicate
@@ -429,31 +499,36 @@ func TestSearchViewLabelJunkShowsRows(t *testing.T) {
 	t.Parallel()
 
 	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
-	h, c := newAPITestServer(t, accounts, &fakeWorkers{})
+	h, _, _ := seededAPITestServer(t, &labelJunkFixture, accounts, &fakeWorkers{},
+		func(t *testing.T, c *store.Cache) struct{} {
+			t.Helper()
 
-	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
-	junk := seedAPIFolder(t, c, "Junk", store.RoleJunk)
+			inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+			junk := seedAPIFolder(t, c, "Junk", store.RoleJunk)
 
-	seedSearchRow(t, c, inbox, "kept@test", "Kept", 1)
+			seedSearchRow(t, c, inbox, "kept@test", "Kept", 1)
 
-	junkID, _, err := c.IngestMessage(context.Background(), store.IngestMessage{
-		Message: store.CachedMessage{
-			FolderID: junk.ID, UID: 1, MessageID: "spam@test", Subject: "Quokka spam",
-			FromName: "Spam", FromAddr: "[REDACTED_EMAIL]", Snippet: "quokka",
-			InternalDate: time.Unix(fixedSeedTime+300, 0).UTC(),
-			Date:         time.Unix(fixedSeedTime+300, 0).UTC(), BodyState: "none",
-		},
-		Thread: store.Thread{Key: "spamKey", SubjectNorm: "quokka spam"},
-		New:    true,
-		Now:    time.Unix(fixedSeedTime+300, 0).UTC(),
-	})
-	if err != nil {
-		t.Fatalf("IngestMessage(junk): %v", err)
-	}
+			junkID, _, err := c.IngestMessage(context.Background(), store.IngestMessage{
+				Message: store.CachedMessage{
+					FolderID: junk.ID, UID: 1, MessageID: "spam@test", Subject: "Quokka spam",
+					FromName: "Spam", FromAddr: "[REDACTED_EMAIL]", Snippet: "quokka",
+					InternalDate: time.Unix(fixedSeedTime+300, 0).UTC(),
+					Date:         time.Unix(fixedSeedTime+300, 0).UTC(), BodyState: "none",
+				},
+				Thread: store.Thread{Key: "spamKey", SubjectNorm: "quokka spam"},
+				New:    true,
+				Now:    time.Unix(fixedSeedTime+300, 0).UTC(),
+			})
+			if err != nil {
+				t.Fatalf("IngestMessage(junk): %v", err)
+			}
 
-	if err := c.PutSearchText(context.Background(), junkID, "a quokka in the bin", "quokka"); err != nil {
-		t.Fatalf("PutSearchText: %v", err)
-	}
+			if err := c.PutSearchText(context.Background(), junkID, "a quokka in the bin", "quokka"); err != nil {
+				t.Fatalf("PutSearchText: %v", err)
+			}
+
+			return struct{}{}
+		})
 
 	rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=search&q=label%3AJunk+quokka", "", nil)
 	if rec.Code != http.StatusOK {
@@ -480,6 +555,10 @@ func TestSearchViewLabelJunkShowsRows(t *testing.T) {
 	}
 }
 
+// junkOnlyFixture holds a Junk folder with one "quokka" conversation, ingested
+// once per process (velo-e49).
+var junkOnlyFixture seededFixture[struct{}] //nolint:gochecknoglobals // one immutable seeded cache per test process, built by sync.Once
+
 // TestSearchViewJunkRowIsOpenableAndActionable proves a search that lists a
 // Junk-only conversation lets that row be opened and acted on, not 404 (029
 // review B5): the list lifted the display exclusion, so detail and actions must
@@ -496,29 +575,34 @@ func TestSearchViewJunkRowIsOpenableAndActionable(t *testing.T) {
 
 		return worker.JobResult{ActionID: "a1", Undoable: true}
 	}}
-	h, c := newAPITestServer(t, accounts, workers)
+	h, _, _ := seededAPITestServer(t, &junkOnlyFixture, accounts, workers,
+		func(t *testing.T, c *store.Cache) struct{} {
+			t.Helper()
 
-	junk := seedAPIFolder(t, c, "Junk", store.RoleJunk)
+			junk := seedAPIFolder(t, c, "Junk", store.RoleJunk)
 
-	when := time.Unix(fixedSeedTime+300, 0).UTC()
+			when := time.Unix(fixedSeedTime+300, 0).UTC()
 
-	junkID, _, err := c.IngestMessage(context.Background(), store.IngestMessage{
-		Message: store.CachedMessage{
-			FolderID: junk.ID, UID: 1, MessageID: "spam@test", Subject: "Quokka spam",
-			FromName: "Spam", FromAddr: "[REDACTED_EMAIL]", Snippet: "quokka",
-			InternalDate: when, Date: when, BodyState: "none",
-		},
-		Thread: store.Thread{Key: "spamKey", SubjectNorm: "quokka spam"},
-		New:    true,
-		Now:    when,
-	})
-	if err != nil {
-		t.Fatalf("IngestMessage(junk): %v", err)
-	}
+			junkID, _, err := c.IngestMessage(context.Background(), store.IngestMessage{
+				Message: store.CachedMessage{
+					FolderID: junk.ID, UID: 1, MessageID: "spam@test", Subject: "Quokka spam",
+					FromName: "Spam", FromAddr: "[REDACTED_EMAIL]", Snippet: "quokka",
+					InternalDate: when, Date: when, BodyState: "none",
+				},
+				Thread: store.Thread{Key: "spamKey", SubjectNorm: "quokka spam"},
+				New:    true,
+				Now:    when,
+			})
+			if err != nil {
+				t.Fatalf("IngestMessage(junk): %v", err)
+			}
 
-	if err := c.PutSearchText(context.Background(), junkID, "a quokka in the bin", "quokka"); err != nil {
-		t.Fatalf("PutSearchText: %v", err)
-	}
+			if err := c.PutSearchText(context.Background(), junkID, "a quokka in the bin", "quokka"); err != nil {
+				t.Fatalf("PutSearchText: %v", err)
+			}
+
+			return struct{}{}
+		})
 
 	// The list shows the row (in:spam lifts the display exclusion).
 	listRec := authedRequest(t, h, http.MethodGet, "/api/threads?view=search&q=in%3Aspam+quokka", "", nil)

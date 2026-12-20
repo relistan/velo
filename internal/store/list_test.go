@@ -559,3 +559,105 @@ func keysOf(rows []ThreadRow) []string {
 
 	return out
 }
+
+// TestListExposesBodyStatesForPrefetch proves the conversation view's
+// ThreadRow.Messages and the conversation-off MessageRow both carry each
+// display-set message's body state, newest-first, so the API can schedule
+// first-page prefetches for every view (velo-39k).
+func TestListExposesBodyStatesForPrefetch(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	c := openTestCache(t)
+	inbox := seedIngestFolder(t, c, "INBOX", RoleInbox)
+
+	ingest := func(uid uint32, messageID string, hour int, bodyState string, threadID int64) int64 {
+		when := testNow().Add(time.Duration(hour) * time.Hour)
+		in := IngestMessage{
+			Message: CachedMessage{
+				FolderID: inbox.ID, UID: uid, MessageID: messageID, Subject: "Conversation",
+				FromAddr: "[REDACTED_EMAIL]", InternalDate: when, Date: when, BodyState: bodyState,
+			},
+			Now: testNow(),
+		}
+
+		if threadID == 0 {
+			in.Thread = Thread{Key: "key-" + messageID, SubjectNorm: "conversation"}
+			in.New = true
+		} else {
+			in.Thread = Thread{ID: threadID}
+		}
+
+		id, _, err := c.IngestMessage(ctx, in)
+		if err != nil {
+			t.Fatalf("IngestMessage(%s): %v", messageID, err)
+		}
+
+		return id
+	}
+
+	rootID := ingest(1, "root@test", 0, BodyStateNone, 0)
+
+	root, err := c.Message(ctx, rootID)
+	if err != nil {
+		t.Fatalf("Message(root): %v", err)
+	}
+
+	if root.ThreadID == nil {
+		t.Fatal("root has no thread id")
+	}
+
+	fullID := ingest(2, "full@test", 2, BodyStateFull, *root.ThreadID)
+	textID := ingest(3, "text@test", 4, BodyStateText, *root.ThreadID)
+
+	threads, err := c.ListThreads(ctx, View{Kind: ViewInbox}, 1, 50)
+	if err != nil {
+		t.Fatalf("ListThreads: %v", err)
+	}
+
+	if len(threads.Items) != 1 {
+		t.Fatalf("threads = %d, want 1", len(threads.Items))
+	}
+
+	want := []MessageRef{
+		{ID: textID, BodyState: BodyStateText},
+		{ID: fullID, BodyState: BodyStateFull},
+		{ID: rootID, BodyState: BodyStateNone},
+	}
+
+	got := threads.Items[0].Messages
+	if len(got) != len(want) {
+		t.Fatalf("ThreadRow.Messages = %+v, want %+v", got, want)
+	}
+
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("ThreadRow.Messages[%d] = %+v, want %+v (all: %+v)", i, got[i], want[i], got)
+		}
+	}
+
+	msgs, err := c.ListMessages(ctx, View{Kind: ViewInbox}, 1, 50)
+	if err != nil {
+		t.Fatalf("ListMessages: %v", err)
+	}
+
+	wantRows := []struct {
+		id    int64
+		state string
+	}{
+		{textID, BodyStateText},
+		{fullID, BodyStateFull},
+		{rootID, BodyStateNone},
+	}
+
+	if len(msgs.Items) != len(wantRows) {
+		t.Fatalf("ListMessages items = %d, want %d", len(msgs.Items), len(wantRows))
+	}
+
+	for i, w := range wantRows {
+		if msgs.Items[i].ID != w.id || msgs.Items[i].BodyState != w.state {
+			t.Errorf("MessageRow[%d] = (id %d, %q), want (id %d, %q)",
+				i, msgs.Items[i].ID, msgs.Items[i].BodyState, w.id, w.state)
+		}
+	}
+}

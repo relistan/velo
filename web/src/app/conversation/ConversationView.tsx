@@ -3,9 +3,12 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { ApiClient, DetailMessage, Participant, ThreadFolderChip, ViewKind } from "../api/types";
 import { useDeps } from "../deps";
 import { avatarFor } from "../list/avatar";
+import { isThreadRow } from "../keyboard/selection";
+import { DelayedSpinner } from "../loading/DelayedSpinner";
 import { formatListDate } from "../format";
 import type { Clock } from "../clock";
 import { AttachmentList } from "../message/AttachmentList";
+import { RawLinks } from "../message/RawLinks";
 import { MessageBody } from "../message/MessageBody";
 import { ComposeWindow } from "../../compose/ComposeWindow";
 import { Icon } from "../../design/IconSprite";
@@ -75,7 +78,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
   }, [threadKey]);
 
   if (state.kind === "loading") {
-    return <p class="list__status">{strings.conversation.loading}</p>;
+    return <ConversationLoading key={threadKey} store={store} clock={clock} threadKey={threadKey} />;
   }
 
   if (state.kind === "syncing") {
@@ -90,6 +93,9 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
     return (
       <div class="list__status" role="alert">
         <p>{state.message || strings.conversation.error}</p>
+        <button type="button" class="list__retry" onClick={() => void store.refresh()}>
+          {strings.conversation.retry}
+        </button>
       </div>
     );
   }
@@ -210,6 +216,34 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
       </div>
       <ReplyButtons store={store} messages={detail.messages} />
       <InlineReply store={store} api={deps.api} clock={clock} threadKey={threadKey} />
+    </article>
+  );
+}
+
+/**
+ * ConversationLoading is the conversation while its detail is still in flight
+ * (velo-3xm). The header paints at once with the subject the list already
+ * holds; the body area carries a spinner that appears only if the load outlasts
+ * the spinner delay on the injected clock, so a cached or fast open never
+ * flashes one. Success replaces this with the full view; failure replaces it
+ * with the error and its retry button.
+ */
+function ConversationLoading({ store, clock, threadKey }: { readonly store: ShellStore; readonly clock: Clock; readonly threadKey: string | undefined }): JSX.Element {
+  const row = store.listItems().find((item) => (isThreadRow(item) ? item.key : item.threadKey) === threadKey);
+  const subject = row === undefined ? "" : row.subject || strings.conversation.noSubject;
+
+  return (
+    <article class="conversation" aria-label={subject || strings.conversation.loading} aria-busy="true">
+      <header class="conversation__header">
+        <button type="button" class="conversation__back" onClick={() => store.backToList()}>
+          <Icon name="back" size={18} />
+          {strings.conversation.back}
+        </button>
+        {subject !== "" ? <h1 class="conversation__subject">{subject}</h1> : null}
+      </header>
+      <div class="conversation__messages">
+        <DelayedSpinner clock={clock} label={strings.conversation.loading} />
+      </div>
     </article>
   );
 }
@@ -363,11 +397,13 @@ function MessageView(props: {
       </header>
       <MessageBody
         api={deps.api}
+        clock={clock}
         imagesSetting={imagesSetting}
         messageId={message.id}
         sender={message.from.addr}
       />
       {message.parts.length > 0 ? <AttachmentList messageId={message.id} parts={message.parts} /> : null}
+      <RawLinks messageId={message.id} />
     </section>
   );
 }

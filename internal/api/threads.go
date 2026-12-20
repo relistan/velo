@@ -244,11 +244,9 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 		}
 
 		items := make([]any, 0, len(page.Items))
-		prefetch := make([]int64, 0, len(page.Items))
 
 		for _, t := range page.Items {
 			items = append(items, threadToJSON(t))
-			prefetch = append(prefetch, t.UnreadMessageIDs...)
 		}
 
 		resp := threadsResponse{Total: page.Total, Items: items}
@@ -257,7 +255,7 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 			resp.Query = searchQuery.Input()
 		}
 
-		s.schedulePrefetch(user, sess, prefetch, view)
+		s.schedulePrefetch(user, sess, prefetchIDs(threadRefs(page.Items)))
 		writeJSON(w, s.apiLogger(), http.StatusOK, resp)
 
 		return
@@ -271,15 +269,11 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 	}
 
 	items := make([]any, 0, len(pageMsgs.Items))
-	prefetch := make([]int64, 0, len(pageMsgs.Items))
+	refs := make([]store.MessageRef, 0, len(pageMsgs.Items))
 
 	for _, m := range pageMsgs.Items {
 		items = append(items, messageToJSON(m))
-		// Drafts are prefetched so opening one is immediate (velo-c25); other
-		// views prefetch only the unread rows visible on this page (velo-qin).
-		if view.Kind == store.ViewDrafts || m.Unread {
-			prefetch = append(prefetch, m.ID)
-		}
+		refs = append(refs, store.MessageRef{ID: m.ID, BodyState: m.BodyState})
 	}
 
 	resp := threadsResponse{Total: pageMsgs.Total, Items: items}
@@ -288,20 +282,83 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 		resp.Query = searchQuery.Input()
 	}
 
-	s.schedulePrefetch(user, sess, prefetch, view)
+	s.schedulePrefetch(user, sess, prefetchIDs(refs))
 	writeJSON(w, s.apiLogger(), http.StatusOK, resp)
 }
 
-// schedulePrefetch asks the worker to prefetch the given visible message
-// bodies in the background (velo-c25, velo-qin). It never blocks the list
-// response: the request is enqueued off the request path on a background
-// context, so a navigation cancels the worker's previous pending set the moment
-// the next list load arrives. It never marks anything read.
-func (s *server) schedulePrefetch(user store.User, sess authResult, ids []int64, view store.View) {
-	if view.Kind == store.ViewSearch {
-		return
+// prefetchPageLimit is one first page worth of messages the API asks the
+// worker to prefetch on every view open (velo-39k).
+const prefetchPageLimit = 25
+
+// prefetchIDs picks up to a first page (25) of uncached message bodies from
+// the page's messages in display order. Cached full/text bodies are skipped;
+// the worker rechecks the cache when it runs the prefetch.
+func prefetchIDs(refs []store.MessageRef) []int64 {
+	ids := make([]int64, 0, prefetchPageLimit)
+
+	for _, ref := range refs {
+		if len(ids) >= prefetchPageLimit {
+			break
+		}
+
+		if ref.ID == 0 || bodyCached(ref.BodyState) {
+			continue
+		}
+
+		ids = append(ids, ref.ID)
 	}
 
+	return ids
+}
+
+// threadRefs orders refs across conversation rows: the newest message of every
+// visible row first, then each row's remaining messages, so one long thread
+// cannot consume the whole first-page prefetch budget (velo-39k). Cached bodies
+// are filtered later by prefetchIDs.
+func threadRefs(threads []store.ThreadRow) []store.MessageRef {
+	refs := make([]store.MessageRef, 0, len(threads))
+	rest := make([]store.MessageRef, 0, len(threads))
+	seen := make(map[int64]struct{}, len(threads))
+
+	for _, t := range threads {
+		if len(t.Messages) == 0 {
+			continue
+		}
+
+		for i, ref := range t.Messages {
+			if ref.ID == 0 {
+				continue
+			}
+
+			if _, ok := seen[ref.ID]; ok {
+				continue
+			}
+
+			seen[ref.ID] = struct{}{}
+
+			if i == 0 {
+				refs = append(refs, ref)
+			} else {
+				rest = append(rest, ref)
+			}
+		}
+	}
+
+	return append(refs, rest...)
+}
+
+// bodyCached reports whether a message body is already stored (full raw or
+// reduced text), so prefetch can skip it.
+func bodyCached(state string) bool {
+	return state == store.BodyStateFull || state == store.BodyStateText
+}
+
+// schedulePrefetch asks the worker to prefetch the given visible message
+// bodies ahead of background sync (velo-c25, velo-qin, velo-39k). It never
+// blocks the list response: the request is enqueued off the request path on a
+// background context, so a navigation cancels the worker's previous pending set
+// the moment the next list load arrives. It never marks anything read.
+func (s *server) schedulePrefetch(user store.User, sess authResult, ids []int64) {
 	j := worker.NewPrefetchJob(ids)
 	ensure := func(ctx context.Context) error {
 		return s.deps.Workers.Ensure(ctx, s.startParams(user, sess.auth))

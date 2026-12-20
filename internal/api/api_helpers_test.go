@@ -3,9 +3,12 @@ package api
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -366,6 +369,18 @@ func newAPITestServerWithRand(
 ) (http.Handler, *store.Cache) {
 	t.Helper()
 
+	return newAPITestServerSeeded(t, accounts, workers, rnd, seedCache)
+}
+
+// newAPITestServerSeeded is newAPITestServerWithRand with the step that plants
+// the cache file injected: seedCache plants the empty prepared schema, and a
+// fixture plants a copy that already holds rows (seededAPITestServer).
+func newAPITestServerSeeded(
+	t *testing.T, accounts *fakeAccounts, workers *fakeWorkers, rnd io.Reader,
+	plant func(*testing.T, store.Paths, store.UserHash),
+) (http.Handler, *store.Cache) {
+	t.Helper()
+
 	user := store.User{
 		ID:           42,
 		Key:          store.UserKey{IMAPHost: "imap.example.test", IMAPPort: 993, Username: "[REDACTED_EMAIL]"},
@@ -383,7 +398,7 @@ func newAPITestServerWithRand(
 		accounts.paths = store.NewPaths(t.TempDir())
 	}
 
-	seedCache(t, accounts.paths, user.Key.Hash())
+	plant(t, accounts.paths, user.Key.Hash())
 
 	c, err := store.OpenCache(context.Background(), accounts.paths, user.Key.Hash(), nil, time.Unix(1_700_000_000, 0).UTC())
 	if err != nil {
@@ -479,4 +494,110 @@ func seedCache(t *testing.T, paths store.Paths, h store.UserHash) {
 	if err := store.SeedCache(context.Background(), paths, h); err != nil {
 		t.Fatalf("SeedCache: %v", err)
 	}
+}
+
+// seededFixture is one immutable seeded cache.db, built once per test process
+// by its builder and copied into each test's own data directory. Seeding rows
+// through IngestMessage is the dominant per-test cost under -race (the first
+// ingest on a cache also opens a second SQLite connection and re-reads the
+// schema), and many tests seed the same rows, so the rows are ingested once and
+// each test gets its own file copy: no state is shared, only the bytes it
+// starts from (TESTING §7, velo-e49).
+type seededFixture[T any] struct {
+	once  sync.Once
+	dir   string
+	value T
+	err   error
+}
+
+// seededAPITestServer is newAPITestServer over a cache that already holds the
+// fixture's rows. build runs once per process, against a scratch cache, with the
+// first caller's t, and returns what the tests need to name the seeded rows
+// (folder and message ids are deterministic); the value is shared read-only.
+func seededAPITestServer[T any](
+	t *testing.T, fx *seededFixture[T], accounts *fakeAccounts, workers *fakeWorkers,
+	build func(*testing.T, *store.Cache) T,
+) (http.Handler, *store.Cache, T) {
+	t.Helper()
+
+	fx.once.Do(func() { fx.dir, fx.value, fx.err = buildSeededFixture(t, build) })
+
+	if fx.err != nil {
+		t.Fatalf("build seeded fixture: %v", fx.err)
+	}
+
+	h, c := newAPITestServerSeeded(t, accounts, workers,
+		strings.NewReader(strings.Repeat("\x03", 128)),
+		func(t *testing.T, paths store.Paths, h store.UserHash) {
+			t.Helper()
+
+			// seedCache creates the user directory and an empty cache file; the
+			// fixture's bytes then replace the file's content, keeping its mode.
+			seedCache(t, paths, h)
+
+			if err := copyFileContents(filepath.Join(fx.dir, "cache.db"), paths.CacheDB(h)); err != nil {
+				t.Fatalf("plant seeded fixture: %v", err)
+			}
+		})
+
+	return h, c, fx.value
+}
+
+// buildSeededFixture ingests build's rows into a scratch cache, closes it so
+// SQLite checkpoints the WAL into cache.db, and returns the directory holding
+// that single file.
+func buildSeededFixture[T any](t *testing.T, build func(*testing.T, *store.Cache) T) (string, T, error) {
+	t.Helper()
+
+	var zero T
+
+	dir, err := os.MkdirTemp("", "velo-api-fixture-")
+	if err != nil {
+		return "", zero, err
+	}
+
+	paths := store.NewPaths(dir)
+	hash := store.UserKey{IMAPHost: "fixture.invalid", IMAPPort: 993, Username: "fixture"}.Hash()
+
+	seedCache(t, paths, hash)
+
+	c, err := store.OpenCache(context.Background(), paths, hash, nil, time.Unix(1_700_000_000, 0).UTC())
+	if err != nil {
+		return "", zero, err
+	}
+
+	value := build(t, c)
+
+	if err := c.Close(); err != nil {
+		return "", zero, err
+	}
+
+	if _, err := os.Stat(paths.CacheDB(hash) + "-wal"); err == nil {
+		return "", zero, errors.New("fixture cache still has a WAL after Close")
+	}
+
+	return filepath.Dir(paths.CacheDB(hash)), value, nil
+}
+
+// copyFileContents overwrites dst's content with src's.
+func copyFileContents(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = in.Close() }()
+
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+
+		return err
+	}
+
+	return out.Close()
 }

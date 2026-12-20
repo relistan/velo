@@ -29,6 +29,10 @@ const maxRawMessageBytes = 2 << 20 // 2 MiB
 // cancelled: runJob writes the reply, and nothing here reads the request
 // context's deadline beyond the IMAP call itself.
 func (w *worker) fetchBody(ctx context.Context, messageID int64) JobResult {
+	// Opening a message whose body is still queued promotes it ahead of older
+	// prefetch work (velo-39k).
+	w.promotePrefetch(messageID)
+
 	msg, err := w.cache.Message(ctx, messageID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -310,9 +314,10 @@ func (w *worker) attachmentCap() int64 {
 }
 
 // fetchPart runs a part-bytes job (017): it resolves the message's folder and
-// UID from the cache, selects on the foreground lane and fetches one MIME part
-// (or the whole raw message when part is empty), returning the decoded bytes on
-// the reply. Over-cap and vanished-message cases map to the closed sentinels.
+// UID from the cache, selects on a part-fetch connection and fetches one MIME
+// part (or the whole raw message when part is empty), returning the decoded
+// bytes on the reply. Over-cap and vanished-message cases map to the closed
+// sentinels. It touches no loop-only state, so it may run on any goroutine.
 func (w *worker) fetchPart(ctx context.Context, messageID int64, part string) JobResult {
 	msg, err := w.cache.Message(ctx, messageID)
 	if err != nil {
@@ -342,7 +347,7 @@ func (w *worker) fetchPart(ctx context.Context, messageID int64, part string) Jo
 		path = p
 	}
 
-	err = w.withForeground(ctx, func(sess imapc.Session) error {
+	err = w.withPartConn(ctx, func(sess imapc.Session) error {
 		if _, selErr := sess.Select(ctx, folder.Name, nil); selErr != nil {
 			if errors.Is(selErr, imapc.ErrFolderNotFound) || errors.Is(selErr, imapc.ErrServerRefused) {
 				return ErrMessageGone

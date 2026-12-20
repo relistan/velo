@@ -79,6 +79,11 @@ type worker struct {
 	jobNotify chan struct{}
 	pool      *imapc.Pool
 
+	// parts is the part-fetch state (partfetch.go): part fetches run off the
+	// loop, bounded by the pool's part semaphore, so it has its own lock and
+	// owns the pool the loop and the fetches share.
+	parts partState
+
 	// window and inboxWindow bound header/backfill fetch windows. They are the
 	// §9.3 defaults and exist as fields so a test can shrink them to exercise
 	// multi-window backfill cheaply (TESTING §4.5).
@@ -110,6 +115,12 @@ type worker struct {
 	// goroutine.
 	prefetch     *prefetchQueue
 	prefetchWake chan struct{}
+
+	// syncCheckpoint is the active sync pass's yield hook (velo-39k), set only
+	// while syncPassWith runs on the loop goroutine. Sync calls yieldSync before
+	// each IMAP command so pending user work preempts the pass at command
+	// boundaries without a second connection.
+	syncCheckpoint func()
 
 	// unselectable holds the folders the server lists but will not open: the
 	// \Noselect and \NonExistent containers (Gmail's "[Gmail]") and any folder a
@@ -283,7 +294,11 @@ func (w *worker) run() {
 		}
 	}()
 
-	pass, err := w.params.Password()
+	// Part fetches run on their callers' goroutines and read the cache, so they
+	// are joined here: after the pool closes under them, before the cache does.
+	defer w.joinParts()
+
+	pool, err := w.connPool()
 	if err != nil {
 		// Never render the password (there is none) or its error chain (P2).
 		w.log.Error("worker: imap password unavailable", "user_hash", w.hash)
@@ -291,10 +306,13 @@ func (w *worker) run() {
 		return
 	}
 
-	pool := imapc.NewPool(w.cfg.Opener, w.params.IMAP, w.params.UserKey.Username, pass)
 	w.pool = pool
 
 	defer func() {
+		// Cancel in-flight part fetches first, so closing their connections
+		// under them is a clean abort, not a surprise.
+		w.stopParts()
+
 		if cerr := pool.Close(); cerr != nil {
 			w.log.Warn("worker: close pool", "user_hash", w.hash, "error", cerr)
 		}
@@ -340,6 +358,9 @@ func (w *worker) run() {
 			return
 		}
 
+		// Part connections that have sat idle long enough are closed (SPEC §6.5).
+		w.reapIdleParts(now)
+
 		// A due poll requests a pass, on its own cadence (022).
 		if !now.Before(st.nextPoll) {
 			st.pendingSync = true
@@ -365,6 +386,15 @@ func (w *worker) run() {
 		// any that finished (025, SPEC §12.3).
 		w.dispatchDueSends(now)
 		if w.drainSendDone() {
+			w.markActivity()
+
+			continue
+		}
+
+		// Prefetch is user-initiated work for the visible page: fetch it ahead
+		// of any background sync pass (velo-39k). The on-open body path stores
+		// it without marking it read.
+		if w.runNextPrefetch() {
 			w.markActivity()
 
 			continue
@@ -402,15 +432,6 @@ func (w *worker) run() {
 			continue
 		}
 
-		// Prefetch is the lowest priority: run one queued body only once user
-		// jobs, sends and any due sync pass have had their turn (velo-c25,
-		// velo-qin). The on-open path fetches it without marking it read.
-		if w.runNextPrefetch() {
-			w.markActivity()
-
-			continue
-		}
-
 		wakeAt := idleDeadline
 		if st.pendingSync && !st.nextRetry.IsZero() && st.nextRetry.Before(wakeAt) {
 			wakeAt = st.nextRetry
@@ -418,6 +439,10 @@ func (w *worker) run() {
 
 		if st.nextPoll.Before(wakeAt) {
 			wakeAt = st.nextPoll
+		}
+
+		if idle := w.partIdleDeadline(); !idle.IsZero() && idle.Before(wakeAt) {
+			wakeAt = idle
 		}
 
 		if w.idleHandle != nil && w.idleReissue.Before(wakeAt) {
@@ -488,13 +513,43 @@ func (w *worker) drainJobs() bool {
 	}
 }
 
-// drainJobsDuringSync is the sync-pass checkpoint (016 §2.7): it runs any queued
-// job between fetch/backfill windows so an on-open body fetch is not stuck
-// behind a long backfill pass. It runs on the loop goroutine (syncOnly is
-// called from the loop), so it never races drainJobs; a fetch-body job still
-// runs on the foreground lane, only its scheduling moves.
+// drainJobsDuringSync is the sync-pass checkpoint (016 §2.7, velo-39k): it runs
+// any queued user job and pending prefetch bodies between sync commands so an
+// on-open body fetch or visible-page prefetch is never stuck behind a long
+// background pass. It runs on the loop goroutine (syncOnce is called from the
+// loop), so it never races drainJobs or the prefetch queue; the fetches still
+// run on the foreground lane, only their scheduling moves.
 func (w *worker) drainJobsDuringSync() {
-	_ = w.drainJobs()
+	for {
+		didWork := w.drainJobs()
+
+		if w.runNextPrefetch() {
+			didWork = true
+		}
+
+		if !didWork {
+			return
+		}
+
+		w.markActivity()
+	}
+}
+
+// yieldSync runs the active sync pass's checkpoint before the next sync IMAP
+// command when user work (a queued job or prefetched body) is pending, so user
+// work preempts the pass at command boundaries (velo-39k). With nothing
+// pending it does nothing, so a sync pass with no user work has no checkpoint
+// overhead.
+func (w *worker) yieldSync() {
+	if w.syncCheckpoint == nil {
+		return
+	}
+
+	if len(w.jobs) == 0 && (w.prefetch == nil || w.prefetch.len() == 0) {
+		return
+	}
+
+	w.syncCheckpoint()
 }
 
 // wake is what ended a wait.

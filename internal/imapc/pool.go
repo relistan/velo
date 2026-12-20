@@ -7,8 +7,9 @@ import (
 	"sync"
 )
 
-// Role names a connection lane. Velo keeps at most three IMAP connections per
-// user, in exactly these three lanes (SPEC.md §6.5).
+// Role names a connection lane. Velo keeps three long-lived IMAP connections per
+// user, in exactly these three lanes, plus the bounded part-fetch connections of
+// pool_parts.go (SPEC.md §6.5).
 type Role int
 
 const (
@@ -34,10 +35,12 @@ func (r Role) String() string {
 	}
 }
 
-// numRoles is the fixed lane count; there is no fourth connection.
+// numRoles is the fixed lane count; part fetches never use a lane, so a part
+// fetch can neither wait behind nor delay one.
 const numRoles = 3
 
-// Pool is a user's three-lane IMAP connection budget (SPEC.md §6.5). Each lane
+// Pool is a user's IMAP connection budget (SPEC.md §6.5): three lanes plus up to
+// MaxPartConns part-fetch connections (AcquirePart). Each lane
 // is a lazily dialled, lazily authenticated, exclusive lease with its own
 // mutex, so a foreground acquire never blocks behind background work. A dropped
 // lane is redialled on the next acquire; there is no backoff here (011's) and
@@ -50,7 +53,14 @@ type Pool struct {
 
 	lanes [numRoles]*lane
 
-	// closeMu guards closed and the conns registry.
+	// parts is the bounded part-fetch connection set (pool_parts.go).
+	parts partSet
+
+	// done is closed by Close, waking every AcquirePart waiter.
+	done chan struct{}
+
+	// closeMu guards closed and the conns registry. conns holds every live
+	// connection, lane or part, so Close drains them all.
 	closeMu sync.Mutex
 	closed  bool
 	conns   map[Session]struct{}
@@ -85,6 +95,8 @@ func NewPool(op Opener, cfg Config, user, pass string) *Pool {
 		user:   user,
 		pass:   pass,
 		conns:  make(map[Session]struct{}),
+		done:   make(chan struct{}),
+		parts:  newPartSet(),
 	}
 	for i := range p.lanes {
 		p.lanes[i] = &lane{role: Role(i)}
@@ -112,7 +124,7 @@ func (p *Pool) Acquire(ctx context.Context, role Role) (*Lease, error) {
 	if p.isClosed() {
 		l.mu.Unlock()
 
-		return nil, errPoolClosed
+		return nil, ErrPoolClosed
 	}
 
 	if l.sess == nil {
@@ -152,7 +164,7 @@ func (p *Pool) connect(ctx context.Context) (Session, error) {
 	if !p.register(sess) {
 		_ = sess.Close()
 
-		return nil, errPoolClosed
+		return nil, ErrPoolClosed
 	}
 
 	return sess, nil
@@ -177,13 +189,14 @@ func (l *Lease) Release() {
 // a final error from it).
 func (l *Lease) Poison() { l.poisoned = true }
 
-// errPoolClosed reports an Acquire after Close.
-var errPoolClosed = errors.New("imapc: pool closed")
+// ErrPoolClosed reports an Acquire or AcquirePart after Close.
+var ErrPoolClosed = errors.New("imapc: pool closed")
 
-// Close closes all three lanes and joins any running IDLE, then marks the pool
-// closed. It is safe to call more than once. It does not take the per-lane
-// mutexes (a held lease owns one); it drains the connection registry instead, so
-// it never blocks on an outstanding lease.
+// Close closes every lane and part connection and joins any running IDLE, then
+// marks the pool closed, waking any AcquirePart waiters with ErrPoolClosed. It
+// is safe to call more than once. It does not take the per-lane mutexes (a held
+// lease owns one); it drains the connection registry instead, so it never blocks
+// on an outstanding lease.
 func (p *Pool) Close() error {
 	p.closeMu.Lock()
 
@@ -194,11 +207,14 @@ func (p *Pool) Close() error {
 	}
 
 	p.closed = true
+	close(p.done)
 
 	conns := p.conns
 	p.conns = make(map[Session]struct{})
 
 	p.closeMu.Unlock()
+
+	p.parts.clear()
 
 	var errs []error
 

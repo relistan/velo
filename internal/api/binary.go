@@ -26,6 +26,16 @@ import (
 // anything from them.
 const binaryCSP = "default-src 'none'; sandbox"
 
+// inlineImageCacheControl lets the browser keep an inline image for five
+// minutes, so reopening a message or moving between a thread's messages does not
+// refetch every cid: image from the mail server. It is deliberately short and
+// private: a part is immutable for a given message row, but row ids are cache
+// row ids, which a cache rebuild or the reuse of the top rowid after an expunge
+// can hand to a different message, and a short life bounds that. The response
+// also varies on the session cookie (see writeBytesCached), so one browser
+// shared by two sign-ins never shows one user the other's image from cache.
+const inlineImageCacheControl = "private, max-age=300"
+
 // imageFetchMaxBytes caps a proxied image (SPEC §13.3).
 const imageFetchMaxBytes = 10 << 20
 
@@ -138,7 +148,13 @@ func (s *server) serveMessagePart(w http.ResponseWriter, r *http.Request) {
 		ct = "application/pdf"
 		disposition = "inline"
 	} else if strings.HasPrefix(ct, "image/") {
-		disposition = "inline"
+		// An inline image is what a message's cid: references load, often many
+		// at once and again on every reopen, so it may sit in the browser's
+		// private cache for a short while (see inlineImageCacheControl).
+		s.writeBytesCached(w, r, res.Bytes, ct,
+			contentDisposition("inline", attachmentName(meta, part)), inlineImageCacheControl)
+
+		return
 	}
 
 	s.writeBytes(w, r, res.Bytes, ct, contentDisposition(disposition, attachmentName(meta, part)))
@@ -318,14 +334,29 @@ func (s *server) fetchPart(
 }
 
 // writeBytes writes a non-empty binary success response with the safety headers.
+// It is never cached: a download, the raw message and a proxied image are
+// fetched on demand.
 func (s *server) writeBytes(
 	w http.ResponseWriter, r *http.Request, body []byte, contentType, disposition string,
+) {
+	s.writeBytesCached(w, r, body, contentType, disposition, "no-store")
+}
+
+// writeBytesCached is writeBytes with an explicit Cache-Control. Any response
+// that is not no-store also carries Vary: Cookie, so a shared cache or a browser
+// that sees a different session never replays this user's bytes (P4).
+func (s *server) writeBytesCached(
+	w http.ResponseWriter, r *http.Request, body []byte, contentType, disposition, cacheControl string,
 ) {
 	h := w.Header()
 	h.Set("Content-Type", contentType)
 	h.Set("Content-Security-Policy", binaryCSP)
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Cache-Control", "no-store")
+	h.Set("Cache-Control", cacheControl)
+
+	if cacheControl != "no-store" {
+		h.Add("Vary", "Cookie")
+	}
 
 	if disposition != "" {
 		h.Set("Content-Disposition", disposition)

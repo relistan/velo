@@ -36,6 +36,34 @@ func seedPartInCache(t *testing.T, c *store.Cache, parts ...store.Part) store.Ca
 	return msg
 }
 
+// partMessageFixture holds the message seedPartInCache ingests, without parts,
+// ingested once per process (velo-e49).
+var partMessageFixture seededFixture[store.CachedMessage] //nolint:gochecknoglobals // one immutable seeded cache per test process, built by sync.Once
+
+// newPartTestServer is newAPITestServer plus seedPartInCache over a cache that
+// already holds the part message; only the parts are written per test.
+func newPartTestServer(
+	t *testing.T, accounts *fakeAccounts, workers *fakeWorkers, parts ...store.Part,
+) (http.Handler, *store.Cache, store.CachedMessage) {
+	t.Helper()
+
+	h, c, msg := seededAPITestServer(t, &partMessageFixture, accounts, workers,
+		func(t *testing.T, c *store.Cache) store.CachedMessage {
+			t.Helper()
+
+			return seedPartInCache(t, c)
+		})
+
+	for _, p := range parts {
+		p.MessageRowID = msg.ID
+		if err := c.PutPart(context.Background(), p); err != nil {
+			t.Fatalf("PutPart: %v", err)
+		}
+	}
+
+	return h, c, msg
+}
+
 // partBytesWorker is a fake executor returning scripted part bytes.
 func partBytesWorker(data map[string][]byte, over bool) *fakeWorkers {
 	return &fakeWorkers{exec: func(j *worker.Job) worker.JobResult {
@@ -160,8 +188,7 @@ func TestRawEndpointInlineAndDownload(t *testing.T) {
 	t.Parallel()
 
 	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
-	h, c := newAPITestServer(t, accounts, partBytesWorker(map[string][]byte{"": []byte("Subject: Full\r\n\r\nwhole")}, false))
-	msg := seedPartInCache(t, c)
+	h, c, msg := newPartTestServer(t, accounts, partBytesWorker(map[string][]byte{"": []byte("Subject: Full\r\n\r\nwhole")}, false))
 
 	rec := authedRequest(t, h, http.MethodGet, "/api/messages/"+itoa(msg.ID)+"/raw", "", nil)
 	if rec.Code != http.StatusOK {
@@ -184,6 +211,14 @@ func TestRawEndpointInlineAndDownload(t *testing.T) {
 	if d := dl.Header().Get("Content-Disposition"); !strings.HasPrefix(d, "attachment") ||
 		!strings.Contains(d, ".eml") {
 		t.Errorf("download disposition = %q, want an .eml attachment", d)
+	}
+
+	if ct := dl.Header().Get("Content-Type"); ct != "message/rfc822" {
+		t.Errorf("download content type = %q, want message/rfc822", ct)
+	}
+
+	if !strings.HasPrefix(dl.Body.String(), "From: Ann") || !strings.Contains(dl.Body.String(), "Message-ID: <body@test>") {
+		t.Errorf("download body = %q, want the original RFC 822 source with its headers", dl.Body.String())
 	}
 
 	// Downgrade the cache to a reduced text body; the raw endpoint must fetch the
@@ -349,12 +384,10 @@ func TestPartEndpointPDFPreview(t *testing.T) {
 	t.Parallel()
 
 	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
-	h, c := newAPITestServer(t, accounts, partBytesWorker(map[string][]byte{
+	h, _, msg := newPartTestServer(t, accounts, partBytesWorker(map[string][]byte{
 		"1": []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF"),
 		"2": []byte("plain text body"),
-	}, false))
-
-	msg := seedPartInCache(t, c,
+	}, false),
 		store.Part{Part: "1", Filename: "report.pdf", ContentType: "application/pdf"},
 		store.Part{Part: "2", Filename: "notes.txt", ContentType: "text/plain"},
 	)

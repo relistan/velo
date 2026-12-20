@@ -1,13 +1,18 @@
 package worker
 
-import "context"
+import (
+	"context"
+	"errors"
 
-// Prefetch bounds (velo-c25, velo-qin). One queue serves both the Drafts folder
-// and the visible unread messages of any list page: at most prefetchMaxPending
-// messages queued. The worker loop fetches them one at a time between user
-// jobs (the cache has a single writer, and user actions never queue behind a
-// long pass), so concurrency is bounded at one.
-const prefetchMaxPending = 50
+	"velo/internal/store"
+)
+
+// Prefetch bounds (velo-c25, velo-qin, velo-39k). One queue serves the visible
+// uncached messages of any list page: at most one page (25 messages) queued.
+// The worker loop fetches them one at a time between user jobs and ahead of
+// background sync (the cache has a single writer), so concurrency is bounded
+// at one.
+const prefetchMaxPending = 25
 
 // prefetchQueue is the shared, ordered queue of message row ids to prefetch.
 // It dedupes ids, keeps insertion order (newest visible messages first), and is
@@ -71,6 +76,25 @@ func (q *prefetchQueue) next() (int64, bool) {
 	return id, true
 }
 
+// promote moves a queued id to the front (the user opened it, so its on-open
+// fetch is served next instead of behind older queued prefetches, velo-39k).
+func (q *prefetchQueue) promote(id int64) {
+	if _, ok := q.queued[id]; !ok {
+		return
+	}
+
+	for i, pending := range q.pending {
+		if pending != id {
+			continue
+		}
+
+		copy(q.pending[1:i+1], q.pending[:i])
+		q.pending[0] = id
+
+		return
+	}
+}
+
 // cancel drops one id from the pending set (the user opened it, so its on-open
 // fetch supersedes the prefetch).
 func (q *prefetchQueue) cancel(id int64) {
@@ -122,7 +146,16 @@ func (w *worker) bodyAlreadyCached(id int64) bool {
 		return true
 	}
 
-	return msg.BodyState == "full" || msg.BodyState == "text"
+	return msg.BodyState == store.BodyStateFull || msg.BodyState == store.BodyStateText
+}
+
+// promotePrefetch moves an opened message to the front of the pending prefetch
+// queue when its body is still queued, so the user's open wins over older
+// prefetch work (velo-39k).
+func (w *worker) promotePrefetch(id int64) {
+	if w.prefetch != nil {
+		w.prefetch.promote(id)
+	}
 }
 
 // runNextPrefetch fetches one queued message body through the same on-open
@@ -143,7 +176,16 @@ func (w *worker) runNextPrefetch() bool {
 		return true
 	}
 
-	_ = w.fetchBody(w.ctx, id).Err
+	res := w.fetchBody(w.ctx, id)
+	if res.Err != nil &&
+		!errors.Is(res.Err, ErrMessageGone) &&
+		!errors.Is(res.Err, ErrMessageNotFound) &&
+		!errors.Is(res.Err, ErrBodyTooLarge) {
+		// The server or foreground lane failed (transport, auth, disconnect).
+		// Dropping the rest of this page's queue avoids a burst of connect
+		// timeouts ahead of the sync retry; the next list load re-queues.
+		w.prefetch.cancelAll()
+	}
 
 	return true
 }

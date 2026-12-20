@@ -60,9 +60,17 @@ type ThreadFolder struct {
 	Role *string
 }
 
+// MessageRef is one display-set message on a list page: its cache row id and
+// body state, so the API can schedule first-page prefetches for every view
+// (velo-39k).
+type MessageRef struct {
+	ID        int64
+	BodyState string
+}
+
 // ThreadRow is one conversation in a §8.3 list: the row the SPA renders.
-// UnreadMessageIDs are the display-set messages that are unread, newest-
-// first, so the API can schedule their body prefetch (velo-qin).
+// Messages are its display-set messages, newest-first; UnreadMessageIDs are
+// the unread subset kept for list prefetch callers (velo-qin, velo-39k).
 type ThreadRow struct {
 	Key              string
 	Subject          string
@@ -75,6 +83,7 @@ type ThreadRow struct {
 	Starred          bool
 	HasAttachment    bool
 	UnreadMessageIDs []int64
+	Messages         []MessageRef
 }
 
 // ThreadPage is one page of conversations plus the total match count.
@@ -95,6 +104,7 @@ type MessageRow struct {
 	Unread        bool
 	Starred       bool
 	HasAttachment bool
+	BodyState     string
 }
 
 // MessagePage is one page of message rows plus the total match count.
@@ -364,6 +374,7 @@ type displayMessage struct {
 	snippet       string
 	flags         []string
 	hasAttachment bool
+	bodyState     string
 	date          time.Time
 }
 
@@ -426,6 +437,8 @@ func aggregateRow(key string, msgs []displayMessage, chips map[int64]ThreadFolde
 	countedEmpty := 0
 
 	for _, m := range msgs {
+		row.Messages = append(row.Messages, MessageRef{ID: m.id, BodyState: m.bodyState})
+
 		if m.messageID != "" {
 			if _, ok := seenMessageID[m.messageID]; !ok {
 				seenMessageID[m.messageID] = struct{}{}
@@ -494,7 +507,7 @@ func (c *Cache) displaySets(
 
 	q := `
 		SELECT m.thread_id, m.folder_id, m.message_id, m.from_name, m.from_addr, m.subject,
-		       m.snippet, m.flags, m.has_attachment, ` + newestDateSQL + `, m.id
+		       m.snippet, m.flags, m.has_attachment, m.body_state, ` + newestDateSQL + `, m.id
 		FROM messages m JOIN folders f ON f.id = m.folder_id
 		WHERE m.thread_id IN (` + placeholders + `) AND ` + display.sql + `
 		ORDER BY m.thread_id, ` + newestDateSQL + ` DESC, m.id DESC`
@@ -518,7 +531,7 @@ func (c *Cache) displaySets(
 		)
 
 		if err := rows.Scan(&threadID, &m.folderID, &m.messageID, &m.fromName, &m.fromAddr,
-			&m.subject, &m.snippet, &flags, &m.hasAttachment, &date, &id); err != nil {
+			&m.subject, &m.snippet, &flags, &m.hasAttachment, &m.bodyState, &date, &id); err != nil {
 			return nil, fmt.Errorf("store: scan display message: %w", err)
 		}
 
@@ -669,7 +682,7 @@ func (c *Cache) countMessages(ctx context.Context, match predicate) (int, error)
 func (c *Cache) messagePage(ctx context.Context, match predicate, page, size int) ([]MessageRow, error) {
 	q := `
 		SELECT m.id, COALESCE(t.key, ''), m.from_name, m.from_addr, m.subject, m.snippet,
-		       m.flags, m.has_attachment, ` + newestDateSQL + `,
+		       m.flags, m.has_attachment, m.body_state, ` + newestDateSQL + `,
 		       f.id, f.name, f.role
 		FROM messages m
 		JOIN folders f ON f.id = m.folder_id
@@ -698,7 +711,7 @@ func (c *Cache) messagePage(ctx context.Context, match predicate, page, size int
 		)
 
 		if err := rows.Scan(&m.ID, &m.ThreadKey, &m.From.Name, &m.From.Addr, &m.Subject,
-			&m.Snippet, &flags, &m.HasAttachment, &date,
+			&m.Snippet, &flags, &m.HasAttachment, &m.BodyState, &date,
 			&m.Folder.ID, &m.Folder.Name, &role); err != nil {
 			return nil, fmt.Errorf("store: scan message row: %w", err)
 		}

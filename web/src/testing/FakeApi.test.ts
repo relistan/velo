@@ -146,3 +146,22 @@ describe("FakeApi session", () => {
     await expect(api.session()).rejects.toMatchObject({ code: "syncing" });
   });
 });
+
+describe("FakeApi thread detail hold", () => {
+  it("holds a detail read open until released", async () => {
+    const detail = { key: "k1", subject: "s", folders: [], messages: [], unread: false, starred: false, hasAttachment: false };
+    const api = new FakeApi().onThreadDetail("k1", detail).holdThreadDetail();
+    let settled = false;
+    const pending = api.thread("k1", { view: "inbox" }).then(() => {
+      settled = true;
+    });
+
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(api.threadCalls()).toHaveLength(1);
+
+    api.releaseThreadDetail();
+    await pending;
+    expect(settled).toBe(true);
+  });
+});

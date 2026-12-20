@@ -1,0 +1,28 @@
+/* The delayed loading spinner (velo-3xm). The ring is decorative; the label
+ * beside it is the accessible name. Under prefers-reduced-motion, base.css
+ * zeroes animation-duration and the ring sits still while the label stays. */
+.spinner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  color: var(--color-text-muted);
+}
+
+.spinner__ring {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  box-sizing: border-box;
+  border: 2px solid var(--color-border);
+  border-top-color: var(--color-accent);
+  border-radius: 50%;
+  animation: spinner-rotate 0.8s linear infinite;
+}
+
+@keyframes spinner-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}

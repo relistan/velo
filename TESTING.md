@@ -570,7 +570,7 @@ toolchain.
 - Tests always run with `-shuffle=on`. Go prints the seed; `-shuffle=<seed>` reproduces an
   order.
 - Tests always run with `-race`. A data race is a test failure. The account worker, its
-  three IMAP connections, the outbox, and concurrent SQLite readers make this matter.
+  IMAP connections, the outbox, and concurrent SQLite readers make this matter.
 - Each package's `TestMain` calls `goleak.VerifyTestMain(m)`, so a goroutine left running
   after the package's tests fails the run. This catches account workers, `IDLE` loops, and
   SSE writers whose owner forgot to stop them.

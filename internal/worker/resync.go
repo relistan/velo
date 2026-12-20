@@ -105,6 +105,8 @@ func (w *worker) resyncFlags(
 		return nil
 	}
 
+	w.yieldSync()
+
 	msgs, err := sess.Fetch(ctx, uids, opts)
 	if err != nil {
 		if isResyncSkip(err) {
@@ -152,6 +154,8 @@ func (w *worker) resyncFlags(
 func (w *worker) resyncExpunges(
 	ctx context.Context, sess imapc.Session, folder store.CachedFolder, byUID map[uint32]store.CachedMessage,
 ) error {
+	w.yieldSync()
+
 	server, err := sess.Search(ctx, &imapc.SearchCriteria{})
 	if err != nil {
 		if isResyncSkip(err) {
