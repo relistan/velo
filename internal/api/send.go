@@ -36,7 +36,9 @@ type sendUndoResponse struct {
 	UIDValidity uint32 `json:"uidValidity"`
 }
 
-// smtpCredentialsRequest is PUT /api/smtp_credentials' body.
+// smtpCredentialsRequest is PUT /api/smtp_credentials' body. A blank username
+// means "same as IMAP username" and a blank password "same as IMAP password";
+// at least one must be set.
 type smtpCredentialsRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
@@ -274,8 +276,9 @@ func (s *server) postSendUndo(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// putSMTPCredentials handles PUT /api/smtp_credentials: it re-seals this session's
-// separate SMTP password and updates the live worker (SPEC §5.6).
+// putSMTPCredentials handles PUT /api/smtp_credentials: it replaces this
+// session's separate SMTP login and (re-sealed) password and updates the live
+// worker (SPEC §5.6).
 func (s *server) putSMTPCredentials(w http.ResponseWriter, r *http.Request) {
 	_, user, ok := s.sessionOrFail(w, r)
 	if !ok {
@@ -289,8 +292,21 @@ func (s *server) putSMTPCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if strings.TrimSpace(body.Password) == "" {
-		s.writeInvalidRequest(w, "Please enter your sending password.")
+	username, err := auth.NormalizeSMTPUsername(body.Username, user.Key.Username)
+	if err != nil {
+		s.writeInvalidRequest(w, "That sending username isn't valid.")
+
+		return
+	}
+
+	var password *string
+
+	if strings.TrimSpace(body.Password) != "" {
+		password = &body.Password
+	}
+
+	if username == "" && password == nil {
+		s.writeInvalidRequest(w, "Please enter a sending username or password.")
 
 		return
 	}
@@ -300,8 +316,7 @@ func (s *server) putSMTPCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	password := body.Password
-	if err := s.deps.Auth.UpdateSMTPCredentials(r.Context(), cookie, &password); err != nil {
+	if err := s.deps.Auth.UpdateSMTPCredentials(r.Context(), cookie, username, password); err != nil {
 		if errors.Is(err, auth.ErrSignedOut) {
 			s.writeSignedOut(w, r)
 
@@ -313,15 +328,19 @@ func (s *server) putSMTPCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Take effect without a restart, for this worker (SPEC §5.6). The username
-	// stays the account login; only the secret changes.
-	s.deps.Workers.SetSMTPCredentials(user.ID, body.Password, true)
+	// Take effect without a restart, for this worker (SPEC §5.6).
+	if password != nil {
+		s.deps.Workers.SetSMTPCredentials(user.ID, username, *password, true)
+	} else {
+		s.deps.Workers.SetSMTPCredentials(user.ID, username, "", false)
+	}
 
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // deleteSMTPCredentials handles DELETE /api/smtp_credentials: it clears this
-// session's separate SMTP password, returning it to "same as IMAP" (SPEC §5.6).
+// session's separate SMTP login and password, returning it to "same as IMAP"
+// (SPEC §5.6).
 func (s *server) deleteSMTPCredentials(w http.ResponseWriter, r *http.Request) {
 	_, user, ok := s.sessionOrFail(w, r)
 	if !ok {
@@ -333,7 +352,7 @@ func (s *server) deleteSMTPCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.deps.Auth.UpdateSMTPCredentials(r.Context(), cookie, nil); err != nil {
+	if err := s.deps.Auth.UpdateSMTPCredentials(r.Context(), cookie, "", nil); err != nil {
 		if errors.Is(err, auth.ErrSignedOut) {
 			s.writeSignedOut(w, r)
 
@@ -345,7 +364,7 @@ func (s *server) deleteSMTPCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.deps.Workers.SetSMTPCredentials(user.ID, "", false)
+	s.deps.Workers.SetSMTPCredentials(user.ID, "", "", false)
 
 	w.WriteHeader(http.StatusNoContent)
 }

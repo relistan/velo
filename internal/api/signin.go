@@ -48,6 +48,7 @@ type signInRequest struct {
 	Username     string          `json:"username"`
 	Password     string          `json:"password"`
 	Remember     bool            `json:"remember"`
+	SMTPUsername string          `json:"smtp_username,omitempty"`
 	SMTPPassword *string         `json:"smtp_password,omitempty"`
 	Servers      *serversRequest `json:"servers,omitempty"`
 }
@@ -135,6 +136,7 @@ func decodeSignIn(r *http.Request) (signin.Request, error) {
 		Username:     body.Username,
 		Password:     body.Password,
 		Remember:     body.Remember,
+		SMTPUsername: body.SMTPUsername,
 		SMTPPassword: body.SMTPPassword,
 	}
 

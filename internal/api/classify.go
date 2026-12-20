@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 
+	"velo/internal/auth"
 	"velo/internal/imapc"
 	"velo/internal/netguard"
 	"velo/internal/signin"
@@ -40,6 +41,9 @@ func Classify(err error) Failure {
 	case errors.Is(err, signin.ErrInvalidRequest):
 		return Failure{Status: 400, Code: "invalid_request",
 			Message: "Please fill in your username, password and server details."}
+	case errors.Is(err, auth.ErrInvalidSMTPUsername):
+		return Failure{Status: 400, Code: "invalid_request",
+			Message: "That sending username isn't valid."}
 	case errors.Is(err, netguard.ErrRefused):
 		return Failure{Status: 400, Code: "server_refused",
 			Message: "Vélo can't connect to that server."}

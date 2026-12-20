@@ -322,6 +322,8 @@ export const strings = {
     smtpHostLabel: "SMTP server",
     smtpPortLabel: "SMTP port",
     smtpSecurityLabel: "SMTP security",
+    smtpUsernameLabel: "Separate sending username",
+    smtpUsernameHint: "Leave blank to use your sign-in username for sending.",
     smtpPasswordLabel: "Separate sending password",
     smtpPasswordHint: "Leave blank to use your IMAP password for sending.",
 
@@ -373,15 +375,16 @@ export const strings = {
     messages: "{n}",
 
     accountsHeading: "Account",
-    sendingPasswordHeading: "Sending password",
+    sendingPasswordHeading: "Sending login",
     sendingPasswordHint:
-      "Set a separate password if your mail server uses a different one for sending than for receiving.",
-    sendingPasswordSet: "A separate sending password is set for this session.",
+      "Set a separate username, password or both if your mail server uses different ones for sending than for receiving. A blank field uses your sign-in value.",
+    sendingPasswordSet: "A separate sending login is set for this session.",
+    sendingUsernameLabel: "Separate sending username",
     sendingPasswordLabel: "Separate sending password",
-    setSendingPassword: "Set password",
-    clearSendingPassword: "Clear sending password",
-    sendingPasswordCleared: "Sending password cleared; sending now uses your sign-in password.",
-    sendingPasswordFailed: "Couldn't update the sending password. Please try again.",
+    setSendingPassword: "Save sending login",
+    clearSendingPassword: "Clear sending login",
+    sendingPasswordCleared: "Sending login cleared; sending now uses your sign-in username and password.",
+    sendingPasswordFailed: "Couldn't update the sending login. Please try again.",
     updateCredentials: "Update credentials",
 
     signOutHeading: "Sign out",

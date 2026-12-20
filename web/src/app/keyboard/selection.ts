@@ -29,6 +29,39 @@ export function toggle(selection: ReadonlySet<string>, key: string): Set<string>
   return next;
 }
 
+/**
+ * selectRange applies a shift-click (SPEC §15.3): every row between the anchor
+ * and the target, inclusive and in displayed order, takes the anchor's current
+ * selected state (a selected anchor selects the range, an unselected one
+ * deselects it), and rows outside the range keep theirs. With no anchor on the
+ * page it falls back to a plain toggle of the target, as a first click does.
+ */
+export function selectRange(
+  items: readonly (ThreadSummary | MessageSummary)[],
+  selection: ReadonlySet<string>,
+  anchor: string | null,
+  target: string,
+): Set<string> {
+  const keys = items.map(rowKey);
+  const from = anchor === null ? -1 : keys.indexOf(anchor);
+  const to = keys.indexOf(target);
+  if (anchor === null || from < 0 || to < 0) {
+    return toggle(selection, target);
+  }
+
+  const next = new Set(selection);
+  const select = selection.has(anchor);
+  for (const key of keys.slice(Math.min(from, to), Math.max(from, to) + 1)) {
+    if (select) {
+      next.add(key);
+    } else {
+      next.delete(key);
+    }
+  }
+
+  return next;
+}
+
 /** allOnPage returns every row key on the page, in render order. */
 export function allOnPage(items: readonly (ThreadSummary | MessageSummary)[]): Set<string> {
   return new Set(items.map(rowKey));

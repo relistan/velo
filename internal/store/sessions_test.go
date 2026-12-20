@@ -19,14 +19,15 @@ func newSession(t *testing.T, userID int64, tag byte) Session {
 	}
 
 	return Session{
-		IDHash:     idHash,
-		UserID:     userID,
-		CreatedAt:  testNow(),
-		ExpiresAt:  testNow().Add(time.Hour),
-		LastSeenAt: testNow(),
-		Remember:   tag%2 == 0,
-		IMAPSecret: []byte("imap-sealed-" + string(rune('a'+tag%26))),
-		SMTPSecret: []byte("smtp-sealed-" + string(rune('a'+tag%26))),
+		IDHash:       idHash,
+		UserID:       userID,
+		CreatedAt:    testNow(),
+		ExpiresAt:    testNow().Add(time.Hour),
+		LastSeenAt:   testNow(),
+		Remember:     tag%2 == 0,
+		IMAPSecret:   []byte("imap-sealed-" + string(rune('a'+tag%26))),
+		SMTPSecret:   []byte("smtp-sealed-" + string(rune('a'+tag%26))),
+		SMTPUsername: "send-" + string(rune('a'+tag%26)),
 	}
 }
 
@@ -62,6 +63,10 @@ func TestSessionRoundTrip(t *testing.T) {
 		t.Errorf("smtp secret = %q, want %q", got.SMTPSecret, want.SMTPSecret)
 	}
 
+	if got.SMTPUsername != want.SMTPUsername {
+		t.Errorf("smtp username = %q, want %q", got.SMTPUsername, want.SMTPUsername)
+	}
+
 	if got.UserID != user.ID || got.Remember != want.Remember {
 		t.Errorf("session = %+v, want user %d, remember %v", got, user.ID, want.Remember)
 	}
@@ -94,6 +99,51 @@ func TestSessionSMTPSecretNullable(t *testing.T) {
 
 	if got.SMTPSecret != nil {
 		t.Errorf("smtp secret = %q, want nil", got.SMTPSecret)
+	}
+}
+
+// TestUpdateSessionSMTPReplacesAndClears proves UpdateSessionSMTP sets the
+// separate login and sealed password together, and that an empty login with a nil
+// blob returns the session to same-as-IMAP (SPEC §5.6).
+func TestUpdateSessionSMTPReplacesAndClears(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	v := openTestStore(t)
+
+	user := mustUser(t, v)
+	s := newSession(t, user.ID, 4)
+	s.SMTPSecret = nil
+	s.SMTPUsername = ""
+
+	if err := v.CreateSession(ctx, s); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	if err := v.UpdateSessionSMTP(ctx, s.IDHash, "relay-user", []byte("sealed")); err != nil {
+		t.Fatalf("UpdateSessionSMTP set: %v", err)
+	}
+
+	got, err := v.Session(ctx, s.IDHash)
+	if err != nil {
+		t.Fatalf("Session: %v", err)
+	}
+
+	if got.SMTPUsername != "relay-user" || !bytes.Equal(got.SMTPSecret, []byte("sealed")) {
+		t.Errorf("after set = %q/%q, want relay-user/sealed", got.SMTPUsername, got.SMTPSecret)
+	}
+
+	if err := v.UpdateSessionSMTP(ctx, s.IDHash, "", nil); err != nil {
+		t.Fatalf("UpdateSessionSMTP clear: %v", err)
+	}
+
+	got, err = v.Session(ctx, s.IDHash)
+	if err != nil {
+		t.Fatalf("Session: %v", err)
+	}
+
+	if got.SMTPUsername != "" || got.SMTPSecret != nil {
+		t.Errorf("after clear = %q/%q, want empty/nil", got.SMTPUsername, got.SMTPSecret)
 	}
 }
 

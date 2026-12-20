@@ -204,13 +204,21 @@ func TestSMTPCredentialsSetAndClear(t *testing.T) {
 	h, workers, authFake := sendServer(t)
 
 	rec := authedRequest(t, h, http.MethodPut, "/api/smtp_credentials",
-		`{"username":"`+addrForDraftTest("ann")+`","password":"smtp-canary"}`, mutationHeaders())
+		`{"username":"relay-user","password":"smtp-canary"}`, mutationHeaders())
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("PUT status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
 	if authFake.updateCalls != 1 || authFake.lastSMTPPassword != "smtp-canary" {
 		t.Errorf("auth update = %d/%q, want one set of smtp-canary", authFake.updateCalls, authFake.lastSMTPPassword)
+	}
+
+	if workers.smtpUsername != "relay-user" {
+		t.Errorf("worker username = %q, want the PUT username", workers.smtpUsername)
+	}
+
+	if authFake.smtpUsername != "relay-user" {
+		t.Errorf("auth username = %q, want the PUT username", authFake.smtpUsername)
 	}
 
 	if workers.smtpUpdates != 1 || workers.smtpPassword != "smtp-canary" || !workers.smtpSet {
@@ -229,22 +237,101 @@ func TestSMTPCredentialsSetAndClear(t *testing.T) {
 	if workers.smtpSet {
 		t.Error("DELETE left the worker's SMTP password set")
 	}
+
+	if authFake.smtpUsername != "" || workers.smtpUsername != "" {
+		t.Errorf("DELETE left usernames %q/%q, want empty", authFake.smtpUsername, workers.smtpUsername)
+	}
 }
 
-// TestPutSMTPCredentialsRejectsEmpty proves an empty password is a 400 and never
+// TestPutSMTPCredentialsUsernameOnly proves a separate login alone is accepted:
+// the password stays "same as IMAP" (nil to the authenticator, unset on the live
+// worker), and the login is trimmed (SPEC §5.6).
+func TestPutSMTPCredentialsUsernameOnly(t *testing.T) {
+	t.Parallel()
+
+	h, workers, authFake := sendServer(t)
+
+	rec := authedRequest(t, h, http.MethodPut, "/api/smtp_credentials",
+		`{"username":"  relay-user  ","password":""}`, mutationHeaders())
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("PUT status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	if authFake.smtpUsername != "relay-user" || authFake.lastSMTPPassword != "" {
+		t.Errorf("auth update = %q/%q, want relay-user and no password", authFake.smtpUsername, authFake.lastSMTPPassword)
+	}
+
+	if workers.smtpUsername != "relay-user" || workers.smtpSet {
+		t.Errorf("worker update = %q set=%v, want relay-user, password unset", workers.smtpUsername, workers.smtpSet)
+	}
+}
+
+// TestPutSMTPCredentialsSameUsernameIsDefault proves a login equal to the IMAP
+// username is stored as "" so the default keeps following the account (SPEC §5.6).
+func TestPutSMTPCredentialsSameUsernameIsDefault(t *testing.T) {
+	t.Parallel()
+
+	h, workers, authFake := sendServer(t)
+
+	rec := authedRequest(t, h, http.MethodPut, "/api/smtp_credentials",
+		`{"username":"`+addrForDraftTest("ann")+`","password":"smtp-canary"}`, mutationHeaders())
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("PUT status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	if authFake.smtpUsername != "" || workers.smtpUsername != "" {
+		t.Errorf("usernames = %q/%q, want empty (same as IMAP)", authFake.smtpUsername, workers.smtpUsername)
+	}
+}
+
+// TestPutSMTPCredentialsRejectsEmpty proves an empty login and password is a 400 and never
 // reaches the authenticator (SPEC §5.6).
 func TestPutSMTPCredentialsRejectsEmpty(t *testing.T) {
 	t.Parallel()
 
 	h, _, authFake := sendServer(t)
 
-	rec := authedRequest(t, h, http.MethodPut, "/api/smtp_credentials", `{"username":"ann","password":""}`, mutationHeaders())
+	rec := authedRequest(t, h, http.MethodPut, "/api/smtp_credentials", `{"username":"","password":""}`, mutationHeaders())
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", rec.Code)
 	}
 
 	if authFake.updateCalls != 0 {
 		t.Fatal("an empty password reached the authenticator")
+	}
+}
+
+// TestPutSMTPCredentialsRejectsInvalidUsername proves a login with a control
+// character or over 254 bytes is a 400 with a safe message, and never reaches the
+// authenticator or the live worker (SPEC §5.6).
+func TestPutSMTPCredentialsRejectsInvalidUsername(t *testing.T) {
+	t.Parallel()
+
+	for name, username := range map[string]string{
+		"crlf": `relay\r\nRCPT TO:<x@y>`,
+		"nul":  `relay\u0000`,
+		"long": strings.Repeat("a", 255),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, workers, authFake := sendServer(t)
+
+			rec := authedRequest(t, h, http.MethodPut, "/api/smtp_credentials",
+				`{"username":"`+username+`","password":"smtp-canary"}`, mutationHeaders())
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400, body = %s", rec.Code, rec.Body.String())
+			}
+
+			if body := rec.Body.String(); !strings.Contains(body, "invalid_request") ||
+				strings.Contains(body, "relay") || strings.Contains(body, "smtp-canary") {
+				t.Errorf("body = %s, want a safe invalid_request message", body)
+			}
+
+			if authFake.updateCalls != 0 || workers.smtpUpdates != 0 {
+				t.Errorf("invalid login reached auth/worker: %d/%d", authFake.updateCalls, workers.smtpUpdates)
+			}
+		})
 	}
 }
 
@@ -255,6 +342,7 @@ func TestSessionSMTPFlag(t *testing.T) {
 
 	h, _, authFake := sendServer(t)
 	authFake.smtpSet = true
+	authFake.smtpUsername = "relay-user"
 
 	rec := authedRequest(t, h, http.MethodGet, "/api/session", "", nil)
 	if rec.Code != http.StatusOK {
@@ -268,6 +356,10 @@ func TestSessionSMTPFlag(t *testing.T) {
 
 	if !out.SMTPCredentialsSet {
 		t.Error("smtpCredentialsSet = false, want true")
+	}
+
+	if out.SMTPUsername != "relay-user" {
+		t.Errorf("smtpUsername = %q, want relay-user", out.SMTPUsername)
 	}
 }
 

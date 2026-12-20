@@ -15,7 +15,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"velo/internal/store"
 	"velo/internal/vault"
@@ -39,9 +42,39 @@ type Store interface {
 	TouchSession(ctx context.Context, idHash []byte, lastSeenAt, expiresAt time.Time) error
 	DeleteSession(ctx context.Context, idHash []byte) error
 	DeleteOtherSessions(ctx context.Context, userID int64, keep []byte) error
-	// UpdateSessionSMTP replaces (or clears, for nil) one session's sealed SMTP
-	// secret (025, SPEC §5.6).
-	UpdateSessionSMTP(ctx context.Context, idHash []byte, blob []byte) error
+	// UpdateSessionSMTP replaces (or clears, for "" and nil) one session's
+	// separate SMTP login and sealed SMTP password (025, SPEC §5.6).
+	UpdateSessionSMTP(ctx context.Context, idHash []byte, username string, blob []byte) error
+}
+
+// maxSMTPUsernameBytes caps a separate SMTP login. It is the longest an
+// address can be (RFC 5321's 254 octets), which no real login exceeds.
+const maxSMTPUsernameBytes = 254
+
+// ErrInvalidSMTPUsername reports a separate SMTP login that is too long, not
+// valid UTF-8 or holds a control character (CR, LF and NUL included), which
+// could otherwise be smuggled into the SMTP AUTH exchange (SPEC §5.6). It never
+// carries the offending value.
+var ErrInvalidSMTPUsername = errors.New("auth: invalid SMTP username")
+
+// NormalizeSMTPUsername validates and returns the separate SMTP login to store
+// for a session: trimmed of surrounding space, and "" (same as IMAP) when blank
+// or when it equals the IMAP username, so a login pinned to the account name
+// never goes stale if the default is later what the user meant (SPEC §5.6). A
+// login that fails validation is ErrInvalidSMTPUsername.
+func NormalizeSMTPUsername(smtpUsername, imapUsername string) (string, error) {
+	smtpUsername = strings.TrimSpace(smtpUsername)
+
+	if len(smtpUsername) > maxSMTPUsernameBytes || !utf8.ValidString(smtpUsername) ||
+		strings.ContainsFunc(smtpUsername, unicode.IsControl) {
+		return "", ErrInvalidSMTPUsername
+	}
+
+	if smtpUsername == imapUsername {
+		return "", nil
+	}
+
+	return smtpUsername, nil
 }
 
 // Config is the session policy the manager enforces, taken from config.Limits
@@ -57,12 +90,14 @@ type Config struct {
 }
 
 // StartParams is one sign-in: the user, whether the browser asked to stay
-// signed in, and the IMAP password plus an optional separate SMTP password
-// (nil means "same as IMAP", SPEC §5.6).
+// signed in, and the IMAP password plus an optional separate SMTP login and
+// password (empty and nil mean "same as IMAP", SPEC §5.6). Either may be set
+// without the other.
 type StartParams struct {
 	UserID       int64
 	Remember     bool
 	IMAPPassword string
+	SMTPUsername string
 	SMTPPassword *string
 }
 
@@ -81,14 +116,21 @@ type Authenticated struct {
 	// SMTPPassword decrypts and returns the session's separate SMTP password on
 	// demand, or ("", nil) when the session sends with the IMAP credentials.
 	SMTPPassword func() (string, error)
+	// SMTPUsername is the session's separate SMTP login, or "" when it sends as
+	// the IMAP username. A login is not a secret, so it is not behind a hook.
+	SMTPUsername string
 	// NewCookie is the replacement cookie when Authenticate re-minted a remember
 	// session; nil otherwise.
 	NewCookie *Cookie
 	// SMTPCredentialsSet reports whether this session carries a separate SMTP
-	// password. It is an explicit flag, not "SMTPPassword returned non-empty":
-	// an empty reply also means "same as IMAP", so the two are distinct (§5.6,
-	// plan-review note 4).
+	// login or password. It is an explicit flag, not "SMTPPassword returned
+	// non-empty": an empty reply also means "same as IMAP", so the two are
+	// distinct (§5.6, plan-review note 4).
 	SMTPCredentialsSet bool
+	// SMTPPasswordSet reports the narrower fact that the session holds a separate
+	// SMTP password (the SMTPPassword hook returns it). A session may set only a
+	// separate login, in which case sending still uses the IMAP password.
+	SMTPPasswordSet bool
 }
 
 // Manager starts, authenticates and signs out sessions.
@@ -145,6 +187,8 @@ func (m *Manager) Start(ctx context.Context, p StartParams) (Cookie, error) {
 		Remember:   p.Remember,
 		IMAPSecret: imapBlob,
 		SMTPSecret: smtpBlob,
+
+		SMTPUsername: p.SMTPUsername,
 	}
 
 	if err := m.store.CreateSession(ctx, row); err != nil {
@@ -292,6 +336,8 @@ func (m *Manager) refresh(
 		Remember:   true,
 		IMAPSecret: imapBlob,
 		SMTPSecret: smtpBlob,
+
+		SMTPUsername: row.SMTPUsername,
 	}
 
 	if err := m.store.CreateSession(ctx, newRow); err != nil {
@@ -319,6 +365,9 @@ func (m *Manager) authenticated(vs vault.Session, row store.Session, cookie *Coo
 		Remember:    row.Remember,
 		SessionHash: sessionHash,
 		NewCookie:   cookie,
+
+		SMTPUsername:       row.SMTPUsername,
+		SMTPCredentialsSet: row.SMTPUsername != "",
 		IMAPPassword: func() (string, error) {
 			pt, err := vs.Open(row.IMAPSecret, vault.PurposeIMAP, row.UserID)
 			if err != nil {
@@ -334,6 +383,7 @@ func (m *Manager) authenticated(vs vault.Session, row store.Session, cookie *Coo
 		a.SMTPPassword = func() (string, error) { return "", nil }
 	} else {
 		a.SMTPCredentialsSet = true
+		a.SMTPPasswordSet = true
 		a.SMTPPassword = func() (string, error) {
 			pt, err := vs.Open(smtp, vault.PurposeSMTP, row.UserID)
 			if err != nil {
@@ -347,12 +397,16 @@ func (m *Manager) authenticated(vs vault.Session, row store.Session, cookie *Coo
 	return a
 }
 
-// UpdateSMTPCredentials replaces (or, when password is nil, clears) the SMTP
-// password of the session behind raw, for that session only (SPEC §5.6). It
+// UpdateSMTPCredentials replaces the separate SMTP login and password of the
+// session behind raw, for that session only (SPEC §5.6). An empty username means
+// "same as IMAP username" and a nil password "same as IMAP password"; both
+// together clear the session's separate credentials. It
 // re-seals under the session's existing key — never a fresh session — so the
 // cookie is unchanged and other browsers keep their own copy until their next
 // sign-in. A malformed or unknown cookie is ErrSignedOut.
-func (m *Manager) UpdateSMTPCredentials(ctx context.Context, raw string, password *string) error {
+func (m *Manager) UpdateSMTPCredentials(
+	ctx context.Context, raw string, username string, password *string,
+) error {
 	vs, err := vault.ParseCookieValue(raw)
 	if err != nil {
 		return ErrSignedOut
@@ -369,7 +423,7 @@ func (m *Manager) UpdateSMTPCredentials(ctx context.Context, raw string, passwor
 		return fmt.Errorf("auth: update smtp credentials: %w", err)
 	}
 
-	if password == nil {
+	if password == nil && username == "" {
 		return m.clearSMTP(ctx, idHash)
 	}
 
@@ -377,12 +431,16 @@ func (m *Manager) UpdateSMTPCredentials(ctx context.Context, raw string, passwor
 	// WithRandom is what makes a parsed session able to Seal at all (§5.6,
 	// plan-review note 3); it must never be NewSession, which would rotate the
 	// cookie and sign the browser out of its own session.
-	blob, err := vs.WithRandom(m.rand).Seal([]byte(*password), vault.PurposeSMTP, row.UserID)
-	if err != nil {
-		return fmt.Errorf("auth: update smtp credentials: seal: %w", err)
+	var blob []byte
+
+	if password != nil {
+		blob, err = vs.WithRandom(m.rand).Seal([]byte(*password), vault.PurposeSMTP, row.UserID)
+		if err != nil {
+			return fmt.Errorf("auth: update smtp credentials: seal: %w", err)
+		}
 	}
 
-	if err := m.store.UpdateSessionSMTP(ctx, idHash, blob); err != nil {
+	if err := m.store.UpdateSessionSMTP(ctx, idHash, username, blob); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return ErrSignedOut
 		}
@@ -393,10 +451,10 @@ func (m *Manager) UpdateSMTPCredentials(ctx context.Context, raw string, passwor
 	return nil
 }
 
-// clearSMTP removes the session's separate SMTP password, returning it to "same
-// as IMAP" (SPEC §5.6).
+// clearSMTP removes the session's separate SMTP login and password, returning it
+// to "same as IMAP" (SPEC §5.6).
 func (m *Manager) clearSMTP(ctx context.Context, idHash []byte) error {
-	if err := m.store.UpdateSessionSMTP(ctx, idHash, nil); err != nil {
+	if err := m.store.UpdateSessionSMTP(ctx, idHash, "", nil); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return ErrSignedOut
 		}

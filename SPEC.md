@@ -215,8 +215,9 @@ when it is not.
 
 1. The SPA posts `username`, `password`, `remember` and, if custom servers
    are allowed and the user opened "Advanced", the IMAP and SMTP host,
-   port and security mode. An optional "separate sending password" field
-   (§5.6) is shown collapsed under Advanced.
+   port and security mode. Optional "separate sending username" and
+   "separate sending password" fields (§5.6) are shown collapsed under
+   Advanced.
 2. When the user opens "Advanced" and the username is an email address,
    the SPA asks Velo to prefill server fields from RFC 6186 SRV records
    (`_imaps._tcp`, `_imap._tcp`, `_submissions._tcp`, `_submission._tcp`)
@@ -230,7 +231,8 @@ when it is not.
 4. On success Velo upserts the user (keyed by IMAP host, port and
    username), creates a session (§5.2), starts the account worker (§7) and
    returns the session cookie. SMTP credentials (the same username and
-   password unless the user set a separate sending password, §5.6) are
+   password unless the user set a separate sending username or password,
+   §5.6) are
    verified lazily, the first time the user sends: a send that fails
    authentication tells them so and offers to update their SMTP
    credentials, without touching their sign-in. Sending, and only
@@ -314,22 +316,43 @@ not a trusted proxy.
 
 Most servers take the same username and password for IMAP and SMTP, so
 that is the default and the sign-in form asks for nothing more. Some do
-not (per-user submission relays, providers with separate app
-passwords). Velo supports that without weakening the vault (§5.2):
+not (per-user submission relays, providers with separate app passwords,
+split accounts that receive at one address and send from another). Velo
+supports that without weakening the vault (§5.2):
 
-- The sign-in form has an optional "separate sending password" field;
-  leaving it blank means "same as IMAP".
-- Separate SMTP credentials are stored exactly like the IMAP password:
-  per session, encrypted under that session's `k`. The server never
-  holds a key it can use without a browser, so it cannot copy them into
-  a new session; a user with separate credentials supplies them at each
-  new sign-in. That is the price of the vault, and it is paid only by
-  the users who need the feature.
+- The sign-in form has optional "separate sending username" and
+  "separate sending password" fields (`smtp_username` and
+  `smtp_password` in `POST /api/session`); each may be set without the
+  other. A blank username means "same as the IMAP username" and a blank
+  password means "same as the IMAP password". A username equal to the
+  IMAP username is stored as blank. A username longer than 254 bytes, or
+  containing a control character (CR, LF and NUL included) or invalid
+  UTF-8, is refused with a 400 `invalid_request` and a message that does
+  not echo it, at sign-in before any dial and on `PUT`. SMTP `AUTH` uses
+  the separate username and password when set, and the IMAP ones
+  otherwise.
+- There is no operator configuration for these: they belong to the
+  user's session, so `velo.toml` (and the startup configuration dump,
+  §4) carries no SMTP username or password.
+- A separate SMTP password is stored exactly like the IMAP password: per
+  session, encrypted under that session's `k`. The server never holds a
+  key it can use without a browser, so it cannot copy it into a new
+  session; a user with a separate password supplies it at each new
+  sign-in. That is the price of the vault, and it is paid only by the
+  users who need the feature. A separate SMTP username is not a secret
+  (the IMAP username is stored in the clear on the user row, §9.1), so it
+  is stored in the session row unsealed. A re-minted remember session
+  (§5.3) carries both over; a new sign-in must supply them again.
 - They are verified the first time they are used, not at sign-in.
-- **Update in Settings** changes the credentials for the current
-  session only; other browsers pick up the change at their next sign-in,
-  or when a send fails. Clearing them returns the session to "same as
-  IMAP".
+- **Update in Settings** replaces the separate username and password for
+  the current session only (`PUT /api/smtp_credentials`; a blank field
+  reverts that field to "same as IMAP", and at least one must be set).
+  `PUT` has replace semantics, not merge: a request carrying only a
+  password also reverts the username to the IMAP one, and one carrying
+  only a username drops any separate password. Settings disables Save
+  while both fields are blank. Other browsers pick up the change at
+  their next sign-in, or when a send fails. Clearing them returns the
+  session to "same as IMAP".
 - An SMTP authentication failure never signs the user out; it only
   blocks sending, with a message that says exactly that (§18).
 
@@ -838,6 +861,29 @@ using the form, as in Gmail (P5).
 - Opening an existing draft from Drafts parses it back into compose
   state; its attachments are referenced in place on the server. Uploads
   not used by any draft are deleted after 24 hours.
+- **Discard.** The compose window closes at once and the delete runs in
+  the background (`DELETE /api/drafts/{key}` answers 204 when the delete
+  is queued, not done). The SPA hides the draft's row, and takes it off
+  the Drafts count, immediately, and puts both back, with an error
+  toast, if the delete fails; a reload while the delete is pending does
+  not bring the row back. A Drafts row in `GET /api/threads` carries the
+  draft's `messageId` (and no other row does): every save appends a new
+  copy, so the row id and UID change while the `Message-ID` does not, and
+  it is the identity the save response already gave the SPA. The SPA
+  finds the row to hide by that `Message-ID`, so a draft composed or
+  autosaved in this session is hidden the same way as one reopened from
+  the list.
+- **Discard while a save is in flight.** The delete names the copy it
+  removes (the key alone maps to none, so the server has no
+  delete-by-key), so a discard that arrives while a save is still in
+  flight cannot name it yet. The window still closes at once and takes
+  no further action: from that moment no autosave, full save, minimize,
+  close, attachment change or send starts, and a reply to a save
+  already in flight changes nothing in the window (no error, notice or
+  flag). When the in-flight saves have settled, the SPA deletes the
+  newest copy any of them returned (or the last known one if they all
+  failed), and only then hides the row, as above. A save that failed
+  with no copy ever made needs no delete.
 
 ### 12.2 Building the message
 
@@ -969,6 +1015,11 @@ Each message body is shown in an `iframe` loaded from
   allow-popups-to-escape-sandbox"`. Without `allow-scripts`, nothing in
   the message can run, so `allow-same-origin` is safe and lets the SPA
   size the frame to its content.
+- The frame is exactly as tall as the message. Senders often ship
+  `html{height:100%}` (even `!important`), which would pin the document to
+  the frame's own height and leave a thin box showing the top of the
+  message, so the SPA overrides `height` and `min-height` on the frame's
+  `html` and `body` with inline `!important` values before measuring.
 - The response carries its own strict CSP: `default-src 'none';
   img-src 'self' data:; style-src 'unsafe-inline'; font-src data:;
   sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox`,
@@ -1013,7 +1064,7 @@ Each message body is shown in an `iframe` loaded from
 | Method and path | Purpose |
 |---|---|
 | `POST /api/session` | Sign in (§5.1) |
-| `GET /api/session` | Current user, settings, server features (e.g. whether Archive exists), and whether separate SMTP credentials are set (§5.6) |
+| `GET /api/session` | Current user, settings, server features (e.g. whether Archive exists), whether separate SMTP credentials are set, and the separate SMTP username if any (§5.6) |
 | `DELETE /api/session` | Sign out; `?others=1` signs out all other sessions |
 | `GET /api/discover?email=` | SRV prefill for custom servers (§5.1); callable without a session (it is used on the sign-in page) but rate-limited per IP under the sign-in limits (§5.4) and returns only resolved host/port triples, never an error that distinguishes existing domains |
 | `GET /api/folders` | Folders with role, hierarchy, total and unread counts |
@@ -1031,7 +1082,7 @@ Each message body is shown in an `iframe` loaded from
 | `POST /api/sends/{id}/undo` | Undo Send |
 | `GET /api/contacts?q=` | Autocomplete (§12.5) |
 | `GET /api/settings` · `PATCH /api/settings` | User settings |
-| `PUT /api/smtp_credentials` · `DELETE /api/smtp_credentials` | Set or clear the session's separate SMTP credentials (§5.6) |
+| `PUT /api/smtp_credentials` · `DELETE /api/smtp_credentials` | Set (`{username, password}`, either may be blank but not both) or clear the session's separate SMTP username and password (§5.6) |
 | `POST /api/senders/{addr}/images` | Always display images from this sender |
 | `DELETE /api/senders/{addr}/images` | Stop always displaying images from this sender |
 | `DELETE /api/cache` | Clear Velo's copy of my mail (§9.5) |
@@ -1128,6 +1179,23 @@ optionally followed by `/<thread-key>`; pages as `/inbox/p2`.
   one, as Gmail distinguishes them.
 - Hover reveals Archive, Delete, Mark as read/unread on the right in
   place of the date.
+- **Selecting a range.** A plain click on a row's checkbox (or `x` on the
+  active row) toggles that row and makes it the **anchor**. A shift-click
+  on another row's checkbox, or anywhere on the row, selects the rows
+  from the anchor to the clicked row, inclusive and in the displayed
+  order, then moves the anchor to the clicked row. As in Gmail, the
+  range takes the anchor's current state: a selected anchor selects the
+  range, an unselected one deselects it. Rows outside the range keep
+  their state. A shift-click on the row body selects and does not open
+  the conversation (or, in Drafts, the draft); a plain click still
+  opens it. Ctrl/Cmd-click has no list behaviour of its own and still
+  opens the row. Shift-press on a row does not start a browser text
+  selection. The anchor is a row key: with no anchor, or when the anchor
+  is no longer on the page (it was archived, or the page or view
+  changed), a shift-click acts as a plain click. `* a`/`* n` and the
+  other `*` filters, Clear, and leaving the page also forget the anchor.
+  A range reaches only the loaded page, the same rows `* a` selects, in
+  both conversation and message lists.
 - Drafts show "Draft" in red in the participants; drafts inside a
   conversation are counted and labelled.
 
@@ -1345,7 +1413,8 @@ Beyond §5, §6 and §13:
 - MIME building: round-trip of new messages, replies, forwards, plain
   text, non-ASCII headers and filenames.
 - Vault: encryption round-trip, wrong key, moved ciphertext rejected,
-  separate SMTP credentials.
+  separate SMTP credentials (username and password, each alone and
+  together, and the same-as-IMAP defaults).
 - Network guard: every refused address class, IPv4-mapped IPv6, DNS that
   answers with mixed addresses; image proxy allowed on 80/443 only.
 

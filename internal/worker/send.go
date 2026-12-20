@@ -399,15 +399,19 @@ func (w *worker) smtpAuthRequired() bool {
 }
 
 // smtpCredentials returns the submission username and password. A separate SMTP
-// password set on this session wins; otherwise the IMAP credentials are used
-// (SPEC §5.6). ok is false when the IMAP password cannot be read.
+// login and password set on this session each win independently; whichever is
+// not set falls back to the IMAP one (SPEC §5.6). ok is false when the IMAP
+// password is needed and cannot be read.
 func (w *worker) smtpCredentials() (string, string, bool) {
-	user := w.params.UserKey.Username
-
 	w.smtpMu.Lock()
+	user := w.smtpUsername
 	separate := w.smtpPassword
 	set := w.smtpSet
 	w.smtpMu.Unlock()
+
+	if user == "" {
+		user = w.params.UserKey.Username
+	}
 
 	if set {
 		return user, separate, true
@@ -425,35 +429,54 @@ func (w *worker) smtpCredentials() (string, string, bool) {
 	return user, pass, true
 }
 
-// setSMTPPassword replaces (or clears) the worker's in-memory SMTP password, so
-// PUT/DELETE /api/smtp_credentials takes effect without a restart while other
-// browsers keep their sealed copy until next sign-in (SPEC §5.6).
-func (w *worker) setSMTPPassword(password string, set bool) {
+// setSMTPCredentials replaces (or clears) the worker's in-memory SMTP login and
+// password, so PUT/DELETE /api/smtp_credentials takes effect without a restart
+// while other browsers keep their sealed copy until next sign-in (SPEC §5.6).
+func (w *worker) setSMTPCredentials(username, password string, set bool) {
 	w.smtpMu.Lock()
+	w.smtpUsername = username
 	w.smtpPassword = password
 	w.smtpSet = set
 	w.smtpMu.Unlock()
 }
 
-// adoptStart hands a live worker the separate sending password a later start
-// carries, so a sign-in or first-request Ensure whose worker is already running
-// still sends with the right credential rather than the IMAP password (SPEC §5.6,
-// review B1). It only ever upgrades: a start without a separate password leaves
-// the running worker alone, because clearing one is the credentials route's job
-// and an omitted field must not silently drop a configured password.
+// adoptStart hands a live worker the separate sending login and password a later
+// start carries, so a sign-in or first-request Ensure whose worker is already
+// running still sends with the right credential rather than the IMAP one (SPEC
+// §5.6, review B1). It only ever upgrades: a start without a separate login or
+// password leaves the running worker alone, because clearing them is the
+// credentials route's job and an omitted field must not silently drop a
+// configured one.
 func (w *worker) adoptStart(p StartParams) {
-	if !p.SMTPPasswordSet || p.SMTPPassword == nil {
+	havePassword := p.SMTPPasswordSet && p.SMTPPassword != nil
+	if p.SMTPUsername == "" && !havePassword {
 		return
 	}
 
-	pass, err := p.SMTPPassword()
-	if err != nil {
-		w.log.Warn("worker: smtp password unavailable", "user_hash", w.hash)
+	var pass string
 
-		return
+	if havePassword {
+		var err error
+
+		pass, err = p.SMTPPassword()
+		if err != nil {
+			w.log.Warn("worker: smtp password unavailable", "user_hash", w.hash)
+
+			return
+		}
 	}
 
-	w.setSMTPPassword(pass, true)
+	w.smtpMu.Lock()
+	defer w.smtpMu.Unlock()
+
+	if p.SMTPUsername != "" {
+		w.smtpUsername = p.SMTPUsername
+	}
+
+	if havePassword {
+		w.smtpPassword = pass
+		w.smtpSet = true
+	}
 }
 
 // fileSent performs §12.4's after-send work on the loop: the Sent copy (unless

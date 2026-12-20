@@ -4,7 +4,15 @@ import { FakeApi } from "../../testing/FakeApi";
 import { FakeClock } from "../../testing/FakeClock";
 import { spinnerDelayMs } from "../loading/useDelayedFlag";
 import { MessageBody } from "./MessageBody";
-import { foldQuotes, frameError, frameSandbox, frameSrc, hiddenImageCount, quoteFoldClass } from "./frame";
+import {
+  foldQuotes,
+  frameError,
+  frameSandbox,
+  frameSrc,
+  hiddenImageCount,
+  quoteFoldClass,
+  releaseDocumentHeight,
+} from "./frame";
 import { strings } from "../strings";
 
 // The message body frame tests (016, plan §5). They prove the exact sandbox
@@ -64,6 +72,49 @@ describe("frame helpers", () => {
     expect(hiddenImageCount(parseFrame(`<body data-velo-hidden-images="oops"></body>`))).toBe(0);
     expect(frameError(parseFrame(`<body data-velo-error="not-found"></body>`))).toBe("not-found");
     expect(frameError(parseFrame(hiddenBody))).toBeNull();
+  });
+});
+
+describe("document height release (velo-bm9)", () => {
+  // Real mail (a Zillow alert, an An Post notice, a Thuisbezorgd order) carries
+  // html{height:100%}, some with !important and some on body too. Pinned to the
+  // viewport, the document measures as the frame's own height, so the frame
+  // never grows past its first 120px and shows a thin slice of the header.
+  const pinned = `<html><head><style>html,body{height:100% !important;min-height:100%}</style></head>
+    <body data-velo-message="1"><p>Whole message</p></body></html>`;
+
+  it("overrides sender height rules on html and body with important inline values", () => {
+    const doc = parseFrame(pinned);
+
+    releaseDocumentHeight(doc);
+
+    for (const el of [doc.documentElement, doc.body]) {
+      expect(el.style.getPropertyValue("height")).toBe("auto");
+      expect(el.style.getPropertyPriority("height")).toBe("important");
+      expect(el.style.getPropertyValue("min-height")).toBe("0px");
+      expect(el.style.getPropertyPriority("min-height")).toBe("important");
+    }
+  });
+
+  it("tolerates a missing document", () => {
+    expect(() => releaseDocumentHeight(null)).not.toThrow();
+  });
+
+  it("sizes the frame to the content of a height:100% message", () => {
+    renderBody(new FakeApi());
+    const frame = screen.getByTitle(strings.message.iframeTitle) as HTMLIFrameElement;
+
+    // A stub layout: while the document is pinned it measures as the 120px
+    // viewport; once its height is released it measures its content.
+    const doc = parseFrame(pinned);
+    const contentHeight = 1840;
+    doc.documentElement.getBoundingClientRect = () =>
+      ({ height: doc.documentElement.style.getPropertyValue("height") === "auto" ? contentHeight : 120 }) as DOMRect;
+    Object.defineProperty(frame, "contentDocument", { configurable: true, get: () => doc });
+
+    fireEvent.load(frame);
+
+    expect(frame.style.height).toBe(`${contentHeight}px`);
   });
 });
 

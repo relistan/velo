@@ -265,6 +265,67 @@ func TestThreadsDraftsStayMessageRows(t *testing.T) {
 	}
 }
 
+// TestThreadsDraftRowsCarryMessageID proves a Drafts row exposes the draft's
+// Message-ID, the one identity stable across saves (each save appends a new
+// copy, so the row id and UID change), and that no other view's row carries it.
+// The SPA matches it against DraftSaveResponse.messageId to hide a discarded
+// draft's row at once (velo-r6u, SPEC §12.1).
+func TestThreadsDraftRowsCarryMessageID(t *testing.T) {
+	t.Parallel()
+
+	settings := store.DefaultSettings()
+	settings.ConversationView = false
+
+	accounts := &fakeAccounts{settings: settings, paths: store.NewPaths(t.TempDir())}
+	h, c := newAPITestServer(t, accounts, nil)
+
+	drafts := seedAPIFolder(t, c, "Drafts", store.RoleDrafts)
+	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+
+	seedDetailAPIMessage(t, c, drafts, 1, "draft-1@test", "Draft to finish", []string{"\\Seen", "\\Draft"}, "none", 0)
+	seedDetailAPIMessage(t, c, inbox, 1, "inbox-1@test", "Hello", []string{"\\Seen"}, "none", 0)
+
+	messageID := func(view string) (string, bool) {
+		t.Helper()
+
+		rec := authedRequest(t, h, http.MethodGet, "/api/threads?view="+view, "", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200 (body %s)", view, rec.Code, rec.Body.String())
+		}
+
+		var got struct {
+			Items []map[string]json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("%s: decode: %v", view, err)
+		}
+
+		if len(got.Items) != 1 {
+			t.Fatalf("%s: items = %d, want 1", view, len(got.Items))
+		}
+
+		raw, present := got.Items[0]["messageId"]
+		if !present {
+			return "", false
+		}
+
+		var id string
+		if err := json.Unmarshal(raw, &id); err != nil {
+			t.Fatalf("%s: messageId: %v", view, err)
+		}
+
+		return id, true
+	}
+
+	if id, ok := messageID("drafts"); !ok || id != "draft-1@test" {
+		t.Errorf("drafts row messageId = %q (present %v), want draft-1@test", id, ok)
+	}
+
+	if id, ok := messageID("inbox"); ok {
+		t.Errorf("inbox row carries messageId %q, want none", id)
+	}
+}
+
 // TestFolderCreateEndpoint proves POST /api/folders goes through the worker and
 // answers 201 with the created folder (013).
 func TestFolderCreateEndpoint(t *testing.T) {

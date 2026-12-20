@@ -69,6 +69,7 @@ function AccountsPanel({ store, session, api }: SettingsScreenProps): JSX.Elemen
   // (031 review B1, TESTING §4.5/§12.5).
   const { confirm } = useDeps();
   const [smtpSet, setSMTPSet] = useState(session.smtpCredentialsSet);
+  const [smtpUsername, setSMTPUsername] = useState(session.smtpUsername ?? "");
   const [smtpPassword, setSMTPPassword] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -88,14 +89,18 @@ function AccountsPanel({ store, session, api }: SettingsScreenProps): JSX.Elemen
     }
   };
 
+  // The server rejects a body with neither field, so the save button stays off
+  // until one is filled in (SPEC §5.6).
+  const nothingToSave = smtpUsername.trim() === "" && smtpPassword.trim() === "";
+
   const setPassword = (): void => {
-    if (smtpPassword.trim() === "") {
+    if (nothingToSave) {
       return;
     }
 
     void runAccountAction(
       async () => {
-        await api.setSMTPCredentials(smtpPassword);
+        await api.setSMTPCredentials(smtpUsername.trim(), smtpPassword);
         setSMTPSet(true);
         setSMTPPassword("");
       },
@@ -109,6 +114,7 @@ function AccountsPanel({ store, session, api }: SettingsScreenProps): JSX.Elemen
       async () => {
         await api.clearSMTPCredentials();
         setSMTPSet(false);
+        setSMTPUsername("");
       },
       strings.settings.sendingPasswordCleared,
       strings.settings.sendingPasswordFailed,
@@ -126,6 +132,16 @@ function AccountsPanel({ store, session, api }: SettingsScreenProps): JSX.Elemen
           <p class="settings__status">{strings.settings.sendingPasswordSet}</p>
         ) : null}
         <label class="settings__field">
+          <span class="settings__label">{strings.settings.sendingUsernameLabel}</span>
+          <input
+            type="text"
+            class="settings__input"
+            value={smtpUsername}
+            autoComplete="off"
+            onInput={(e) => setSMTPUsername((e.target as HTMLInputElement).value)}
+          />
+        </label>
+        <label class="settings__field">
           <span class="settings__label">{strings.settings.sendingPasswordLabel}</span>
           <input
             type="password"
@@ -136,7 +152,12 @@ function AccountsPanel({ store, session, api }: SettingsScreenProps): JSX.Elemen
           />
         </label>
         <div class="settings__buttons">
-          <button type="button" class="settings__button" disabled={busy} onClick={setPassword}>
+          <button
+            type="button"
+            class="settings__button"
+            disabled={busy || nothingToSave}
+            onClick={setPassword}
+          >
             {strings.settings.setSendingPassword}
           </button>
           {smtpSet ? (

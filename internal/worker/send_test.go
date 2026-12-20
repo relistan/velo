@@ -643,6 +643,98 @@ func TestEnsureWithoutPasswordDoesNotClear(t *testing.T) {
 	}
 }
 
+// TestSendUsesSeparateSMTPUsername proves a split account authenticates SMTP
+// with the separate login, whether it comes with its own password or alone (the
+// IMAP password then still applies), and that a live SetSMTPCredentials takes
+// effect without a restart (SPEC §5.6). The fake accepts only the relay login, so
+// a fallback to the IMAP username is refused at AUTH and nothing is sent.
+func TestSendUsesSeparateSMTPUsername(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		relayPwd string
+		apply    func(h *harness, p *StartParams)
+	}{
+		{
+			name:     "start params with separate password",
+			relayPwd: "relay-pass",
+			apply: func(_ *harness, p *StartParams) {
+				p.SMTPUsername = "relay-user"
+				p.SMTPPassword = func() (string, error) { return "relay-pass", nil }
+				p.SMTPPasswordSet = true
+			},
+		},
+		{
+			name:     "start params username only keeps IMAP password",
+			relayPwd: "canary-password",
+			apply: func(_ *harness, p *StartParams) {
+				p.SMTPUsername = "relay-user"
+			},
+		},
+		{
+			name:     "live update",
+			relayPwd: "relay-pass",
+			apply: func(h *harness, _ *StartParams) {
+				h.mgr.SetSMTPCredentials(h.userID, "relay-user", "relay-pass", true)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			h, smtp := sendHarness(t, sendOptions{configure: func(h *harness, _ *smtpctest.FakeSMTP) {
+				h.mgr.cfg.SMTPAuth = true
+			}})
+
+			smtp.SetCredentials("relay-user", tt.relayPwd)
+
+			p := h.params()
+			tt.apply(h, &p)
+
+			if err := h.mgr.Ensure(context.Background(), p); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+
+			// Applied again now the worker is live, which is what the live-update
+			// case needs; the start-params cases already took effect via Ensure.
+			tt.apply(h, &p)
+
+			_, pub := publishAndWorker(t, h)
+			h.submitSend(t, &DraftSave{Key: "k1", Message: sendDraftMessage(), Full: true}, time.Second)
+			h.advance(2 * time.Second)
+
+			awaitSendState(t, pub, "sent")
+
+			if sent := len(smtp.Sent()); sent != 1 {
+				t.Fatalf("SMTP accepted %d messages, want 1 (the separate login was not used)", sent)
+			}
+		})
+	}
+}
+
+// TestSendWithoutSeparateUsernameUsesIMAPUsername proves the default: with no
+// separate login the IMAP username authenticates SMTP (SPEC §5.6).
+func TestSendWithoutSeparateUsernameUsesIMAPUsername(t *testing.T) {
+	t.Parallel()
+
+	h, smtp := sendHarness(t, sendOptions{configure: func(h *harness, _ *smtpctest.FakeSMTP) {
+		h.mgr.cfg.SMTPAuth = true
+	}})
+
+	_, pub := publishAndWorker(t, h)
+	h.submitSend(t, &DraftSave{Key: "k1", Message: sendDraftMessage(), Full: true}, time.Second)
+	h.advance(2 * time.Second)
+
+	awaitSendState(t, pub, "sent")
+
+	if sent := len(smtp.Sent()); sent != 1 {
+		t.Fatalf("SMTP accepted %d messages, want 1 (IMAP username default)", sent)
+	}
+}
+
 // TestFlushStopsAtBudget proves a shutdown flush against a blocked submission
 // endpoint returns within its budget instead of hanging, so Close/exit stays
 // inside the §17 window (review B2). The fake holds DATA until the submit's

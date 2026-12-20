@@ -43,6 +43,30 @@ export function frameError(doc: Document | null): string | null {
   return doc?.body?.getAttribute("data-velo-error") ?? null;
 }
 
+/**
+ * releaseDocumentHeight lets the frame document be as tall as its content
+ * (velo-bm9). Mail routinely ships `html{height:100%}` (and `body` too, often
+ * `!important`), which pins the document to the frame's own height: it then
+ * measures as the frame, never as the message, so the frame cannot grow and
+ * shows a thin slice of the header. The frame is sized to its content, so a
+ * "fill the viewport" rule has no meaning here; inline `!important` values beat
+ * any sender rule, and the sanitizer never keeps the sender's html or body tags.
+ */
+export function releaseDocumentHeight(doc: Document | null): void {
+  if (doc === null) {
+    return;
+  }
+
+  for (const el of [doc.documentElement, doc.body]) {
+    if (el === null || el === undefined) {
+      continue;
+    }
+
+    el.style.setProperty("height", "auto", "important");
+    el.style.setProperty("min-height", "0px", "important");
+  }
+}
+
 /** quoteFoldClass is the toggle button folded quote history sits behind. */
 export const quoteFoldClass = "velo-quote-fold";
 

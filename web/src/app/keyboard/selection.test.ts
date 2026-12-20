@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MessageSummary, ThreadSummary } from "../api/types";
-import { matchesFilter, rowKey, selectBy, targetsFor, toggle } from "./selection";
+import { matchesFilter, rowKey, selectBy, selectRange, targetsFor, toggle } from "./selection";
 
 // The list selection model (032, plan §6). Pure set operations over row keys, so
 // `x` and `*` selection are unit-tested without rendering.
@@ -73,5 +73,51 @@ describe("selection", () => {
     const items = [thread("a"), message(7), message(8)];
     const selection = new Set([rowKey(items[0]!), rowKey(items[1]!)]);
     expect(targetsFor(items, selection)).toEqual({ threads: ["a"], messages: [7] });
+  });
+});
+
+describe("selectRange (shift-click, SPEC §15.3)", () => {
+  const items = [thread("a"), thread("b"), thread("c"), thread("d"), thread("e")];
+
+  it("selects the rows between a selected anchor and the target, inclusive", () => {
+    expect([...selectRange(items, new Set(["b"]), "b", "d")].sort()).toEqual(["b", "c", "d"]);
+  });
+
+  it("ranges upward as well as downward", () => {
+    expect([...selectRange(items, new Set(["d"]), "d", "b")].sort()).toEqual(["b", "c", "d"]);
+  });
+
+  it("keeps selections outside the range", () => {
+    const next = selectRange(items, new Set(["a", "c"]), "c", "e");
+    expect([...next].sort()).toEqual(["a", "c", "d", "e"]);
+  });
+
+  it("deselects the range when the anchor is unselected", () => {
+    const next = selectRange(items, new Set(["a", "c", "d", "e"]), "b", "d");
+    expect([...next].sort()).toEqual(["a", "e"]);
+  });
+
+  it("is a single-row range when the anchor is the target", () => {
+    expect([...selectRange(items, new Set(["c"]), "c", "c")]).toEqual(["c"]);
+  });
+
+  it("toggles the target when there is no anchor", () => {
+    expect([...selectRange(items, new Set(), null, "c")]).toEqual(["c"]);
+    expect(selectRange(items, new Set(["c"]), null, "c").size).toBe(0);
+  });
+
+  it("toggles the target when the anchor is no longer on the page", () => {
+    expect([...selectRange(items, new Set(), "gone", "c")]).toEqual(["c"]);
+  });
+
+  it("does not mutate the original selection", () => {
+    const original = new Set(["a"]);
+    selectRange(items, original, "a", "c");
+    expect([...original]).toEqual(["a"]);
+  });
+
+  it("ranges over message rows in displayed order", () => {
+    const rows = [message(9), message(3), message(7)];
+    expect([...selectRange(rows, new Set(["9"]), "9", "7")].sort()).toEqual(["3", "7", "9"]);
   });
 });

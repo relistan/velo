@@ -73,9 +73,10 @@ export interface ComposeDeps {
    * onDiscardStart runs as a background delete of a saved server draft begins
    * (never for a draft with no server copy). It returns the settle callback the
    * delete's outcome is reported to, so the shell can hide the draft's list row
-   * at once and put it back if the delete fails (velo-9fc).
+   * at once and put it back if the delete fails (velo-9fc). It is handed the
+   * draft's Message-ID, which a Drafts row also carries (velo-r6u).
    */
-  readonly onDiscardStart?: (draftKey: string) => (ok: boolean) => void;
+  readonly onDiscardStart?: (messageId: string) => (ok: boolean) => void;
   /** onDiscardFailed reports a failed background draft delete (velo-e1m). */
   readonly onDiscardFailed?: (message: string) => void;
 }
@@ -256,6 +257,19 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
   // arrive must not clobber a newer one (027 review note 1).
   let saveSeq = 0;
 
+  // replaceSeq is the saveSeq of the save (or adoption) that set `replace`, so a
+  // discard that outlives several saves keeps only the newest identity.
+  let replaceSeq = 0;
+
+  // discarded is set by discard() and never cleared: the window is gone, so no
+  // later save, send or upload may run, and a save still in flight is only
+  // waited for so its server copy can be deleted (velo-zo7).
+  let discarded = false;
+
+  // inFlight holds every save's request until it settles (a save never
+  // rejects), so discard can wait for them without blocking the close.
+  const inFlight = new Set<Promise<boolean>>();
+
   // The signature block sits below the typed body and above any quote (§15.5).
   // It is seeded once so a new message opens with it in place.
   const signatureBlock = deps.signature !== undefined && deps.signature.trim() !== ""
@@ -365,6 +379,10 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       plain.value = !plain.value;
     },
     addAttachment: async (file) => {
+      if (discarded) {
+        return;
+      }
+
       try {
         const res = await deps.api.upload(file);
         attachments.value = [
@@ -381,53 +399,25 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       attachments.value = attachments.value.filter((a) => a.uploadId !== uploadId);
       void store.save(true);
     },
-    save: async (full) => {
-      // A full save always cancels the pending autosave first: one save never
-      // races another (SPEC §12.1).
-      if (full) {
-        cancelAutosave();
+    save: (full) => {
+      // A discarded window never saves again: the delete is already queued or
+      // waiting on an in-flight save, and a late save would resurrect the draft
+      // (velo-zo7).
+      if (discarded) {
+        return Promise.resolve(false);
       }
 
-      // Requests may still overlap (an autosave already in flight when a full
-      // save starts), so only the newest reply applies its identity or flags.
-      const seq = ++saveSeq;
-      saving.value = true;
+      const run = runSave(full);
+      inFlight.add(run);
+      void run.then(() => inFlight.delete(run));
 
-      try {
-        const res = await deps.api.saveDraft(draftKey, buildRequest(full));
-        if (seq !== saveSeq) {
-          return true;
-        }
-
-        messageId = res.draft.messageId;
-        replace = { uid: res.draft.uid, uidValidity: res.draft.uidValidity, messageId: res.draft.messageId };
-        error.value = null;
-
-        // Reflect the server's size-gate flag. The badge stays while the server
-        // copy lacks attachments (a full save clears it); the notice shows once
-        // (SPEC §12.1).
-        const omitted = res.draft.omittedAttachments;
-        omittedAttachments.value = omitted;
-        if (omitted && !attachmentNotice.value) {
-          attachmentNotice.value = true;
-        }
-
-        conflictNotice.value = res.draft.duplicate;
-
-        return true;
-      } catch (err) {
-        if (seq === saveSeq) {
-          error.value = messageOf(err, strings.compose.saveFailed);
-        }
-
-        return false;
-      } finally {
-        if (seq === saveSeq) {
-          saving.value = false;
-        }
-      }
+      return run;
     },
     send: async () => {
+      if (discarded) {
+        return null;
+      }
+
       // A send is a full save: cancel the pending autosave first.
       cancelAutosave();
       sending.value = true;
@@ -452,26 +442,34 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
     discard: async () => {
       // The window closes immediately (velo-e1m); the server delete continues
       // in the background and reports a failure through the shell's toast path.
-      const identity = replace;
+      if (discarded) {
+        return true;
+      }
+
+      discarded = true;
       open.value = false;
       cancelAutosave();
 
-      if (identity !== undefined) {
-        const settle = deps.onDiscardStart?.(draftKey);
-        deps.api.deleteDraft(draftKey, identity).then(
-          () => settle?.(true),
-          (err: unknown) => {
-            // Roll the list back before the toast, so the row is already
-            // visible when the failure is announced.
-            settle?.(false);
-            deps.onDiscardFailed?.(messageOf(err, strings.compose.discardFailed));
-          },
-        );
+      // A save still in flight will create or replace a server copy the user has
+      // already discarded. Wait for it (never blocking the close), then delete
+      // whichever identity is newest by then; a save that fails leaves the
+      // identity it started from, and none at all means nothing to delete
+      // (velo-zo7).
+      if (inFlight.size === 0) {
+        deleteInBackground(replace);
+
+        return true;
       }
+
+      void Promise.all([...inFlight]).then(() => deleteInBackground(replace));
 
       return true;
     },
     minimize: async () => {
+      if (discarded) {
+        return;
+      }
+
       await store.save(true);
       minimized.value = true;
     },
@@ -484,6 +482,10 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       deps.onResize?.(clamped);
     },
     close: async () => {
+      if (discarded) {
+        return;
+      }
+
       cancelAutosave();
       await store.save(true);
       open.value = false;
@@ -497,7 +499,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       // appended, so the next save must replace it, not orphan it and append a
       // duplicate. Any reply already in flight is stale after this, so bump the
       // sequence to keep it from clobbering the adopted identity.
-      saveSeq++;
+      replaceSeq = ++saveSeq;
       messageId = identity.messageId;
       replace = { uid: identity.uid, uidValidity: identity.uidValidity, messageId: identity.messageId };
       // Any save in flight is now stale and will not touch `saving`; clear it so a
@@ -522,6 +524,87 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       deps.onResize?.(size.value);
     },
   };
+
+  // deleteInBackground starts the server delete of a discarded draft's copy and
+  // reports its outcome. Nothing is hidden or deleted without an identity.
+  function deleteInBackground(identity: { uid: number; uidValidity: number; messageId: string } | undefined): void {
+    if (identity === undefined) {
+      return;
+    }
+
+    const settle = deps.onDiscardStart?.(identity.messageId);
+    deps.api.deleteDraft(draftKey, identity).then(
+      () => settle?.(true),
+      (err: unknown) => {
+        // Roll the list back before the toast, so the row is already
+        // visible when the failure is announced.
+        settle?.(false);
+        deps.onDiscardFailed?.(messageOf(err, strings.compose.discardFailed));
+      },
+    );
+  }
+
+  // runSave is one save request. It never rejects: a failure is a false result.
+  async function runSave(full: boolean): Promise<boolean> {
+    // A full save always cancels the pending autosave first: one save never
+    // races another (SPEC §12.1).
+    if (full) {
+      cancelAutosave();
+    }
+
+    // Requests may still overlap (an autosave already in flight when a full
+    // save starts), so only the newest reply applies its identity or flags.
+    const seq = ++saveSeq;
+    saving.value = true;
+
+    try {
+      const res = await deps.api.saveDraft(draftKey, buildRequest(full));
+
+      if (discarded) {
+        // The window is gone, so the reply changes no UI state. Its identity is
+        // kept (newest save wins) only so the discard can delete that copy.
+        if (seq > replaceSeq) {
+          replaceSeq = seq;
+          messageId = res.draft.messageId;
+          replace = { uid: res.draft.uid, uidValidity: res.draft.uidValidity, messageId: res.draft.messageId };
+        }
+
+        return true;
+      }
+
+      if (seq !== saveSeq) {
+        return true;
+      }
+
+      messageId = res.draft.messageId;
+      replaceSeq = seq;
+      replace = { uid: res.draft.uid, uidValidity: res.draft.uidValidity, messageId: res.draft.messageId };
+      error.value = null;
+
+      // Reflect the server's size-gate flag. The badge stays while the server
+      // copy lacks attachments (a full save clears it); the notice shows once
+      // (SPEC §12.1).
+      const omitted = res.draft.omittedAttachments;
+      omittedAttachments.value = omitted;
+      if (omitted && !attachmentNotice.value) {
+        attachmentNotice.value = true;
+      }
+
+      conflictNotice.value = res.draft.duplicate;
+
+      return true;
+    } catch (err) {
+      if (seq === saveSeq && !discarded) {
+        error.value = messageOf(err, strings.compose.saveFailed);
+      }
+
+      return false;
+    } finally {
+      if (seq === saveSeq) {
+        saving.value = false;
+      }
+    }
+  }
 
   // buildRequest assembles the server's draftSaveRequest from current state.
   function buildRequest(full: boolean): DraftSaveRequest {

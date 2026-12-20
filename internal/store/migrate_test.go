@@ -182,3 +182,61 @@ func TestMigrationV2BackfillsConnectionMode(t *testing.T) {
 		t.Errorf("version = %d (%v), want %d", version, err, schemaVersion)
 	}
 }
+
+// TestMigrationV4BackfillsSMTPUsername proves an existing v3 database with a
+// session row migrates to v4, the row survives and its separate SMTP login
+// backfills to empty ("same as IMAP", SPEC §5.6).
+func TestMigrationV4BackfillsSMTPUsername(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	steps := migrations()
+	if len(steps) < 4 || steps[2].version != 3 || steps[3].version != 4 {
+		t.Fatalf("migration steps = %v, want v3 then v4", steps)
+	}
+
+	// Build a v3 database: only the first three steps have run.
+	v := openTestStoreSteps(t, steps[:3])
+
+	if version, err := currentVersion(ctx, v.db); err != nil || version != 3 {
+		t.Fatalf("pre-migration version = %d (%v), want 3", version, err)
+	}
+
+	user := mustUser(t, v)
+
+	if _, err := v.db.ExecContext(ctx, `
+		INSERT INTO sessions
+			(id_hash, user_id, created_at, expires_at, last_seen_at, remember, imap_secret, smtp_secret)
+		VALUES (?, ?, 1, 2, 1, 0, ?, ?)`,
+		[]byte("old-session-hash-0000000000000000"), user.ID, []byte("imap-sealed"), []byte("smtp-sealed")); err != nil {
+		t.Fatalf("insert v3 session: %v", err)
+	}
+
+	if err := migrate(ctx, v.db, steps); err != nil {
+		t.Fatalf("migrate to v4: %v", err)
+	}
+
+	if version, err := currentVersion(ctx, v.db); err != nil || version != 4 {
+		t.Fatalf("post-migration version = %d (%v), want 4", version, err)
+	}
+
+	var (
+		login string
+		smtp  []byte
+	)
+
+	if err := v.db.QueryRowContext(ctx,
+		`SELECT smtp_username, smtp_secret FROM sessions WHERE user_id = ?`, user.ID).
+		Scan(&login, &smtp); err != nil {
+		t.Fatalf("read migrated session: %v", err)
+	}
+
+	if login != "" {
+		t.Errorf("smtp_username = %q, want empty for a pre-existing row", login)
+	}
+
+	if string(smtp) != "smtp-sealed" {
+		t.Errorf("smtp_secret = %q, want it untouched", smtp)
+	}
+}

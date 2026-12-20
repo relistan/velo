@@ -311,11 +311,11 @@ export class HttpApiClient implements ApiClient {
     await this.readBody(response);
   }
 
-  async setSMTPCredentials(password: string): Promise<void> {
+  async setSMTPCredentials(username: string, password: string): Promise<void> {
     const response = await this.request("/api/smtp_credentials", {
       method: "PUT",
       headers: { "Content-Type": "application/json", "X-Velo": "1" },
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ username, password }),
     });
 
     await this.readBody(response);

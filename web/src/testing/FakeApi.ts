@@ -68,7 +68,7 @@ export type RecordedCall =
   | { readonly kind: "patchSettings"; readonly patch: SettingsPatch }
   | { readonly kind: "signOut"; readonly others: boolean }
   | { readonly kind: "clearCache" }
-  | { readonly kind: "setSMTPCredentials"; readonly password: string }
+  | { readonly kind: "setSMTPCredentials"; readonly username: string; readonly password: string }
   | { readonly kind: "clearSMTPCredentials" };
 
 // Literal strings the server sends, copied from SPEC.md §5.1 / §14.1 so a test
@@ -174,6 +174,9 @@ export class FakeApi implements ApiClient {
   /** An optional gate that holds deleteDraft calls for optimistic-discard tests. */
   private deleteDraftGate: Promise<void> | null = null;
   private releaseDeleteDraftGate: (() => void) | null = null;
+  /** An optional gate that holds saveDraft calls in flight (velo-zo7). */
+  private saveDraftGate: Promise<void> | null = null;
+  private releaseSaveDraftGate: (() => void) | null = null;
   /** The scripted parsed-draft answer keyed by message row id (024). */
   private parsedDraftData = new Map<number, ParsedDraft>();
   /** The next upload failure (null: succeed). */
@@ -607,6 +610,25 @@ export class FakeApi implements ApiClient {
     this.releaseDeleteDraftGate = null;
   }
 
+  /**
+   * holdSaveDrafts makes every following saveDraft wait, in flight, for
+   * releaseSaveDrafts. The request is recorded at once; the identity (and any
+   * scripted failure) is produced only on release (velo-zo7).
+   */
+  holdSaveDrafts(): this {
+    this.saveDraftGate = new Promise<void>((resolve) => {
+      this.releaseSaveDraftGate = resolve;
+    });
+    return this;
+  }
+
+  /** releaseSaveDrafts releases every saveDraft held by holdSaveDrafts. */
+  releaseSaveDrafts(): void {
+    this.releaseSaveDraftGate?.();
+    this.saveDraftGate = null;
+    this.releaseSaveDraftGate = null;
+  }
+
   /** onParsedDraft scripts GET /api/drafts/{id}: compose state and its copy. */
   onParsedDraft(id: number, parsed: ParsedDraft): this {
     this.parsedDraftData.set(id, parsed);
@@ -685,11 +707,15 @@ export class FakeApi implements ApiClient {
   async saveDraft(key: string, request: DraftSaveRequest): Promise<DraftSaveResponse> {
     this.calls.push({ kind: "saveDraft", key, request });
 
+    if (this.saveDraftGate !== null) {
+      await this.saveDraftGate;
+    }
+
     if (this.draftSaveError !== null) {
       throw this.draftSaveError;
     }
 
-    return this.draftIdentityResponse();
+    return this.draftIdentityResponse(request.messageId);
   }
 
   async sendDraft(key: string, request: DraftSaveRequest): Promise<SendResponse> {
@@ -816,18 +842,27 @@ export class FakeApi implements ApiClient {
     this.calls.push({ kind: "clearCache" });
   }
 
-  async setSMTPCredentials(password: string): Promise<void> {
-    this.calls.push({ kind: "setSMTPCredentials", password });
-    this.sessionData = { ...this.sessionData, smtpCredentialsSet: true };
+  async setSMTPCredentials(username: string, password: string): Promise<void> {
+    this.calls.push({ kind: "setSMTPCredentials", username, password });
+    this.sessionData = {
+      ...this.sessionData,
+      smtpCredentialsSet: true,
+      ...(username !== "" && { smtpUsername: username }),
+    };
   }
 
   async clearSMTPCredentials(): Promise<void> {
     this.calls.push({ kind: "clearSMTPCredentials" });
-    this.sessionData = { ...this.sessionData, smtpCredentialsSet: false };
+    const { smtpUsername: _cleared, ...rest } = this.sessionData;
+    this.sessionData = { ...rest, smtpCredentialsSet: false };
   }
 
-  /** draftIdentityResponse mints a fresh identity, mirroring the server's shape. */
-  private draftIdentityResponse(): DraftSaveResponse {
+  /**
+   * draftIdentityResponse mints a fresh UID, mirroring the server's shape. The
+   * Message-ID is the request's when it names one (the server reuses it across
+   * saves, SPEC §12.1) and a minted one on a draft's first save.
+   */
+  private draftIdentityResponse(messageId?: string): DraftSaveResponse {
     this.draftSeq++;
 
     const scripted = this.draftSaveReplies.shift();
@@ -836,7 +871,7 @@ export class FakeApi implements ApiClient {
       draft: {
         uid: this.draftSeq,
         uidValidity: 44,
-        messageId: `draft-${this.draftSeq}@example.test`,
+        messageId: messageId ?? `draft-${this.draftSeq}@example.test`,
         omittedAttachments: scripted?.omittedAttachments ?? false,
         duplicate: scripted?.duplicate ?? false,
       },

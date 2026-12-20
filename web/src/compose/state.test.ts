@@ -231,8 +231,8 @@ describe("createComposeStore", () => {
       api,
       clock: new FakeClock(),
       random: new FakeRandom(),
-      onDiscardStart: (key: string) => {
-        started.push(key);
+      onDiscardStart: (messageId: string) => {
+        started.push(messageId);
         return (ok: boolean) => outcomes.push(ok);
       },
     };
@@ -244,7 +244,8 @@ describe("createComposeStore", () => {
     const saved = createComposeStore({ mode: "new" }, deps);
     await saved.save(true);
     await saved.discard();
-    expect(started).toEqual([saved.draftKey]);
+    // The draft's Message-ID, as the save returned it, names the list row.
+    expect(started).toEqual(["draft-1@example.test"]);
     await Promise.resolve();
     expect(outcomes).toEqual([true]);
   });
@@ -282,6 +283,194 @@ describe("createComposeStore", () => {
     expect(calls[0]!.request.messageId).toBeUndefined();
     expect(calls[1]!.request.messageId).toBeTruthy();
     expect(calls[1]!.request.replace).toBeDefined();
+  });
+});
+
+describe("discard with a save in flight (velo-zo7)", () => {
+  /** settled drains the microtask queue, so every pending continuation has run. */
+  const settled = async (): Promise<void> => {
+    for (let i = 0; i < 20; i++) {
+      await Promise.resolve();
+    }
+  };
+
+  function held() {
+    const api = new FakeApi();
+    const clock = new FakeClock();
+    const started: string[] = [];
+    const outcomes: boolean[] = [];
+    const failures: string[] = [];
+    const store = createComposeStore(
+      { mode: "new", subject: "Hi" },
+      {
+        api,
+        clock,
+        random: new FakeRandom(),
+        onDiscardStart: (messageId: string) => {
+          started.push(messageId);
+          return (ok: boolean) => outcomes.push(ok);
+        },
+        onDiscardFailed: (message) => failures.push(message),
+      },
+    );
+
+    return { api, clock, store, started, outcomes, failures };
+  }
+
+  it("deletes the draft a first in-flight save then creates, without blocking the close", async () => {
+    const { api, store, started, outcomes } = held();
+
+    api.holdSaveDrafts();
+    const saving = store.save(true);
+    expect(await store.discard()).toBe(true);
+
+    // The window closes at once; nothing is deleted or hidden before an identity exists.
+    expect(store.open.value).toBe(false);
+    expect(api.deleteDraftCalls()).toHaveLength(0);
+    expect(started).toEqual([]);
+
+    api.releaseSaveDrafts();
+    await saving;
+    await settled();
+
+    const deletes = api.deleteDraftCalls();
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0]!.key).toBe(store.draftKey);
+    expect(deletes[0]!.identity.messageId).toBe("draft-1@example.test");
+    // The optimistic hide starts once the Message-ID is known and settles on the delete.
+    expect(started).toEqual(["draft-1@example.test"]);
+    expect(outcomes).toEqual([true]);
+  });
+
+  it("deletes the newest identity when a second save is in flight after a first landed", async () => {
+    const { api, store, started } = held();
+
+    await store.save(true);
+    api.holdSaveDrafts();
+    const second = store.save(true);
+    await store.discard();
+    expect(api.deleteDraftCalls()).toHaveLength(0);
+
+    api.releaseSaveDrafts();
+    await second;
+    await settled();
+
+    expect(api.saveDraftCalls()).toHaveLength(2);
+
+    // The first save's identity (uid 1) was superseded by the second (uid 2).
+    const deletes = api.deleteDraftCalls();
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0]!.identity.uid).toBe(2);
+    expect(started).toEqual(["draft-1@example.test"]);
+  });
+
+  it("deletes the older identity when the in-flight save fails", async () => {
+    const { api, store, started } = held();
+
+    await store.save(true);
+    api.holdSaveDrafts();
+    const second = store.save(true);
+    await store.discard();
+
+    api.onDraftSaveError({ status: 502, code: "mail_server_error", message: "Mail server said no." });
+    api.releaseSaveDrafts();
+    await second;
+    await settled();
+
+    const deletes = api.deleteDraftCalls();
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0]!.identity.uid).toBe(1);
+    expect(started).toEqual(["draft-1@example.test"]);
+  });
+
+  it("needs no delete when the first save fails with no identity", async () => {
+    const { api, store, started, failures } = held();
+
+    api.holdSaveDrafts();
+    const saving = store.save(true);
+    await store.discard();
+
+    api.onDraftSaveError({ status: 502, code: "mail_server_error", message: "Mail server said no." });
+    api.releaseSaveDrafts();
+    await saving;
+    await settled();
+
+    expect(api.deleteDraftCalls()).toHaveLength(0);
+    expect(started).toEqual([]);
+    expect(failures).toEqual([]);
+    // A save that lost to the discard raises no inline error and clears "Saving…".
+    expect(store.error.value).toBeNull();
+    expect(store.saving.value).toBe(false);
+  });
+
+  it("restores the row and reports the failure when the deferred delete fails", async () => {
+    const { api, store, started, outcomes, failures } = held();
+    api.onDeleteDraftError({ status: 502, code: "discard_failed", message: "Couldn't discard." });
+
+    api.holdSaveDrafts();
+    const saving = store.save(true);
+    await store.discard();
+    api.releaseSaveDrafts();
+    await saving;
+    await settled();
+
+    expect(started).toEqual(["draft-1@example.test"]);
+    expect(outcomes).toEqual([false]);
+    expect(failures).toEqual(["Couldn't discard."]);
+  });
+
+  it("does not let a landing save touch the discarded window's state", async () => {
+    const { api, store } = held();
+    api.onDraftSaveReply({ omittedAttachments: true, duplicate: true });
+
+    api.holdSaveDrafts();
+    const saving = store.save(false);
+    await store.discard();
+    api.releaseSaveDrafts();
+    await saving;
+    await settled();
+
+    expect(store.omittedAttachments.value).toBe(false);
+    expect(store.attachmentNotice.value).toBe(false);
+    expect(store.conflictNotice.value).toBe(false);
+    expect(store.saving.value).toBe(false);
+  });
+
+  it("issues exactly one delete when discard is called twice", async () => {
+    const { api, store } = held();
+
+    await store.save(true);
+    await store.discard();
+    await store.discard();
+    await settled();
+
+    expect(api.deleteDraftCalls()).toHaveLength(1);
+  });
+
+  it("starts no save after discard: autosave, save, minimize, close, attachment and send", async () => {
+    const { api, clock, store } = held();
+
+    await store.save(true);
+    store.setBody("<p>pending autosave</p>");
+    await store.discard();
+    await settled();
+    const saves = api.saveDraftCalls().length;
+
+    store.setBody("<p>typed after</p>");
+    store.subject.value = "Changed";
+    clock.advance(10_000);
+    expect(await store.save(false)).toBe(false);
+    expect(await store.save(true)).toBe(false);
+    await store.minimize();
+    await store.close();
+    await store.addAttachment(new File(["x"], "x.txt"));
+    store.removeAttachment("none");
+    expect(await store.send()).toBeNull();
+
+    expect(api.saveDraftCalls()).toHaveLength(saves);
+    expect(api.calls.filter((c) => c.kind === "sendDraft" || c.kind === "upload")).toHaveLength(0);
+    expect(store.minimized.value).toBe(false);
+    expect(api.deleteDraftCalls()).toHaveLength(1);
   });
 });
 

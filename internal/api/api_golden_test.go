@@ -221,6 +221,40 @@ func TestThreadsMessagesGolden(t *testing.T) {
 		autogold.Dir("../../testdata/api"), autogold.Name("threads_messages"))
 }
 
+// TestThreadsDraftsGolden pins GET /api/threads for the Drafts view: a draft row
+// carries the draft's Message-ID, which no other view's row does (velo-r6u).
+func TestThreadsDraftsGolden(t *testing.T) {
+	t.Parallel()
+
+	settings := store.DefaultSettings()
+	settings.ConversationView = false
+
+	accounts := &fakeAccounts{settings: settings, paths: store.NewPaths(t.TempDir())}
+	h, c := newAPITestServer(t, accounts, nil)
+
+	drafts := seedAPIFolder(t, c, "Drafts", store.RoleDrafts)
+
+	when := time.Unix(fixedSeedTime+200, 0).UTC()
+
+	if _, _, err := c.IngestMessage(context.Background(), store.IngestMessage{
+		Message: store.CachedMessage{
+			FolderID: drafts.ID, UID: 1, MessageID: "goldenDraft@test", Subject: "Draft to finish",
+			FromName: "Ann", FromAddr: "[REDACTED_EMAIL]", Snippet: "a snippet",
+			InternalDate: when, Date: when, Flags: []string{"\\Seen", "\\Draft"}, BodyState: "none",
+		},
+		Thread: store.Thread{Key: "goldenThreadD", SubjectNorm: "draft to finish"},
+		New:    true,
+		Now:    when,
+	}); err != nil {
+		t.Fatalf("IngestMessage: %v", err)
+	}
+
+	rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=drafts", "", nil)
+	autogold.ExpectFile(t, autogold.Raw(recordResponse(t, http.MethodGet, "/api/threads",
+		map[string]string{"view": "drafts"}, rec)),
+		autogold.Dir("../../testdata/api"), autogold.Name("threads_drafts"))
+}
+
 // TestFolderRenameGolden pins PATCH /api/folders/{id} for a rename-move, whose
 // reply carries the moved folder's parentId (013, plan §5, review B2).
 func TestFolderRenameGolden(t *testing.T) {

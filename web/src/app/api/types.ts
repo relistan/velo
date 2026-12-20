@@ -21,6 +21,7 @@ export interface SignInRequest {
   readonly username: string;
   readonly password: string;
   readonly remember: boolean;
+  readonly smtp_username?: string;
   readonly smtp_password?: string;
   readonly servers?: SignInServers;
 }
@@ -49,11 +50,16 @@ export interface SessionResponse {
   readonly user: UserSummary;
   readonly settings: SettingsSummary;
   /**
-   * Whether this session holds a separate SMTP password (025, SPEC §5.6). False
-   * means sending uses the IMAP credentials; Settings shows the "sending
-   * password" row only when this is true.
+   * Whether this session holds a separate SMTP login or password (025, SPEC
+   * §5.6). False means sending uses the IMAP credentials; Settings shows the
+   * "clear" action only when this is true.
    */
   readonly smtpCredentialsSet: boolean;
+  /**
+   * The session's separate SMTP login, absent when sending uses the IMAP
+   * username (SPEC §5.6). It is not a secret, so Settings pre-fills it.
+   */
+  readonly smtpUsername?: string;
 }
 
 /**
@@ -269,8 +275,12 @@ export interface ApiClient {
   signOut(others: boolean): Promise<void>;
   /** DELETE /api/cache: clear Velo's copy of this user's mail (031, SPEC §9.5). */
   clearCache(): Promise<void>;
-  /** PUT /api/smtp_credentials: set this session's separate sending password (031). */
-  setSMTPCredentials(password: string): Promise<void>;
+  /**
+   * PUT /api/smtp_credentials: replace this session's separate sending login and
+   * password (031, SPEC §5.6). A blank field means "same as sign-in"; at least
+   * one must be set.
+   */
+  setSMTPCredentials(username: string, password: string): Promise<void>;
   /** DELETE /api/smtp_credentials: clear it, returning to "same as IMAP" (031). */
   clearSMTPCredentials(): Promise<void>;
 }
@@ -352,6 +362,11 @@ export interface ThreadSummary {
 export interface MessageSummary {
   readonly id: number;
   readonly threadKey: string;
+  /**
+   * messageId is the draft's Message-ID, present only on a Drafts row. It is the
+   * identity a save returns and survives re-saves, unlike the row id (velo-r6u).
+   */
+  readonly messageId?: string;
   readonly from: Participant;
   readonly subject: string;
   readonly snippet: string;

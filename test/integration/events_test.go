@@ -44,7 +44,7 @@ func (sseAuth) Authenticate(_ context.Context, raw string) (auth.Authenticated, 
 }
 
 // UpdateSMTPCredentials is a no-op: the events route never sets credentials.
-func (sseAuth) UpdateSMTPCredentials(context.Context, string, *string) error { return nil }
+func (sseAuth) UpdateSMTPCredentials(context.Context, string, string, *string) error { return nil }
 
 // SignOut and SignOutOthers are no-ops: the events route never signs out.
 func (sseAuth) SignOut(context.Context, string) error       { return nil }
@@ -83,7 +83,7 @@ type sseWorkers struct{}
 func (sseWorkers) Touch(int64) {}
 
 // SetSMTPCredentials is a no-op: the events route never sets credentials.
-func (sseWorkers) SetSMTPCredentials(int64, string, bool) {}
+func (sseWorkers) SetSMTPCredentials(int64, string, string, bool) {}
 
 // Stop is a no-op: the events route never clears a cache.
 func (sseWorkers) Stop(context.Context, int64) error { return nil }

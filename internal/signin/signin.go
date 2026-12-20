@@ -80,13 +80,15 @@ type Config struct {
 }
 
 // Request is one sign-in attempt. ClientIP is the resolved client address for
-// the §5.4 request window. SMTPPassword is nil when the session sends with the
-// IMAP credentials; IMAP/SMTP name user endpoints and are honoured only when
-// custom servers are allowed.
+// the §5.4 request window. SMTPUsername and SMTPPassword are the optional
+// separate sending login and password: "" and nil mean the session sends with the
+// IMAP username and password (§5.6). IMAP/SMTP name user endpoints and are
+// honoured only when custom servers are allowed.
 type Request struct {
 	Username     string
 	Password     string
 	Remember     bool
+	SMTPUsername string
 	SMTPPassword *string
 	IMAP         *Endpoint
 	SMTP         *Endpoint
@@ -123,6 +125,9 @@ type SignInEvent struct {
 	// SMTPTrusted mirrors IMAPTrusted for the submission dial: the operator's
 	// default SMTP endpoint is trusted; a user-supplied one is not (§6.3).
 	SMTPTrusted bool
+	// SMTPUsername is the separate sending login this sign-in supplied, or "" for
+	// same-as-IMAP (SPEC §5.6). It is not a secret, so String renders it.
+	SMTPUsername string
 	// SMTPPassword is the separate sending password this sign-in supplied, or
 	// "" for same-as-IMAP (SPEC §5.6). It is held in memory only, so a worker
 	// started by the sign-in hook authenticates its first send with it rather
@@ -143,6 +148,7 @@ func (e SignInEvent) String() string {
 		",Username:" + e.Username +
 		",IMAP:" + e.IMAP.Host +
 		",SMTP:" + e.SMTP.Host +
+		",SMTPUsername:" + e.SMTPUsername +
 		",IMAPPassword:<redacted>" +
 		",SMTPPassword:<redacted>" +
 		"}"
@@ -198,6 +204,13 @@ func New(
 func (s *Service) SignIn(ctx context.Context, req Request) (Result, error) {
 	if req.Username == "" || req.Password == "" {
 		return Result{}, ErrInvalidRequest
+	}
+
+	// Validate the separate SMTP login before any dial, so a malformed one costs
+	// nothing and never reaches a server (SPEC §5.6).
+	smtpUsername, err := auth.NormalizeSMTPUsername(req.SMTPUsername, req.Username)
+	if err != nil {
+		return Result{}, err
 	}
 
 	imapEp, err := s.resolve(req.IMAP, s.cfg.IMAP)
@@ -271,6 +284,7 @@ func (s *Service) SignIn(ctx context.Context, req Request) (Result, error) {
 		UserID:       user.ID,
 		Remember:     req.Remember,
 		IMAPPassword: req.Password,
+		SMTPUsername: smtpUsername,
 		SMTPPassword: req.SMTPPassword,
 	})
 	if err != nil {
@@ -291,6 +305,7 @@ func (s *Service) SignIn(ctx context.Context, req Request) (Result, error) {
 			IMAPPassword:    req.Password,
 			IMAPTrusted:     req.IMAP == nil,
 			SMTPTrusted:     req.SMTP == nil,
+			SMTPUsername:    smtpUsername,
 			SMTPPassword:    smtpPassword,
 			SMTPPasswordSet: smtpSet,
 		})

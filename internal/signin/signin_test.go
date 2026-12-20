@@ -369,6 +369,89 @@ func TestSignInSeparateSMTPPassword(t *testing.T) {
 	}
 }
 
+// TestSignInSeparateSMTPUsername proves a supplied SMTP login is stored on the
+// session, reaches the worker through the sign-in event, and defaults to the IMAP
+// username when absent, blank or equal to it (SPEC §5.6).
+func TestSignInSeparateSMTPUsername(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		login string
+		want  string
+	}{
+		{"separate", "relay-user", "relay-user"},
+		{"trimmed", "  relay-user  ", "relay-user"},
+		{"absent", "", ""},
+		{"blank", "   ", ""},
+		{"same as imap", goodRequest().Username, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			req := goodRequest()
+			req.SMTPUsername = tt.login
+
+			res, err := h.svc.SignIn(context.Background(), req)
+			if err != nil {
+				t.Fatalf("SignIn: %v", err)
+			}
+
+			authed, err := h.mgr.Authenticate(context.Background(), res.Cookie.Value)
+			if err != nil {
+				t.Fatalf("Authenticate: %v", err)
+			}
+
+			if authed.SMTPUsername != tt.want || authed.SMTPCredentialsSet != (tt.want != "") {
+				t.Errorf("session SMTP username = %q set=%v, want %q", authed.SMTPUsername,
+					authed.SMTPCredentialsSet, tt.want)
+			}
+
+			if len(h.events) != 1 || h.events[0].SMTPUsername != tt.want {
+				t.Fatalf("event SMTPUsername = %v, want %q", h.events, tt.want)
+			}
+
+			// A login alone does not make the password separate.
+			if h.events[0].SMTPPasswordSet {
+				t.Error("event SMTPPasswordSet = true for a username-only sign-in")
+			}
+		})
+	}
+}
+
+// TestSignInInvalidSMTPUsername proves a malformed separate login is refused
+// before any dial or session: no IMAP connection, no session and no event
+// (SPEC §5.6).
+func TestSignInInvalidSMTPUsername(t *testing.T) {
+	t.Parallel()
+
+	for name, login := range map[string]string{
+		"crlf": "relay\r\nMAIL FROM:<x@y>",
+		"nul":  "relay\x00",
+		"long": strings.Repeat("a", 255),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			req := goodRequest()
+			req.SMTPUsername = login
+
+			_, err := h.svc.SignIn(context.Background(), req)
+			if !errors.Is(err, auth.ErrInvalidSMTPUsername) {
+				t.Fatalf("SignIn = %v, want auth.ErrInvalidSMTPUsername", err)
+			}
+
+			if len(h.events) != 0 {
+				t.Errorf("OnSignIn events = %d, want 0", len(h.events))
+			}
+		})
+	}
+}
+
 // TestSignInNoSMTPPasswordLeavesEventUnset proves a sign-in with no separate
 // sending password carries no secret on the event, so the worker falls back to
 // the IMAP credentials (SPEC §5.6).

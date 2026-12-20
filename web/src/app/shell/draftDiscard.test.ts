@@ -36,10 +36,17 @@ const folders = {
   delim: "/",
 };
 
-function draftRow(id: number, subject: string): MessageSummary {
+// draftMessageID is the Message-ID a draft row carries and parsed(id) returns:
+// the one identity a discard names (velo-r6u).
+function draftMessageID(id: number): string {
+  return `draft-${id}@example.test`;
+}
+
+function draftRow(id: number, subject: string, messageId = draftMessageID(id)): MessageSummary {
   return {
     id,
     threadKey: `t-${id}`,
+    messageId,
     from: { name: "Me", addr: "[REDACTED_EMAIL]" },
     subject,
     snippet: "s",
@@ -63,7 +70,7 @@ function parsed(id: number): ParsedDraft {
   return {
     uid: id,
     uidValidity: 7,
-    messageId: `<draft-${id}@example.test>`,
+    messageId: draftMessageID(id),
     to: [],
     cc: [],
     bcc: [],
@@ -477,6 +484,117 @@ describe("discarding a draft with no known list row", () => {
     await Promise.resolve();
 
     expect(api.calls.filter((c) => c.kind === "threads").length).toBeGreaterThan(loadsBefore);
+    store.dispose();
+  });
+});
+
+describe("discarding a draft composed this session (velo-r6u)", () => {
+  // The first save of a fresh compose window returns this Message-ID; the Drafts
+  // list carries it on the row the save appended, under a row id the client never
+  // saw, so the row can only be found by Message-ID.
+  const savedID = "draft-1@example.test";
+
+  function sessionPage(): ThreadsResponse {
+    return { total: 3, items: [draftRow(10, "first"), draftRow(20, "composed", savedID), draftRow(12, "third")] };
+  }
+
+  async function openSessionDraft(api: FakeApi, events?: FakeEventSourceFactory) {
+    const store = newStore(api, events);
+    await store.start();
+    store.openCompose();
+    const win = store.compose.value;
+    if (win === null) {
+      throw new Error("expected an open compose window");
+    }
+
+    await win.save(true);
+    return { store, win };
+  }
+
+  it("hides the row and the count before the server answers, through a reload", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("drafts", sessionPage()).holdDeleteDrafts();
+    const { store, win } = await openSessionDraft(api);
+    expect(subjects(store)).toEqual(["first", "composed", "third"]);
+
+    await win.discard();
+
+    expect(api.deleteDraftCalls()).toHaveLength(1);
+    expect(subjects(store)).toEqual(["first", "third"]);
+    const state = store.listState.value;
+    expect(state.kind === "ready" && state.response.total).toBe(2);
+    expect(draftsTotal(store)).toBe(2);
+
+    // The server still lists the queued delete's draft: a reload must not revive it.
+    await store.refresh();
+    expect(subjects(store)).toEqual(["first", "third"]);
+
+    api.releaseDeleteDrafts();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(subjects(store)).toEqual(["first", "third"]);
+    expect(draftsTotal(store)).toBe(2);
+    expect(store.toasts.value).toHaveLength(0);
+    store.dispose();
+  });
+
+  it("restores the row in its position and the count, and toasts, when the delete fails", async () => {
+    const api = new FakeApi()
+      .onFolders(folders)
+      .onThreads("drafts", sessionPage())
+      .onDeleteDraftError({ status: 502, code: "discard_failed", message: "Couldn't discard." })
+      .holdDeleteDrafts();
+    const { store, win } = await openSessionDraft(api);
+
+    await win.discard();
+    expect(subjects(store)).toEqual(["first", "third"]);
+
+    api.releaseDeleteDrafts();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(subjects(store)).toEqual(["first", "composed", "third"]);
+    const state = store.listState.value;
+    expect(state.kind === "ready" && state.response.total).toBe(3);
+    expect(draftsTotal(store)).toBe(3);
+    expect(store.toasts.value[0]).toMatchObject({ tone: "error", message: "Couldn't discard." });
+    store.dispose();
+  });
+
+  it("brings the row back when the worker fails a delete the server had queued", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("drafts", sessionPage());
+    const events = new FakeEventSourceFactory();
+    const { store, win } = await openSessionDraft(api, events);
+
+    await win.discard();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(subjects(store)).toEqual(["first", "third"]);
+
+    events.last()?.push("action_failed", { action_id: "", message: "Couldn't discard this draft." });
+
+    await waitFor(() => expect(subjects(store)).toEqual(["first", "composed", "third"]));
+    await waitFor(() => expect(draftsTotal(store)).toBe(3));
+    expect(store.toasts.value).toHaveLength(1);
+    store.dispose();
+  });
+
+  it("still finds the row after a re-save gave it a new row id", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("drafts", sessionPage()).holdDeleteDrafts();
+    const { store, win } = await openSessionDraft(api);
+    await win.save(true);
+    // The second save appended a new copy: same Message-ID, a new row id.
+    api.onThreads("drafts", {
+      total: 3,
+      items: [draftRow(10, "first"), draftRow(21, "composed", savedID), draftRow(12, "third")],
+    });
+    await store.refresh();
+    expect(subjects(store)).toEqual(["first", "composed", "third"]);
+
+    await win.discard();
+
+    expect(subjects(store)).toEqual(["first", "third"]);
+    api.releaseDeleteDrafts();
     store.dispose();
   });
 });

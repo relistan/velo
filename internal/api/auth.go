@@ -19,11 +19,11 @@ import (
 // and answers an opaque 401 signed_out when the session is gone.
 
 // Authenticator is the slice of *auth.Manager the edge needs (013): resolve a
-// cookie, replace or clear one session's separate SMTP password (025, SPEC
-// §5.6), and sign a session out (031, SPEC §5.5).
+// cookie, replace or clear one session's separate SMTP login and password (025,
+// SPEC §5.6), and sign a session out (031, SPEC §5.5).
 type Authenticator interface {
 	Authenticate(ctx context.Context, raw string) (auth.Authenticated, error)
-	UpdateSMTPCredentials(ctx context.Context, raw string, password *string) error
+	UpdateSMTPCredentials(ctx context.Context, raw string, username string, password *string) error
 	// SignOut deletes the session behind raw and is idempotent for an unknown
 	// cookie (031, SPEC §5.5).
 	SignOut(ctx context.Context, raw string) error
@@ -60,9 +60,10 @@ type Workers interface {
 	// Enqueue records a job on the worker's queue without waiting for its IMAP
 	// work, so an async delete can answer once the intent is accepted (velo-e1m).
 	Enqueue(ctx context.Context, userID int64, j *worker.Job, ensure func(context.Context) error) error
-	// SetSMTPCredentials updates a live worker's SMTP password so PUT/DELETE
-	// /api/smtp_credentials takes effect without a restart (025, SPEC §5.6).
-	SetSMTPCredentials(userID int64, password string, set bool)
+	// SetSMTPCredentials updates a live worker's SMTP login and password so
+	// PUT/DELETE /api/smtp_credentials takes effect without a restart (025, SPEC
+	// §5.6).
+	SetSMTPCredentials(userID int64, username, password string, set bool)
 	// Stop joins and removes the user's worker so DELETE /api/cache can delete
 	// the cache without a writer recreating it (031, SPEC §9.5).
 	Stop(ctx context.Context, userID int64) error
@@ -166,8 +167,9 @@ func (s *server) startParams(user store.User, authed auth.Authenticated) worker.
 		},
 		Password:        authed.IMAPPassword,
 		SMTP:            s.smtpConfig(user),
+		SMTPUsername:    authed.SMTPUsername,
 		SMTPPassword:    authed.SMTPPassword,
-		SMTPPasswordSet: authed.SMTPCredentialsSet,
+		SMTPPasswordSet: authed.SMTPPasswordSet,
 	}
 }
 
