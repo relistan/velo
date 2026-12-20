@@ -3,6 +3,7 @@ import { FakeApi } from "../../testing/FakeApi";
 import { FakeClock } from "../../testing/FakeClock";
 import { FakeEventSourceFactory } from "../../testing/FakeEventSource";
 import { FakeNavigation } from "../../testing/FakeNavigation";
+import { strings } from "../strings";
 import { createShellStore } from "./store";
 import type {
   DetailMessage,
@@ -84,7 +85,22 @@ describe("createShellStore", () => {
 
     expect(store.folders.value?.folders).toHaveLength(1);
     expect(store.listState.value.kind).toBe("ready");
-    expect(nav.titleText()).toBe("Inbox (2) – Velo");
+    expect(nav.titleText()).toBe("Inbox (2) – Vélo");
+    store.dispose();
+  });
+
+  it("brands the document title with the accented name and the unread count", async () => {
+    const api = new FakeApi()
+      .onFolders({ folders: [{ id: 1, name: "INBOX", parentId: null, role: "inbox", total: 20, unread: 12 }], delim: "/" })
+      .onThreads("inbox", page(1, "hello"));
+    const nav = new FakeNavigation("/inbox");
+    const store = newStore(api, nav);
+
+    await store.start();
+
+    expect(strings.appName).toBe("Vélo");
+    expect(nav.titleText()).toBe("Inbox (12) – Vélo");
+    expect(nav.titleText()).not.toContain("Velo");
     store.dispose();
   });
 
@@ -498,14 +514,14 @@ describe("createShellStore read-state updates (velo-2dn)", () => {
     const store = newStore(api, nav);
 
     await store.start();
-    expect(nav.titleText()).toBe("Inbox (2) – Velo");
+    expect(nav.titleText()).toBe("Inbox (2) – Vélo");
 
     await store.showRoute({ view: "inbox", page: 1, threadKey: "k1" });
     await until(() => store.toasts.value.length > 0 && store.toasts.value[0]?.undo !== undefined);
 
     // The read-state update moved the folder count and title before any refetch.
     expect(folderUnread(store)).toBe(1);
-    expect(nav.titleText()).toBe("Inbox (1) – Velo");
+    expect(nav.titleText()).toBe("Inbox (1) – Vélo");
     if (store.detailState.value.kind !== "ready") {
       throw new Error("expected ready detail");
     }
@@ -550,7 +566,7 @@ describe("createShellStore read-state updates (velo-2dn)", () => {
 
     // Optimistic state while the request is in flight.
     expect(folderUnread(store)).toBe(0);
-    expect(nav.titleText()).toBe("Inbox – Velo");
+    expect(nav.titleText()).toBe("Inbox – Vélo");
     expect(readyListRow(store)).toBe(false);
     if (store.detailState.value.kind !== "ready") {
       throw new Error("expected ready detail");
@@ -564,7 +580,7 @@ describe("createShellStore read-state updates (velo-2dn)", () => {
 
     expect(api.actionCalls()).toHaveLength(1);
     expect(folderUnread(store)).toBe(1);
-    expect(nav.titleText()).toBe("Inbox (1) – Velo");
+    expect(nav.titleText()).toBe("Inbox (1) – Vélo");
     if (store.detailState.value.kind !== "ready") {
       throw new Error("expected ready detail");
     }
@@ -607,7 +623,7 @@ describe("createShellStore read-state updates (velo-2dn)", () => {
     expect(readyListRow(store, 0)).toBe(true);
     expect(readyListRow(store, 1)).toBe(false);
     expect(folderUnread(store)).toBe(1);
-    expect(nav.titleText()).toBe("Inbox (1) – Velo");
+    expect(nav.titleText()).toBe("Inbox (1) – Vélo");
     store.dispose();
   });
 
@@ -649,7 +665,7 @@ describe("createShellStore read-state updates (velo-2dn)", () => {
     expect(store.detailState.value.detail.messages.map((m) => m.unread)).toEqual([true, false]);
     expect(store.detailState.value.detail.unread).toBe(true);
     expect(folderUnread(store)).toBe(1);
-    expect(nav.titleText()).toBe("Inbox (1) – Velo");
+    expect(nav.titleText()).toBe("Inbox (1) – Vélo");
     store.dispose();
   });
 
@@ -684,7 +700,7 @@ describe("createShellStore read-state updates (velo-2dn)", () => {
     expect(folderUnread(store, 1)).toBe(1);
     expect(folderUnread(store, 2)).toBe(0);
     expect(readyListRow(store)).toBe(true);
-    expect(nav.titleText()).toBe("Inbox (1) – Velo");
+    expect(nav.titleText()).toBe("Inbox (1) – Vélo");
     store.dispose();
   });
 
@@ -716,7 +732,7 @@ describe("createShellStore read-state updates (velo-2dn)", () => {
     expect(store.detailState.value.detail.messages.map((m) => m.unread)).toEqual([false, false]);
     await flush();
     expect(folderUnread(store)).toBe(3);
-    expect(nav.titleText()).toBe("Inbox (3) – Velo");
+    expect(nav.titleText()).toBe("Inbox (3) – Vélo");
     store.dispose();
   });
 
@@ -742,7 +758,7 @@ describe("createShellStore read-state updates (velo-2dn)", () => {
     expect(readyListRow(store)).toBe(false);
     expect(folderUnread(store, 1)).toBe(0);
     expect(folderUnread(store, 3)).toBe(5);
-    expect(nav.titleText()).toBe("Inbox – Velo");
+    expect(nav.titleText()).toBe("Inbox – Vélo");
     store.dispose();
   });
 
@@ -790,7 +806,7 @@ describe("createShellStore read-state updates (velo-2dn)", () => {
     await until(() => api.heldActionCount === 1);
     expect(readyListRow(store)).toBe(false);
     expect(folderUnread(store)).toBe(0);
-    expect(nav.titleText()).toBe("Inbox – Velo");
+    expect(nav.titleText()).toBe("Inbox – Vélo");
 
     events.last()?.push("action_failed", { action_id: "action-1", message: "The mail server couldn't complete that change." });
     api.releaseActions();
@@ -800,7 +816,7 @@ describe("createShellStore read-state updates (velo-2dn)", () => {
     expect(store.toasts.value[0]?.message).toBe("The mail server couldn't complete that change.");
     expect(readyListRow(store)).toBe(true);
     expect(folderUnread(store)).toBe(1);
-    expect(nav.titleText()).toBe("Inbox (1) – Velo");
+    expect(nav.titleText()).toBe("Inbox (1) – Vélo");
     store.dispose();
   });
 
@@ -831,12 +847,12 @@ describe("createShellStore read-state updates (velo-2dn)", () => {
     await store.performAction({ op: "mark_read", messages: [9], view: "inbox" });
     expect((store.listState.value.kind === "ready" ? store.listState.value.response.items[0] : null)?.unread).toBe(false);
     expect(folderUnread(store)).toBe(0);
-    expect(nav.titleText()).toBe("Inbox – Velo");
+    expect(nav.titleText()).toBe("Inbox – Vélo");
 
     await store.performAction({ op: "mark_unread", messages: [9], view: "inbox" });
     expect((store.listState.value.kind === "ready" ? store.listState.value.response.items[0] : null)?.unread).toBe(true);
     expect(folderUnread(store)).toBe(1);
-    expect(nav.titleText()).toBe("Inbox (1) – Velo");
+    expect(nav.titleText()).toBe("Inbox (1) – Vélo");
     store.dispose();
   });
 });

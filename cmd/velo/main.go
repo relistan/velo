@@ -91,10 +91,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	logger := slog.New(slog.NewJSONHandler(stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// Stdout carries only the plain-text config block; the structured JSON log
+	// goes to stderr (SPEC §17), so a collector can tell them apart.
+	logger := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 
-	cfg.LogStartup(logger)
+	if err := cfg.PrintStartup(stdout); err != nil {
+		logger.Warn("print startup config", "error", err)
+	}
 
 	for _, warning := range cfg.Warnings() {
 		logger.Warn(warning)

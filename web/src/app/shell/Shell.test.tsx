@@ -119,7 +119,7 @@ describe("Shell chrome", () => {
     const { navigation } = signedInApp(api);
 
     await screen.findByRole("navigation", { name: strings.shell.navLabel });
-    await waitFor(() => expect(navigation.titleText()).toBe("Inbox (12) – Velo"));
+    await waitFor(() => expect(navigation.titleText()).toBe("Inbox (12) – Vélo"));
 
     // The menu button is always present; help lands with 032. 026 adds the
     // Compose launcher; 030 adds the search box; 031 adds the settings gear and
@@ -363,7 +363,7 @@ describe("Pagination", () => {
     const { navigation } = signedInApp(api, { path: "/inbox/p2" });
 
     // On page 2 both arrows are enabled; the request carries page=2.
-    await waitFor(() => expect(navigation.titleText()).toBe("Inbox (12) – Velo"));
+    await waitFor(() => expect(navigation.titleText()).toBe("Inbox (12) – Vélo"));
     await waitFor(() => {
       const last = api.calls.filter((c) => c.kind === "threads").at(-1);
       expect(last?.kind === "threads" ? last.query.page : undefined).toBe(2);

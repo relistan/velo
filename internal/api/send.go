@@ -402,7 +402,7 @@ func (s *server) writeSendError(w http.ResponseWriter, r *http.Request, err erro
 		s.writeInvalidRequest(w, "One of the attachments is not valid. Please attach it again.")
 	case errors.Is(err, compose.ErrNoSender), errors.Is(err, compose.ErrBadSender),
 		errors.Is(err, compose.ErrUnmintableID):
-		s.writeInvalidRequest(w, "Velo can't use this account's address to write mail.")
+		s.writeInvalidRequest(w, "Vélo can't use this account's address to write mail.")
 	case errors.Is(err, compose.ErrBadMessageID):
 		s.writeInvalidRequest(w, "That draft's message id is not valid.")
 	case isTooLarge(err):

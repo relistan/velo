@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -720,10 +721,17 @@ func (w *worker) flushContext(ctx context.Context) (context.Context, context.Can
 	return boundedContext(ctx, w.cfg.Clock, shutdownFlushTimeout)
 }
 
+// errBudgetSpent is the cancellation cause boundedContext records when its
+// budget elapses, as opposed to its parent ending. budgetError reads it so a
+// timeout is distinguishable from a shutdown cancel.
+var errBudgetSpent = errors.New("worker: time budget spent")
+
 // boundedContext derives a context from parent that ends when parent does or
 // when budget elapses on the injected clock, whichever is sooner. It reads no
 // wall clock (TESTING §4.5) and its watcher goroutine exits on cancel, so callers
-// stay goleak-clean.
+// stay goleak-clean. A budget expiry cancels with errBudgetSpent as the cause
+// (ctx.Err() is still context.Canceled), so budgetError can tell it from the
+// parent ending.
 func boundedContext(parent context.Context, clock Clock, budget time.Duration) (context.Context, context.CancelFunc) {
 	if deadline, ok := parent.Deadline(); ok {
 		if remaining := deadline.Sub(clock.Now()); remaining < budget {
@@ -733,28 +741,41 @@ func boundedContext(parent context.Context, clock Clock, budget time.Duration) (
 
 	if budget <= 0 {
 		// Already spent: a cancelled context whose watcher never starts.
-		ctx, cancel := context.WithCancel(parent)
-		cancel()
+		ctx, cancel := context.WithCancelCause(parent)
+		cancel(nil)
 
 		return ctx, func() {}
 	}
 
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancelCause(parent)
 
 	timer := clock.NewTimer(budget)
 
 	go func() {
 		select {
 		case <-timer.Chan():
-			cancel()
+			cancel(errBudgetSpent)
 		case <-ctx.Done():
 		}
 	}()
 
 	return ctx, func() {
 		timer.Stop()
-		cancel()
+		cancel(nil)
 	}
+}
+
+// budgetError reports err as a budget timeout (wrapping context.DeadlineExceeded)
+// when ctx, a boundedContext, ended because its budget elapsed while the parent
+// was still live. Any other error, including the bare cancel of a shutdown,
+// passes through unchanged. Call it before the context's cancel func, which
+// would overwrite the cause.
+func budgetError(ctx context.Context, what string, budget time.Duration, err error) error {
+	if err == nil || !errors.Is(err, context.Canceled) || !errors.Is(context.Cause(ctx), errBudgetSpent) {
+		return err
+	}
+
+	return fmt.Errorf("worker: %s exceeded %s: %w", what, budget, context.DeadlineExceeded)
 }
 
 // joinSenders waits for in-flight sender goroutines, filing each as it finishes,

@@ -1,11 +1,10 @@
 package config
 
 import (
-	"log/slog"
+	"bytes"
+	"errors"
 	"strings"
 	"testing"
-
-	"velo/internal/testsupport"
 )
 
 // dumpFixture is a synthetic struct with secret-named fields so masking can be
@@ -17,11 +16,15 @@ type dumpFixture struct {
 	DataDir      string
 }
 
-func TestLogStartupMasksSecrets(t *testing.T) {
+// failWriter fails every write, to prove dump surfaces the error.
+type failWriter struct{ err error }
+
+func (f failWriter) Write([]byte) (int, error) { return 0, f.err }
+
+func TestPrintStartupMasksSecrets(t *testing.T) {
 	t.Parallel()
 
-	h := testsupport.NewRecordingHandler()
-	logger := slog.New(h)
+	var out bytes.Buffer
 
 	fixture := dumpFixture{
 		Ordinary:     "ordinary-value",
@@ -30,27 +33,29 @@ func TestLogStartupMasksSecrets(t *testing.T) {
 		DataDir:      "/var/lib/velo",
 	}
 
-	dump(logger, "Test configuration", fixture)
+	if err := dump(&out, "Test configuration", fixture); err != nil {
+		t.Fatalf("dump: %v", err)
+	}
 
-	text := h.Text()
+	text := out.String()
 	if strings.Contains(text, "canary-password-value") {
-		t.Error("password canary leaked into the log")
+		t.Error("password canary leaked into the dump")
 	}
 	if strings.Contains(text, "canary-token-value") {
-		t.Error("token canary leaked into the log")
+		t.Error("token canary leaked into the dump")
 	}
 	if !strings.Contains(text, "ordinary-value") {
-		t.Errorf("ordinary value missing from log: %q", text)
+		t.Errorf("ordinary value missing from dump: %q", text)
 	}
-
-	for _, e := range h.Entries() {
-		if e.Level != slog.LevelInfo {
-			t.Errorf("entry at level %v, want Info", e.Level)
-		}
+	if got := strings.Count(text, "(masked)"); got != 2 {
+		t.Errorf("(masked) appears %d times, want 2: %q", got, text)
 	}
 }
 
-func TestLogStartupShowsEffectiveConfig(t *testing.T) {
+// TestPrintStartupIsPlainMultiLineText proves the dump is a readable block, one
+// field per line, with no JSON wrapper around any line (the slog log is a
+// separate stream).
+func TestPrintStartupIsPlainMultiLineText(t *testing.T) {
 	t.Parallel()
 
 	c, err := Load("testdata/minimal.toml", nil)
@@ -58,10 +63,46 @@ func TestLogStartupShowsEffectiveConfig(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 
-	h := testsupport.NewRecordingHandler()
-	c.LogStartup(slog.New(h))
+	var out bytes.Buffer
+	if err := c.PrintStartup(&out); err != nil {
+		t.Fatalf("PrintStartup: %v", err)
+	}
 
-	text := h.Text()
+	text := out.String()
+	if !strings.HasSuffix(text, "\n") {
+		t.Errorf("dump does not end with a newline: %q", text)
+	}
+
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	if len(lines) < 5 {
+		t.Fatalf("dump has %d lines, want a multi-line block: %q", len(lines), text)
+	}
+
+	if !strings.HasPrefix(lines[0], "Velo configuration ") {
+		t.Errorf("first line = %q, want the label header", lines[0])
+	}
+
+	for _, line := range lines {
+		if strings.HasPrefix(line, "{") || strings.Contains(line, `"msg"`) || strings.Contains(line, `"level"`) {
+			t.Errorf("line looks like a JSON log record: %q", line)
+		}
+	}
+}
+
+func TestPrintStartupShowsEffectiveConfig(t *testing.T) {
+	t.Parallel()
+
+	c, err := Load("testdata/minimal.toml", nil)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	var out bytes.Buffer
+	if err := c.PrintStartup(&out); err != nil {
+		t.Fatalf("PrintStartup: %v", err)
+	}
+
+	text := out.String()
 	if !strings.Contains(text, c.DataDir) {
 		t.Errorf("dump missing data_dir %q: %q", c.DataDir, text)
 	}
@@ -70,6 +111,17 @@ func TestLogStartupShowsEffectiveConfig(t *testing.T) {
 	}
 	if strings.Contains(text, "(masked)") {
 		t.Errorf("Config has no secret-named fields, so nothing should be masked: %q", text)
+	}
+}
+
+func TestPrintStartupReportsWriteError(t *testing.T) {
+	t.Parallel()
+
+	want := errors.New("disk full")
+
+	err := dump(failWriter{err: want}, "Test configuration", dumpFixture{})
+	if !errors.Is(err, want) {
+		t.Errorf("dump error = %v, want %v", err, want)
 	}
 }
 

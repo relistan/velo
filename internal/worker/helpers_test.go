@@ -245,15 +245,36 @@ func (h *harness) start() {
 	h.settle()
 }
 
-// settle waits until the worker has reached its wait (one fake-clock waiter).
+// settle waits until the worker loop is parked in wait(). A fake-clock timer
+// alone is not enough: a bounded acquire or redial arms one while the loop is
+// still busy, so settle also waits for the loop's own parked signal. The timer
+// wait comes first so a clock advance that fired the old wait timer is observed
+// before the stale parked state is read.
 func (h *harness) settle() {
 	h.t.Helper()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	done := make(chan struct{})
 
 	go func() {
-		_ = h.clock.BlockUntilContext(context.Background(), 1)
-		close(done)
+		defer close(done)
+
+		if err := h.clock.BlockUntilContext(ctx, 1); err != nil {
+			return
+		}
+
+		w := h.mgr.lookup(h.userID)
+		if w == nil {
+			return
+		}
+
+		select {
+		case <-w.parked():
+		case <-w.done:
+		case <-ctx.Done():
+		}
 	}()
 
 	testsupport.Await(h.t, done, testsupport.DefaultTimeout)

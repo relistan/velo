@@ -403,7 +403,7 @@ func (s *server) draftSender(w http.ResponseWriter, user store.User, settings st
 
 	parsed, err := mail.ParseAddress((&mail.Address{Name: from.Name, Address: from.Addr}).String())
 	if err != nil {
-		s.writeInvalidRequest(w, "Velo can't use this account's address to write mail.")
+		s.writeInvalidRequest(w, "Vélo can't use this account's address to write mail.")
 
 		return compose.Address{}, false
 	}
@@ -640,13 +640,13 @@ func (s *server) writeDraftError(w http.ResponseWriter, r *http.Request, err err
 	case errors.Is(err, worker.ErrDraftUploadInvalid):
 		s.writeInvalidRequest(w, "One of the attachments is not valid. Please attach it again.")
 	case errors.Is(err, compose.ErrNoSender), errors.Is(err, compose.ErrBadSender):
-		s.writeInvalidRequest(w, "Velo can't use this account's address to write mail.")
+		s.writeInvalidRequest(w, "Vélo can't use this account's address to write mail.")
 	case errors.Is(err, compose.ErrBadMessageID):
 		// The handler validates the id first, so this is the worker's own guard
 		// agreeing with the API rather than a client error it can fix.
 		s.writeInvalidRequest(w, "That draft's message id is not valid.")
 	case errors.Is(err, compose.ErrUnmintableID):
-		s.writeInvalidRequest(w, "Velo can't use this account's address to write mail.")
+		s.writeInvalidRequest(w, "Vélo can't use this account's address to write mail.")
 	case isTooLarge(err):
 		limit, actual := tooLargeNumbers(err)
 		writeFailure(w, s.apiLogger(), Failure{

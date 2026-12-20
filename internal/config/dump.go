@@ -2,27 +2,38 @@ package config
 
 import (
 	"fmt"
-	"log/slog"
+	"io"
 	"strings"
 
 	"github.com/relistan/rubberneck"
 )
 
-// LogStartup logs the effective configuration once, at Info, through l.
-// Secret-named fields are masked (P2, SPEC §17). Nothing is written to stdout.
-func (c Config) LogStartup(l *slog.Logger) {
-	dump(l, "Velo configuration", c)
+// PrintStartup writes the effective configuration to w as plain multi-line
+// text, once at startup. Secret-named fields are masked (P2, SPEC §17). The
+// caller passes stdout; the structured slog JSON log stays on stderr, so the
+// block is not split into one JSON record per line. It returns the first write
+// error, if any.
+func (c Config) PrintStartup(w io.Writer) error {
+	return dump(w, "Velo configuration", c)
 }
 
-// dump logs v through l with secret-named fields masked. It is generic over the
+// dump writes v to w with secret-named fields masked. It is generic over the
 // value so its masking can be tested with a synthetic struct.
-func dump(l *slog.Logger, label string, v any) {
+func dump(w io.Writer, label string, v any) error {
+	var firstErr error
+
 	show := func(format string, args ...any) {
-		l.With("component", "config").Info(strings.TrimRight(fmt.Sprintf(format, args...), "\n"))
+		if firstErr != nil {
+			return
+		}
+
+		_, firstErr = fmt.Fprintf(w, format, args...)
 	}
 
-	printer := rubberneck.NewPrinterWithKeyValueMasking(show, mask, rubberneck.NoAddLineFeed)
+	printer := rubberneck.NewPrinterWithKeyValueMasking(show, mask, rubberneck.AddLineFeed)
 	printer.PrintWithLabel(label, v)
+
+	return firstErr
 }
 
 // mask returns "(masked)" for fields whose name looks secret. tls.key is a file

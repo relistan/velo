@@ -1,11 +1,9 @@
 package config
 
 import (
-	"log/slog"
+	"bytes"
 	"strings"
 	"testing"
-
-	"velo/internal/testsupport"
 )
 
 // TestP2NoCredentialCanaryInConfigLog is the standing P2 test for this package
@@ -28,18 +26,20 @@ func TestP2NoCredentialCanaryInConfigLog(t *testing.T) {
 		OrdinaryNote string
 	}
 
-	h := testsupport.NewRecordingHandler()
-	logger := slog.New(h)
+	var out bytes.Buffer
 
-	dump(logger, "P2 configuration", secretShape{
+	err := dump(&out, "P2 configuration", secretShape{
 		User:         "alice@example.com",
 		Password:     passwordCanary,
 		APIToken:     tokenCanary,
 		DataDir:      "/var/lib/velo",
 		OrdinaryNote: "visible",
 	})
+	if err != nil {
+		t.Fatalf("dump: %v", err)
+	}
 
-	text := h.Text()
+	text := out.String()
 	if strings.Contains(text, passwordCanary) {
 		t.Errorf("P2: password canary present in config log: %q", text)
 	}

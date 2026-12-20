@@ -122,7 +122,7 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request) (*http.Req
 		s.deps.Logger.Error("api: load user for session", "error", err)
 		writeFailure(w, s.deps.Logger, Failure{
 			Status: http.StatusInternalServerError, Code: "internal",
-			Message: "Something went wrong on Velo's side.",
+			Message: "Something went wrong on Vélo's side.",
 		})
 
 		return nil, false
@@ -138,7 +138,7 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request) (*http.Req
 		s.deps.Logger.Error("api: start worker", "error", err)
 		writeFailure(w, s.deps.Logger, Failure{
 			Status: http.StatusServiceUnavailable, Code: "syncing",
-			Message: "Velo is still getting your mail ready. Please try again in a moment.",
+			Message: "Vélo is still getting your mail ready. Please try again in a moment.",
 		})
 
 		return nil, false

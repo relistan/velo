@@ -223,6 +223,52 @@ describe("createComposeStore", () => {
     expect(failures).toEqual(["Couldn't discard."]);
   });
 
+  it("reports the delete outcome to onDiscardStart only for a saved draft", async () => {
+    const api = new FakeApi();
+    const outcomes: boolean[] = [];
+    const started: string[] = [];
+    const deps = {
+      api,
+      clock: new FakeClock(),
+      random: new FakeRandom(),
+      onDiscardStart: (key: string) => {
+        started.push(key);
+        return (ok: boolean) => outcomes.push(ok);
+      },
+    };
+
+    const unsaved = createComposeStore({ mode: "new" }, deps);
+    await unsaved.discard();
+    expect(started).toEqual([]);
+
+    const saved = createComposeStore({ mode: "new" }, deps);
+    await saved.save(true);
+    await saved.discard();
+    expect(started).toEqual([saved.draftKey]);
+    await Promise.resolve();
+    expect(outcomes).toEqual([true]);
+  });
+
+  it("settles onDiscardStart with false before reporting a failed discard", async () => {
+    const api = new FakeApi().onDeleteDraftError({ status: 502, code: "discard_failed", message: "Couldn't discard." });
+    const order: string[] = [];
+    const store = createComposeStore(
+      { mode: "new" },
+      {
+        api,
+        clock: new FakeClock(),
+        random: new FakeRandom(),
+        onDiscardStart: () => (ok) => order.push(`settle:${ok}`),
+        onDiscardFailed: () => order.push("failed"),
+      },
+    );
+
+    await store.save(true);
+    await store.discard();
+    await Promise.resolve();
+    expect(order).toEqual(["settle:false", "failed"]);
+  });
+
   it("reuses the server Message-ID across saves", async () => {
     const api = new FakeApi();
     const store = createComposeStore({ mode: "new" }, { api, clock: new FakeClock(), random: new FakeRandom() });

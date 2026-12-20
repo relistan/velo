@@ -25,8 +25,10 @@ func newRedialSession(pool *imapc.Pool, lease *imapc.Lease) *redialSession {
 }
 
 // redial poisons and releases the current lease, then acquires a fresh
-// background connection. On an acquire failure the embedded Session is left at
-// the dead value, so the caller surfaces the error and the next pass redials.
+// background connection. The caller bounds ctx so a stalled dial, login or
+// capability check cannot pin the worker loop indefinitely. On an acquire
+// failure the embedded Session is left at the dead value, so the caller
+// surfaces the error and the next pass redials.
 func (r *redialSession) redial(ctx context.Context) error {
 	if r.lease != nil {
 		r.lease.Poison()

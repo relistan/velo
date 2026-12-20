@@ -69,6 +69,13 @@ export interface ComposeDeps {
   readonly viewport?: ComposeViewport;
   /** onResize remembers a new docked-window size for the session. */
   readonly onResize?: (size: ComposeSize) => void;
+  /**
+   * onDiscardStart runs as a background delete of a saved server draft begins
+   * (never for a draft with no server copy). It returns the settle callback the
+   * delete's outcome is reported to, so the shell can hide the draft's list row
+   * at once and put it back if the delete fails (velo-9fc).
+   */
+  readonly onDiscardStart?: (draftKey: string) => (ok: boolean) => void;
   /** onDiscardFailed reports a failed background draft delete (velo-e1m). */
   readonly onDiscardFailed?: (message: string) => void;
 }
@@ -450,9 +457,16 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       cancelAutosave();
 
       if (identity !== undefined) {
-        void deps.api.deleteDraft(draftKey, identity).catch((err: unknown) => {
-          deps.onDiscardFailed?.(messageOf(err, strings.compose.discardFailed));
-        });
+        const settle = deps.onDiscardStart?.(draftKey);
+        deps.api.deleteDraft(draftKey, identity).then(
+          () => settle?.(true),
+          (err: unknown) => {
+            // Roll the list back before the toast, so the row is already
+            // visible when the failure is announced.
+            settle?.(false);
+            deps.onDiscardFailed?.(messageOf(err, strings.compose.discardFailed));
+          },
+        );
       }
 
       return true;

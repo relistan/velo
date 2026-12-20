@@ -14,6 +14,7 @@ package integration
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -42,6 +43,10 @@ type veloProcess struct {
 	wait    chan error
 	addr    string
 	dataDir string
+
+	// stdout and stderr hold what the child wrote; read them only after wait
+	// has delivered, when exec has finished copying.
+	stdout, stderr *bytes.Buffer
 }
 
 // TestServeWholeProcess brings the binary up, proves the HTTP surface from the
@@ -181,6 +186,26 @@ func TestServeSIGTERM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("child exited with error after SIGTERM: %v", err)
 	}
+
+	// The effective config is plain text on stdout; the JSON log is on stderr
+	// (SPEC §17). Neither stream carries the other's format.
+	out := proc.stdout.String()
+	if !strings.HasPrefix(out, "Velo configuration ") {
+		t.Errorf("stdout does not start with the config block: %q", out)
+	}
+
+	if strings.Contains(out, `"level"`) {
+		t.Errorf("stdout carries JSON log records: %q", out)
+	}
+
+	logs := proc.stderr.String()
+	if !strings.Contains(logs, `"level":"INFO"`) {
+		t.Errorf("stderr carries no JSON log records: %q", logs)
+	}
+
+	if strings.Contains(logs, "Velo configuration") {
+		t.Errorf("stderr carries the config block: %q", logs)
+	}
 }
 
 // startVelo writes a config, starts the binary with a readiness pipe on fd 3,
@@ -226,8 +251,10 @@ func startVeloWith(t *testing.T, bin string, configFor func(dataDir string) stri
 
 	cmd := exec.Command(bin, "-config", configPath)
 	cmd.Dir = dir
-	cmd.Stderr = os.Stderr
-	cmd.Stdout = os.Stdout
+	// Tee into buffers so a test can assert which stream carries what (SPEC §17).
+	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
+	cmd.Stdout = io.MultiWriter(os.Stdout, stdout)
+	cmd.Stderr = io.MultiWriter(os.Stderr, stderr)
 	// A minimal, explicit child environment with VELO_DEV=1 so a plaintext
 	// (security="none") mail endpoint on loopback is accepted (SPEC §4). The
 	// binary is invoked by absolute path and opens the data directory named in
@@ -249,7 +276,7 @@ func startVeloWith(t *testing.T, bin string, configFor func(dataDir string) stri
 		wait <- cmd.Wait()
 	}()
 
-	proc := &veloProcess{cmd: cmd, wait: wait, dataDir: dataDir}
+	proc := &veloProcess{cmd: cmd, wait: wait, dataDir: dataDir, stdout: stdout, stderr: stderr}
 
 	t.Cleanup(func() {
 		if cmd.Process != nil {

@@ -5,7 +5,7 @@
 // Server-authored messages (the §14.1 `message` field) are shown verbatim and
 // are not repeated here: only client-invented wording lives in this catalogue.
 export const strings = {
-  appName: "Velo",
+  appName: "Vélo",
 
   toast: {
     undo: "Undo",
@@ -225,6 +225,7 @@ export const strings = {
     loading: "Loading conversation…",
     error: "Couldn't load this conversation.",
     retry: "Try again",
+    refreshFailed: "Couldn't refresh this conversation. Showing the last version.",
     empty: "This conversation is empty.",
     folderMarker: "In folder",
   },
@@ -306,7 +307,7 @@ export const strings = {
   },
 
   signIn: {
-    title: "Sign in to Velo",
+    title: "Sign in to Vélo",
     usernameLabel: "Email address",
     passwordLabel: "Password",
     rememberLabel: "Stay signed in",
@@ -329,7 +330,7 @@ export const strings = {
 
     // The one client-invented message: shown only when the request never
     // reached Velo, so no server wrote a §14.1 message for it (plan-review 4).
-    unreachable: "Can't reach Velo. Check your connection and try again.",
+    unreachable: "Can't reach Vélo. Check your connection and try again.",
 
     // Validation before any request is sent.
     missingUsername: "Enter your email address.",
@@ -390,10 +391,10 @@ export const strings = {
     signOutOthersFailed: "Couldn't sign out everywhere. Please try again.",
 
     clearCacheHeading: "Clear my cache",
-    clearCache: "Clear Velo's copy of my mail",
-    clearCacheHint: "Velo will re-download your mail the next time you open it. Your mailbox is not affected.",
-    clearCacheConfirm: "Clear Velo's copy of your mail? Velo will re-download it on your next visit.",
-    clearCacheDone: "Velo's copy of your mail was cleared.",
+    clearCache: "Clear Vélo's copy of my mail",
+    clearCacheHint: "Vélo will re-download your mail the next time you open it. Your mailbox is not affected.",
+    clearCacheConfirm: "Clear Vélo's copy of your mail? Vélo will re-download it on your next visit.",
+    clearCacheDone: "Vélo's copy of your mail was cleared.",
     clearCacheFailed: "Couldn't clear the cache. Please try again.",
     confirmButton: "Confirm",
   },

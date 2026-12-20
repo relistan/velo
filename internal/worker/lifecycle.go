@@ -116,6 +116,14 @@ type worker struct {
 	prefetch     *prefetchQueue
 	prefetchWake chan struct{}
 
+	// parkCh is closed while the loop is parked in wait() and replaced with an
+	// open channel when it wakes, guarded by parkMu. A test waits on it to know
+	// the loop is idle: the fake clock's timer count cannot say so, since a
+	// bounded acquire or redial arms a timer too while the loop is busy.
+	parkMu    sync.Mutex
+	parkCh    chan struct{}
+	parkedNow bool
+
 	// syncCheckpoint is the active sync pass's yield hook (velo-39k), set only
 	// while syncPassWith runs on the loop goroutine. Sync calls yieldSync before
 	// each IMAP command so pending user work preempts the pass at command
@@ -203,6 +211,7 @@ func newWorker(cfg Config, p StartParams, cache *store.Cache) *worker {
 		sendNotify:      make(chan struct{}, 1),
 		flushCh:         make(chan flushRequest),
 		prefetchWake:    make(chan struct{}, 1),
+		parkCh:          make(chan struct{}),
 		smtpSet:         p.SMTPPasswordSet,
 	}
 
@@ -587,6 +596,9 @@ func (w *worker) wait(wakeAt time.Time) wake {
 		return wakeTimer
 	}
 
+	w.setParked(true)
+	defer w.setParked(false)
+
 	select {
 	case <-w.ctx.Done():
 		return wakeStop
@@ -605,6 +617,8 @@ func (w *worker) wait(wakeAt time.Time) wake {
 	case <-w.sendNotify:
 		return wakeSend
 	case req := <-w.flushCh:
+		w.setParked(false)
+
 		// A shutdown flush: submit pending sends now, then acknowledge. The loop
 		// is blocked here, so it owns the outbox and no file write races. The
 		// submit runs under the caller's budget, so a silent server cannot hold
@@ -618,6 +632,36 @@ func (w *worker) wait(wakeAt time.Time) wake {
 	}
 }
 
+// setParked records whether the loop is blocked in wait(), swapping parkCh so
+// parked() reports the current state. It is idempotent.
+func (w *worker) setParked(parked bool) {
+	w.parkMu.Lock()
+	defer w.parkMu.Unlock()
+
+	if w.parkedNow == parked {
+		return
+	}
+
+	w.parkedNow = parked
+
+	if parked {
+		close(w.parkCh)
+
+		return
+	}
+
+	w.parkCh = make(chan struct{})
+}
+
+// parked returns a channel that is closed while the loop is parked in wait().
+// Tests use it to synchronise on an idle loop without sleeping.
+func (w *worker) parked() <-chan struct{} {
+	w.parkMu.Lock()
+	defer w.parkMu.Unlock()
+
+	return w.parkCh
+}
+
 // notify emits the optional OnSyncResult hook for a finished sync attempt.
 func (w *worker) notify(err error) {
 	if w.cfg.OnSyncResult != nil {
@@ -629,7 +673,14 @@ func (w *worker) notify(err error) {
 // success, imapc.ErrAuthFailed for a credential refusal (§5.5), and any other
 // error as retryable (transport or a server NO, plan-review note 1).
 func (w *worker) syncOnce(ctx context.Context, pool *imapc.Pool) error {
-	lease, err := pool.Acquire(ctx, imapc.RoleBackground)
+	// The first dial or a redial has no deadline of its own, so bound it: a dead
+	// server must not pin the loop while user work waits in the queue.
+	acquireCtx, cancelAcquire := boundedContext(ctx, w.cfg.Clock, syncRecoveryBudget)
+	lease, err := pool.Acquire(acquireCtx, imapc.RoleBackground)
+	err = budgetError(acquireCtx, "background connect", syncRecoveryBudget, err)
+
+	cancelAcquire()
+
 	if err != nil {
 		return err
 	}
@@ -688,7 +739,12 @@ func (w *worker) armIdle(pool *imapc.Pool) {
 // any failure it releases the lease and leaves IDLE off, so the 30-second poll
 // carries the load. It runs only on the loop goroutine.
 func (w *worker) startIdle(pool *imapc.Pool) {
-	lease, err := pool.Acquire(w.ctx, imapc.RoleIdle)
+	// Bounded like the background acquire: an unresponsive server must not pin
+	// the loop in the dial while user work waits.
+	acquireCtx, cancelAcquire := boundedContext(w.ctx, w.cfg.Clock, syncRecoveryBudget)
+	lease, err := pool.Acquire(acquireCtx, imapc.RoleIdle)
+	cancelAcquire()
+
 	if err != nil {
 		w.log.Warn("worker: idle lane acquire failed", "user_hash", w.hash)
 

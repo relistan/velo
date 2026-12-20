@@ -113,7 +113,9 @@ server (P8).
   `gopkg.in` path is stale). It is used only by `cmd/velo` after the
   config is loaded and defaults are applied, and always with a masking
   function so no password or secret field is ever printed (P2); output
-  goes through `slog`, not stdout directly.
+  is written as plain multi-line text to an injected `io.Writer` (stdout
+  in `cmd/velo`), not through `slog`, so it is not split into one JSON
+  record per line (§4, §17).
 
   Deliberately not taken: a threading library (JWZ is not the algorithm
   in §10), a rate-limit library (§5.4's fixed windows must use the
@@ -129,7 +131,9 @@ server (P8).
 
 One TOML file (`-config`, default `./velo.toml`). Every key can be
 overridden by an environment variable `VELO_<SECTION>_<KEY>`. Defaults are
-chosen so that a config naming only the mail servers works (P8).
+chosen so that a config naming only the mail servers works (P8). At startup
+the effective config is printed once as plain text to stdout, with secret
+fields masked (§17).
 
 Velo is designed to run behind an HTTPS reverse proxy such as nginx
 (P8): the proxy terminates TLS, and Velo listens on plain HTTP on an
@@ -365,7 +369,7 @@ stops that from being used to probe the operator's network:
   80/443.
 - Velo dials the vetted address, not the name, so DNS cannot change the
   answer between check and connect; TLS still verifies the host name.
-- Refusals use one message ("Velo can't connect to that server") so the
+- Refusals use one message ("Vélo can't connect to that server") so the
   guard cannot be used to map which internal hosts exist.
 
 The operator's default servers are trusted and skip the guard, because
@@ -1264,7 +1268,8 @@ Beyond §5, §6 and §13:
   session and opens only that user's `cache.db`; there is no API that
   takes a user id. Image proxy HMACs are scoped to the user. Tests assert
   that one user's ids are unknown to another (§19).
-- **Logging**: `slog` JSON to stdout. Logs carry a short hash of the user
+- **Logging**: `slog` JSON to stderr; stdout carries only the startup
+  config block (§17). Logs carry a short hash of the user
   key, never usernames, passwords, cookies, addresses, subjects or
   message content. IMAP and SMTP protocol traces exist only under
   `VELO_DEV=1` and redact authentication commands even then.
@@ -1276,8 +1281,12 @@ Beyond §5, §6 and §13:
 - **Running**: `velo -config velo.toml`. On first start it creates
   `data_dir`, `velo.db`, and the server secret used to sign image proxy
   URLs. After loading, defaults and `VELO_*` overrides are applied and
-  the effective config is logged once at startup (via `rubberneck`, §3)
-  with all credential and secret fields masked.
+  the effective config is printed once at startup (via `rubberneck`, §3)
+  with all credential and secret fields masked. It is plain multi-line
+  text on stdout, written before the server starts; the structured
+  `slog` JSON logs go to stderr. A log collector that ingests both
+  streams will see the config block as unstructured lines among the JSON
+  records; route stdout separately or ignore it if that matters.
 - **HTTPS**: Velo is designed to terminate TLS at the operator's proxy
   (nginx, Caddy, Apache), which also sets `X-Forwarded-For`; list such
   proxies in `http.trusted_proxies`. Built-in HTTPS (`[tls]`, §4.1)

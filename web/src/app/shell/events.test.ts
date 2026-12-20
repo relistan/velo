@@ -4,7 +4,7 @@ import { FakeClock } from "../../testing/FakeClock";
 import { FakeEventSourceFactory } from "../../testing/FakeEventSource";
 import { FakeNavigation } from "../../testing/FakeNavigation";
 import { createShellStore } from "./store";
-import type { SessionResponse, ThreadDetail, ThreadsResponse } from "../api/types";
+import type { ApiError, SessionResponse, ThreadDetail, ThreadsResponse } from "../api/types";
 
 // The shell store's handling of the §14.3 event stream (020, plan §5). Driven by
 // FakeEventSource and FakeClock: push delivers a frame and returns after the
@@ -124,14 +124,14 @@ describe("shell events", () => {
     const store = newStore(api, nav, events);
 
     await store.start();
-    expect(nav.titleText()).toBe("Inbox (2) – Velo");
+    expect(nav.titleText()).toBe("Inbox (2) – Vélo");
 
     events.last()?.push("counts", { folders: [{ id: 1, total: 40, unread: 9 }] });
 
     const inbox = store.folders.value?.folders.find((f) => f.id === 1);
     expect(inbox?.total).toBe(40);
     expect(inbox?.unread).toBe(9);
-    expect(nav.titleText()).toBe("Inbox (9) – Velo");
+    expect(nav.titleText()).toBe("Inbox (9) – Vélo");
     store.dispose();
   });
 
@@ -227,6 +227,161 @@ describe("shell events", () => {
 
     events.last()?.push("changed", { threads: ["k1"], folders: [] });
     expect(api.calls.filter((c) => c.kind === "thread").length).toBe(before + 1);
+    store.dispose();
+  });
+
+  it("keeps the open conversation on screen while a changed hint revalidates it (velo-0l0)", async () => {
+    // A read-state or sync hint refetches the open thread. Dropping to the
+    // loading state in between unmounts the conversation and loses the reader's
+    // scroll position, so the ready detail must stay put until the answer lands.
+    const api = new FakeApi().onFolders(folders).onThreadDetail("k1", detail("k1"));
+    const nav = new FakeNavigation("/inbox/k1");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    expect(store.detailState.value.kind).toBe("ready");
+
+    const kinds: string[] = [];
+    const stop = store.detailState.subscribe((state) => kinds.push(state.kind));
+    events.last()?.push("changed", { threads: ["k1"], folders: [] });
+    expect(store.detailState.value.kind).toBe("ready");
+    await flush();
+    stop();
+
+    expect(api.threadCalls()).toHaveLength(2);
+    expect(kinds.every((kind) => kind === "ready")).toBe(true);
+    store.dispose();
+  });
+
+  it("keeps the same detail object when the revalidated answer is unchanged (velo-0l0)", async () => {
+    const api = new FakeApi().onFolders(folders).onThreadDetail("k1", detail("k1"));
+    const nav = new FakeNavigation("/inbox/k1");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    const before = store.detailState.value;
+
+    // A structurally equal answer arrives as a fresh object from the network.
+    api.onThreadDetail("k1", JSON.parse(JSON.stringify(detail("k1"))) as ThreadDetail);
+    events.last()?.push("changed", { threads: ["k1"], folders: [] });
+    await flush();
+
+    expect(api.threadCalls()).toHaveLength(2);
+    expect(store.detailState.value).toBe(before);
+    store.dispose();
+  });
+
+  it("replaces the detail in place when the revalidated answer differs (velo-0l0)", async () => {
+    const api = new FakeApi().onFolders(folders).onThreadDetail("k1", detail("k1"));
+    const nav = new FakeNavigation("/inbox/k1");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+
+    api.onThreadDetail("k1", { ...detail("k1"), subject: "renamed" });
+    events.last()?.push("changed", { threads: ["k1"], folders: [] });
+    expect(store.detailState.value.kind).toBe("ready");
+    await flush();
+
+    const state = store.detailState.value;
+    expect(state.kind === "ready" && state.detail.subject).toBe("renamed");
+    store.dispose();
+  });
+
+  it("keeps the ready detail through a failed background revalidation (velo-0l0)", async () => {
+    // A 503 and a dropped connection are transient: the reader keeps the thread
+    // (and their place in it) and gets a toast, not an error screen.
+    const api = new FakeApi().onFolders(folders).onThreadDetail("k1", detail("k1"));
+    const nav = new FakeNavigation("/inbox/k1");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    const before = store.detailState.value;
+    expect(before.kind).toBe("ready");
+
+    api.onThreadDetailError({ status: 503, code: "unavailable", message: "try later" });
+    events.last()?.push("changed", { threads: ["k1"], folders: [] });
+    await flush();
+    expect(store.detailState.value).toBe(before);
+    expect(store.toasts.value).toHaveLength(1);
+
+    api.onThreadDetailError(new TypeError("network down") as unknown as ApiError);
+    events.last()?.push("changed", { threads: ["k1"], folders: [] });
+    await flush();
+    expect(store.detailState.value).toBe(before);
+    expect(api.threadCalls()).toHaveLength(3);
+    store.dispose();
+  });
+
+  it("keeps the ready detail through a background syncing 503 without a toast", async () => {
+    const api = new FakeApi().onFolders(folders).onThreadDetail("k1", detail("k1"));
+    const nav = new FakeNavigation("/inbox/k1");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    const before = store.detailState.value;
+
+    api.onThreadDetailError({ status: 503, code: "syncing", message: "syncing" });
+    events.last()?.push("changed", { threads: ["k1"], folders: [] });
+    await flush();
+
+    expect(store.detailState.value).toBe(before);
+    expect(store.toasts.value).toHaveLength(0);
+    store.dispose();
+  });
+
+  it("replaces the ready detail with an error when a background refetch finds the thread gone", async () => {
+    const api = new FakeApi().onFolders(folders).onThreadDetail("k1", detail("k1"));
+    const nav = new FakeNavigation("/inbox/k1");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+
+    api.onThreadDetailError({ status: 404, code: "not_found", message: "gone" });
+    events.last()?.push("changed", { threads: ["k1"], folders: [] });
+    await flush();
+
+    expect(store.detailState.value.kind).toBe("error");
+    store.dispose();
+  });
+
+  it("signs out when a background refetch answers 401", async () => {
+    const api = new FakeApi().onFolders(folders).onThreadDetail("k1", detail("k1"));
+    const nav = new FakeNavigation("/inbox/k1");
+    const events = new FakeEventSourceFactory();
+    let signedOut = 0;
+    const store = newStore(api, nav, events, new FakeClock(), () => signedOut++);
+
+    await store.start();
+    const before = store.detailState.value;
+
+    api.onThreadDetailError({ status: 401, code: "signed_out", message: "signed out" });
+    events.last()?.push("changed", { threads: ["k1"], folders: [] });
+    await flush();
+
+    expect(signedOut).toBe(1);
+    expect(store.detailState.value).toBe(before);
+    store.dispose();
+  });
+
+  it("shows loading when a different conversation opens, not a stale detail", async () => {
+    const api = new FakeApi().onFolders(folders).onThreadDetail("k1", detail("k1")).onThreadDetail("k2", detail("k2"));
+    const nav = new FakeNavigation("/inbox/k1");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    const open = store.showRoute({ view: "inbox", page: 1, threadKey: "k2" });
+    expect(store.detailState.value.kind).toBe("loading");
+    await open;
+
+    expect(store.detailState.value.kind).toBe("ready");
     store.dispose();
   });
 

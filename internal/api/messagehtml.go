@@ -66,7 +66,7 @@ func errNotFound() htmlError {
 }
 
 func errSyncing() htmlError {
-	return htmlError{http.StatusServiceUnavailable, "syncing", "Velo is still getting your mail ready. Try again in a moment."}
+	return htmlError{http.StatusServiceUnavailable, "syncing", "Vélo is still getting your mail ready. Try again in a moment."}
 }
 
 func errMailServer() htmlError {
@@ -78,7 +78,7 @@ func errTooLarge() htmlError {
 }
 
 func errUnavailable() htmlError {
-	return htmlError{http.StatusInternalServerError, "unavailable", "Something went wrong on Velo's side."}
+	return htmlError{http.StatusInternalServerError, "unavailable", "Something went wrong on Vélo's side."}
 }
 
 func errRateLimited() htmlError {
