@@ -22,6 +22,12 @@ const (
 	defaultWindow    = 200
 )
 
+// syncRecoveryBudget bounds one background reconnect (dial, login and
+// capability check). The dialer has no deadline of its own, so without this a
+// dead server could pin the worker loop and keep queued user work waiting. The
+// go-imap commands themselves are bounded by the library's socket timeouts.
+const syncRecoveryBudget = 30 * time.Second
+
 // syncPass runs one full §9.3 pass on the background lease: reconcile folders
 // (step 1, plus the UIDVALIDITY drop of step 2), resync the already-known
 // messages of each folder (step 3, 022), ingest new headers folder by folder in
@@ -475,7 +481,14 @@ func (w *worker) ingestWindow(ctx context.Context, folder store.CachedFolder, id
 // structure and each message's structure individually. A message whose
 // structure still cannot be parsed is logged (UID, folder, error; never content)
 // and ingested with a nil structure so the pass continues and the cursor moves
-// past it.
+// past it. After the first per-message failure the rest of the window is
+// ingested without structures: every unparseable decode tears the connection
+// down, so retrying each message would turn a broken batch into a reconnect
+// storm (velo-0vp review). Those skipped rows land with no parts and
+// HasAttachment false even when healthy, and sync never backfills them; the
+// body path refetches the structure when the message is opened, so only the
+// list attachment flag (and anything derived from parts) is stale until then.
+// The skip is per window: the next window probes structures again.
 func (w *worker) fetchAndIngestResilient(ctx context.Context, sess imapc.Session, folder store.CachedFolder, idx *storeIndex, start, stop uint32, now time.Time) error {
 	if err := w.recoverSession(ctx, sess, folder); err != nil {
 		return err
@@ -497,6 +510,8 @@ func (w *worker) fetchAndIngestResilient(ctx context.Context, sess imapc.Session
 
 	sort.SliceStable(msgs, func(i, j int) bool { return msgs[i].UID > msgs[j].UID })
 
+	skipStructures := false
+
 	for _, msg := range msgs {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -504,21 +519,32 @@ func (w *worker) fetchAndIngestResilient(ctx context.Context, sess imapc.Session
 
 		w.yieldSync()
 
-		body, berr := w.fetchOneStructure(ctx, sess, folder, msg.UID)
-		if berr != nil {
-			if !errors.Is(berr, imapc.ErrMalformedResponse) {
-				if errors.Is(berr, imapc.ErrFolderNotFound) {
-					return nil
+		var body *imapc.BodyStructure
+
+		if !skipStructures {
+			var berr error
+
+			body, berr = w.fetchOneStructure(ctx, sess, folder, msg.UID)
+			if berr != nil {
+				if !errors.Is(berr, imapc.ErrMalformedResponse) {
+					if errors.Is(berr, imapc.ErrFolderNotFound) {
+						return nil
+					}
+
+					return berr
 				}
 
-				return berr
-			}
+				w.log.Warn("worker: body structure unparseable", "user_hash", w.hash,
+					"folder", folder.Name, "uid", uint32(msg.UID), "error", berr)
 
-			w.log.Warn("worker: body structure unparseable", "user_hash", w.hash,
-				"folder", folder.Name, "uid", uint32(msg.UID), "error", berr)
+				// The malformed decode tore the connection down. Recover once,
+				// then ingest the rest without structures so a batch of broken
+				// messages cannot cause a reconnect per message.
+				if rerr := w.recoverSession(ctx, sess, folder); rerr != nil {
+					return rerr
+				}
 
-			if rerr := w.recoverSession(ctx, sess, folder); rerr != nil {
-				return rerr
+				skipStructures = true
 			}
 		}
 
@@ -558,7 +584,16 @@ func (w *worker) recoverSession(ctx context.Context, sess imapc.Session, folder 
 		return imapc.ErrMalformedResponse
 	}
 
-	if err := r.redial(ctx); err != nil {
+	// Yield before reconnecting so user work queued when the server tore the
+	// connection down runs first (velo-0vp).
+	w.yieldSync()
+
+	redialCtx, cancelRedial := boundedContext(ctx, w.cfg.Clock, syncRecoveryBudget)
+	err := budgetError(redialCtx, "reconnect", syncRecoveryBudget, r.redial(redialCtx))
+
+	cancelRedial()
+
+	if err != nil {
 		return err
 	}
 

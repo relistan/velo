@@ -3,11 +3,15 @@ package worker
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"velo/internal/imapc"
 	"velo/internal/store"
+	"velo/internal/testsupport"
 )
 
 // rawMessage builds a small RFC 5322 message with the headers ingest reads:
@@ -856,39 +860,79 @@ func TestSyncVanishedFolderThenRelistedKeepsCounters(t *testing.T) {
 	}
 }
 
+// isBulkStructureFetch reports whether uids is a multi-message range rather
+// than one per-message structure fetch.
+func isBulkStructureFetch(uids imapc.UIDSet) bool {
+	return len(uids) != 1 || uids[0].Start != uids[0].Stop
+}
+
 // malformedStructureSession simulates a server whose bulk BODYSTRUCTURE exceeds
-// go-imap's parser on one message: the bulk fetch fails as a malformed response,
-// and the per-message structure fetch for malformedUID fails the same way. It
-// implements redial so the worker's recovery path is exercised.
+// go-imap's parser: the bulk fetch fails as a malformed response, and the
+// per-message structure fetch for any UID in malformedUIDs fails the same way.
+// It implements redial so the worker's recovery path is exercised.
 type malformedStructureSession struct {
 	imapc.Session
-	malformedUID uint32
-	bulkFailed   bool
-	redials      int
-	structCalls  int
+	malformedUIDs map[uint32]struct{}
+	bulkFailed    bool
+	// failEveryBulk fails each bulk structure fetch, not just the first, so a
+	// multi-window pass takes the resilient path in every window.
+	failEveryBulk bool
+	redials       int
+	structCalls   int
+	// singleCalls records each per-message BODYSTRUCTURE UID, in call order.
+	singleCalls []uint32
+
+	// redialErr makes the recovery redial fail; redialFn, when set, lets a
+	// test hold the redial and observe its context deadline.
+	redialErr     error
+	redialFn      func(context.Context) error
+	redialStarted chan struct{}
+	startedOnce   sync.Once
 }
 
 // redial replaces the dead connection in production; here it records the swap.
-func (s *malformedStructureSession) redial(_ context.Context) error {
+func (s *malformedStructureSession) redial(ctx context.Context) error {
 	s.redials++
 
-	return nil
+	if s.redialStarted != nil {
+		s.startedOnce.Do(func() { close(s.redialStarted) })
+	}
+
+	if s.redialFn != nil {
+		return s.redialFn(ctx)
+	}
+
+	return s.redialErr
 }
 
-// Fetch fails a bulk structure fetch once and the malformed UID's per-message
-// structure fetch; everything else delegates to the fake server.
+func (s *malformedStructureSession) malformed(uid imapc.UID) bool {
+	_, ok := s.malformedUIDs[uint32(uid)]
+
+	return ok
+}
+
+// Fetch fails a bulk structure fetch once and the per-message structure fetches
+// for malformed UIDs; everything else delegates to the fake server.
 func (s *malformedStructureSession) Fetch(ctx context.Context, uids imapc.UIDSet, opts *imapc.FetchOptions) ([]imapc.Message, error) {
 	if opts != nil && opts.BodyStructure {
 		s.structCalls++
 
-		if !s.bulkFailed && len(uids) > 1 {
-			s.bulkFailed = true
+		if isBulkStructureFetch(uids) {
+			if !s.bulkFailed || s.failEveryBulk {
+				s.bulkFailed = true
 
-			return nil, imapc.ErrMalformedResponse
+				return nil, imapc.ErrMalformedResponse
+			}
+
+			return s.Session.Fetch(ctx, uids, opts)
 		}
 
-		if uids.Contains(imapc.UID(s.malformedUID)) {
-			return nil, imapc.ErrMalformedResponse
+		if len(uids) == 1 {
+			s.singleCalls = append(s.singleCalls, uint32(uids[0].Start))
+
+			if s.malformed(uids[0].Start) {
+				return nil, imapc.ErrMalformedResponse
+			}
 		}
 	}
 
@@ -905,11 +949,16 @@ func TestSyncFallsBackWhenBodyStructureIsMalformed(t *testing.T) {
 
 	h := newHarness(t)
 	h.mail.SeedFolder("INBOX")
-	h.mail.Append("INBOX", rawMessage("<good@test>", "Good subject", "", ""))
+	// The newest message is healthy, so its structure is fetched before the
+	// older malformed one fails and the window stops probing structures.
 	h.mail.Append("INBOX", rawMessage("<bad@test>", "Secret subject", "", ""))
+	h.mail.Append("INBOX", rawMessage("<good@test>", "Good subject", "", ""))
 
 	w := mustWorker(t, h)
-	sess := &malformedStructureSession{Session: openSession(t, h), malformedUID: 2}
+	sess := &malformedStructureSession{
+		Session:       openSession(t, h),
+		malformedUIDs: map[uint32]struct{}{1: {}},
+	}
 
 	if err := w.syncPass(t.Context(), sess); err != nil {
 		t.Fatalf("syncPass with malformed structure = %v, want nil", err)
@@ -928,7 +977,594 @@ func TestSyncFallsBackWhenBodyStructureIsMalformed(t *testing.T) {
 		t.Errorf("log leaked message content: %s", h.handler.Text())
 	}
 
-	if !h.handler.Contains("body structure unparseable") || !h.handler.Contains("uid=2") {
+	if !h.handler.Contains("body structure unparseable") || !h.handler.Contains("uid=1") {
 		t.Errorf("malformed structure was not logged with its uid: %s", h.handler.Text())
+	}
+}
+
+// TestSyncStopsProbingAfterMalformedStructure proves a window with several
+// unparseable per-message BODYSTRUCTUREs reconnects only once after the first
+// one instead of redialling for every message (velo-0vp review). The remaining
+// messages are ingested without structures and the cursor still advances.
+func TestSyncStopsProbingAfterMalformedStructure(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX")
+	h.mail.Append("INBOX", rawMessage("<ok@test>", "OK", "", ""))
+	h.mail.Append("INBOX", rawMessage("<bad1@test>", "Bad one", "", ""))
+	h.mail.Append("INBOX", rawMessage("<bad2@test>", "Bad two", "", ""))
+
+	w := mustWorker(t, h)
+	sess := &malformedStructureSession{
+		Session:       openSession(t, h),
+		malformedUIDs: map[uint32]struct{}{2: {}, 3: {}},
+	}
+
+	if err := w.syncPass(t.Context(), sess); err != nil {
+		t.Fatalf("syncPass with malformed structures = %v, want nil", err)
+	}
+
+	if msgs := h.cacheMessages("INBOX"); len(msgs) != 3 {
+		t.Fatalf("cached %d messages, want 3", len(msgs))
+	}
+
+	// One redial for the bulk failure, one for the first per-message failure.
+	if sess.redials != 2 {
+		t.Errorf("redials = %d, want 2 (no reconnect per malformed message)", sess.redials)
+	}
+
+	// Newest-first: UID 3 is the first structure fetched; after it fails the
+	// remaining messages skip their structure fetches.
+	if !slices.Equal(sess.singleCalls, []uint32{3}) {
+		t.Errorf("per-message structure fetches = %v, want [3]", sess.singleCalls)
+	}
+}
+
+// TestSyncSurfacesRedialError proves a failed reconnect aborts the pass with
+// that error rather than swallowing it or continuing on the dead session
+// (velo-0vp review).
+func TestSyncSurfacesRedialError(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX")
+	// Two messages make the initial header fetch a multi-UID range, so the fake
+	// can fail its bulk BODYSTRUCTURE decode and enter the recovery path.
+	h.mail.Append("INBOX", rawMessage("<redial-a@test>", "Redial A", "", ""))
+	h.mail.Append("INBOX", rawMessage("<redial-b@test>", "Redial B", "", ""))
+
+	w := mustWorker(t, h)
+	redialErr := errors.New("redial refused")
+	sess := &malformedStructureSession{
+		Session:       openSession(t, h),
+		malformedUIDs: map[uint32]struct{}{},
+		redialErr:     redialErr,
+	}
+
+	err := w.syncPass(t.Context(), sess)
+	if !errors.Is(err, redialErr) {
+		t.Fatalf("syncPass = %v, want redial error", err)
+	}
+
+	if sess.redials != 1 {
+		t.Errorf("redials = %d, want 1", sess.redials)
+	}
+
+	if msgs := h.cacheMessages("INBOX"); len(msgs) != 0 {
+		t.Errorf("cached %d messages after a failed redial, want 0", len(msgs))
+	}
+}
+
+// TestSyncRedialIsBounded proves the recovery reconnect runs under a budget on
+// the injected clock, so a stalled dial or login cannot pin the worker loop and
+// keep queued user work waiting forever (velo-0vp review).
+func TestSyncRedialIsBounded(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX")
+	h.mail.Append("INBOX", rawMessage("<redial-timeout-a@test>", "Timeout A", "", ""))
+	h.mail.Append("INBOX", rawMessage("<redial-timeout-b@test>", "Timeout B", "", ""))
+
+	w := mustWorker(t, h)
+	redialStarted := make(chan struct{})
+	sess := &malformedStructureSession{
+		Session:       openSession(t, h),
+		malformedUIDs: map[uint32]struct{}{},
+		redialStarted: redialStarted,
+		redialFn: func(ctx context.Context) error {
+			<-ctx.Done()
+
+			return ctx.Err()
+		},
+	}
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- w.syncPass(context.Background(), sess)
+	}()
+
+	// Wait for the recovery redial to arm its timer, then spend the budget on
+	// the fake clock. No sleep: the fake clock fires the timer synchronously.
+	testsupport.Await(t, redialStarted, testsupport.DefaultTimeout)
+	h.clock.Advance(syncRecoveryBudget + time.Second)
+
+	err := testsupport.Await(t, done, testsupport.DefaultTimeout)
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		t.Fatalf("syncPass = %v, want a budget timeout (DeadlineExceeded, not Canceled)", err)
+	}
+}
+
+// TestSyncRedialParentCancelReturnsPromptly proves a shutdown cancel during the
+// recovery reconnect ends the pass at once with a bare cancel, not a budget
+// timeout, and without advancing the clock (velo-0vp review).
+func TestSyncRedialParentCancelReturnsPromptly(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX")
+	h.mail.Append("INBOX", rawMessage("<redial-cancel-a@test>", "Cancel A", "", ""))
+	h.mail.Append("INBOX", rawMessage("<redial-cancel-b@test>", "Cancel B", "", ""))
+
+	w := mustWorker(t, h)
+	redialStarted := make(chan struct{})
+	sess := &malformedStructureSession{
+		Session:       openSession(t, h),
+		malformedUIDs: map[uint32]struct{}{},
+		redialStarted: redialStarted,
+		redialFn: func(ctx context.Context) error {
+			<-ctx.Done()
+
+			return ctx.Err()
+		},
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- w.syncPass(ctx, sess)
+	}()
+
+	testsupport.Await(t, redialStarted, testsupport.DefaultTimeout)
+	cancel()
+
+	err := testsupport.Await(t, done, testsupport.DefaultTimeout)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("syncPass = %v, want a bare context.Canceled (not a budget timeout)", err)
+	}
+}
+
+// TestSyncSkippedStructuresAreIngestedWithoutBody pins the velo-0vp tradeoff:
+// after a window's first unparseable per-message structure, the window's
+// remaining messages are ingested without structures (HasAttachment false, no
+// parts) rather than reconnecting for each one. The skip resets with the next
+// window, which probes structures again. A skipped row's body structure is only
+// fetched when the message is opened, so the list attachment flag is wrong
+// until then.
+func TestSyncSkippedStructuresAreIngestedWithoutBody(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX")
+
+	const total = 6
+	for i := 1; i <= total; i++ {
+		id := "<skip" + string(rune('0'+i)) + "@test>"
+		h.mail.Append("INBOX", rawWithAttachment(id, "Skip "+string(rune('0'+i))))
+	}
+
+	w := mustWorker(t, h)
+	w.window = 3
+	w.inboxWindow = 3
+
+	// Windows are UIDs 4-6 then 1-3, newest first. UID 5 fails in the first
+	// window (skipping 4) and UID 2 in the second (skipping 1).
+	sess := &malformedStructureSession{
+		Session:       openSession(t, h),
+		malformedUIDs: map[uint32]struct{}{5: {}, 2: {}},
+		failEveryBulk: true,
+	}
+
+	if err := w.syncPass(t.Context(), sess); err != nil {
+		t.Fatalf("syncPass = %v, want nil", err)
+	}
+
+	// UIDs 4 and 1 were skipped, so structures were probed in each window.
+	if !slices.Equal(sess.singleCalls, []uint32{6, 5, 3, 2}) {
+		t.Errorf("per-message structure fetches = %v, want [6 5 3 2]", sess.singleCalls)
+	}
+
+	// Each window recovers once for the bulk failure and once for its first
+	// per-message failure.
+	if sess.redials != 4 {
+		t.Errorf("redials = %d, want 4", sess.redials)
+	}
+
+	if cursor := h.cacheCursor("INBOX"); cursor != 1 {
+		t.Errorf("oldest_synced_uid = %d, want 1 (every window ingested)", cursor)
+	}
+
+	wantAttachment := map[uint32]bool{6: true, 5: false, 4: false, 3: true, 2: false, 1: false}
+
+	msgs := h.cacheMessages("INBOX")
+	if len(msgs) != total {
+		t.Fatalf("cached %d messages, want %d", len(msgs), total)
+	}
+
+	for _, m := range msgs {
+		want, ok := wantAttachment[m.UID]
+		if !ok {
+			t.Fatalf("unexpected cached UID %d", m.UID)
+		}
+
+		if m.HasAttachment != want {
+			t.Errorf("UID %d HasAttachment = %v, want %v", m.UID, m.HasAttachment, want)
+		}
+	}
+}
+
+// preemptingStructureSession fails the first bulk BODYSTRUCTURE fetch (as the
+// malformed server does) and, when malformedUID is set, that message's
+// per-message structure fetch too. It queues a send at the selected failure so
+// the test can observe whether the worker yields before redialling (velo-0vp).
+type preemptingStructureSession struct {
+	imapc.Session
+	t      *testing.T
+	worker *worker
+	send   *Job
+
+	malformedUID    uint32
+	enqueueOnBulk   bool
+	enqueueOnSingle bool
+	bulkFailed      bool
+	enqueued        bool
+	enqueueFailed   bool
+	onRedial        func(int)
+	redials         int
+}
+
+func (s *preemptingStructureSession) Fetch(ctx context.Context, uids imapc.UIDSet, opts *imapc.FetchOptions) ([]imapc.Message, error) {
+	if opts != nil && opts.BodyStructure {
+		bulk := isBulkStructureFetch(uids)
+
+		if bulk && !s.bulkFailed {
+			s.bulkFailed = true
+
+			if s.enqueueOnBulk {
+				s.enqueueSend()
+			}
+
+			return nil, imapc.ErrMalformedResponse
+		}
+
+		if !bulk && s.malformedUID != 0 && uids.Contains(imapc.UID(s.malformedUID)) {
+			if s.enqueueOnSingle {
+				s.enqueueSend()
+			}
+
+			return nil, imapc.ErrMalformedResponse
+		}
+	}
+
+	return s.Session.Fetch(ctx, uids, opts)
+}
+
+func (s *preemptingStructureSession) enqueueSend() {
+	if s.enqueued {
+		return
+	}
+
+	s.enqueued = true
+
+	if !s.worker.enqueue(s.send) {
+		s.enqueueFailed = true
+		s.t.Errorf("worker enqueue during sync returned false")
+	}
+}
+
+func (s *preemptingStructureSession) redial(_ context.Context) error {
+	s.redials++
+
+	if s.onRedial != nil {
+		s.onRedial(s.redials)
+	}
+
+	return nil
+}
+
+// TestSyncPreemptsQueuedSendBeforeMalformedRedial proves a send queued while a
+// malformed BODYSTRUCTURE tears the background connection down runs before the
+// worker redials it (velo-0vp). The bulk failure and the per-message failure are
+// both covered: with the yield in recoverSession removed, the queued send's
+// Drafts APPEND is missing at the next redial.
+func TestSyncPreemptsQueuedSendBeforeMalformedRedial(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name               string
+		enqueueOnBulk      bool
+		enqueueOnSingle    bool
+		malformedUID       uint32
+		wantDraftsAtRedial []int
+	}{
+		{
+			name:               "bulk fetch malformed",
+			enqueueOnBulk:      true,
+			wantDraftsAtRedial: []int{1},
+		},
+		{
+			name:               "per-message structure malformed",
+			enqueueOnSingle:    true,
+			malformedUID:       2,
+			wantDraftsAtRedial: []int{0, 1},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			h.mail.SeedFolder("INBOX")
+			h.mail.SeedFolder("Drafts", "\\Drafts")
+			h.roles.set(h.userID, map[string]string{store.RoleDrafts: "Drafts"})
+
+			w := mustWorker(t, h)
+			w.pool = imapc.NewPool(h.mail, h.params().IMAP, "[REDACTED_EMAIL]", "canary-password")
+			t.Cleanup(func() { _ = w.pool.Close() })
+
+			// First pass populates the folder cache, including the Drafts role.
+			if err := w.syncPass(t.Context(), openSession(t, h)); err != nil {
+				t.Fatalf("initial syncPass: %v", err)
+			}
+
+			h.mail.Append("INBOX", rawMessage("<first@test>", "First", "", ""))
+			h.mail.Append("INBOX", rawMessage("<second@test>", "Second", "", ""))
+
+			job := NewSendJob(&DraftSave{Key: "k1", Message: sendDraftMessage(), Full: true}, time.Hour)
+
+			var draftsAtRedial []int
+			sess := &preemptingStructureSession{
+				Session:         openSession(t, h),
+				t:               t,
+				worker:          w,
+				send:            job,
+				malformedUID:    tc.malformedUID,
+				enqueueOnBulk:   tc.enqueueOnBulk,
+				enqueueOnSingle: tc.enqueueOnSingle,
+				onRedial: func(int) {
+					draftsAtRedial = append(draftsAtRedial, len(serverDrafts(t, h)))
+				},
+			}
+
+			if err := w.syncPassWith(t.Context(), sess, w.drainJobsDuringSync); err != nil {
+				t.Fatalf("syncPassWith: %v", err)
+			}
+
+			if sess.enqueueFailed {
+				t.Fatal("failed to enqueue the send during sync")
+			}
+
+			if !slices.Equal(draftsAtRedial, tc.wantDraftsAtRedial) {
+				t.Fatalf("Drafts count at redial = %v, want %v (send must finish before redial)",
+					draftsAtRedial, tc.wantDraftsAtRedial)
+			}
+
+			res := testsupport.Await(t, job.result, testsupport.DefaultTimeout)
+			if res.Err != nil {
+				t.Fatalf("queued send error = %v", res.Err)
+			}
+
+			if res.Send == nil {
+				t.Fatal("queued send returned no result")
+			}
+
+			if msgs := h.cacheMessages("INBOX"); len(msgs) != 2 {
+				t.Fatalf("cached %d INBOX messages, want 2", len(msgs))
+			}
+		})
+	}
+}
+
+// blockingOpener models a dead server: Open blocks until its context ends, as a
+// dial with no timeout of its own would, and returns that context's error.
+type blockingOpener struct {
+	started chan struct{}
+	once    sync.Once
+}
+
+func (o *blockingOpener) Open(ctx context.Context, _ imapc.Config) (imapc.Session, error) {
+	o.once.Do(func() { close(o.started) })
+
+	<-ctx.Done()
+
+	return nil, ctx.Err()
+}
+
+// newBlockedPool is a pool over a blockingOpener, closed with the test.
+func newBlockedPool(t *testing.T, h *harness) (*imapc.Pool, *blockingOpener) {
+	t.Helper()
+
+	opener := &blockingOpener{started: make(chan struct{})}
+	user, pass := h.mail.Credentials()
+	pool := imapc.NewPool(opener, h.params().IMAP, user, pass)
+
+	t.Cleanup(func() { _ = pool.Close() })
+
+	return pool, opener
+}
+
+// TestSyncOnceAcquireIsBounded proves a dead server cannot pin the worker loop
+// in the background dial: the acquire runs under the recovery budget on the
+// injected clock and fails as a budget timeout, while a shutdown cancel stays a
+// bare cancel (velo-0vp review).
+func TestSyncOnceAcquireIsBounded(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		spendBudget bool
+		wantTimeout bool
+	}{
+		{name: "budget elapses", spendBudget: true, wantTimeout: true},
+		{name: "parent cancelled", spendBudget: false, wantTimeout: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			w := mustWorker(t, h)
+			pool, opener := newBlockedPool(t, h)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			done := make(chan error, 1)
+
+			go func() {
+				done <- w.syncOnce(ctx, pool)
+			}()
+
+			// The budget timer is armed before the dial starts, so once the
+			// opener is blocked the fake clock can fire it synchronously.
+			testsupport.Await(t, opener.started, testsupport.DefaultTimeout)
+
+			if tc.spendBudget {
+				h.clock.Advance(syncRecoveryBudget + time.Second)
+			} else {
+				cancel()
+			}
+
+			err := testsupport.Await(t, done, testsupport.DefaultTimeout)
+
+			if tc.wantTimeout {
+				if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+					t.Fatalf("syncOnce = %v, want a budget timeout (DeadlineExceeded, not Canceled)", err)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("syncOnce = %v, want a bare context.Canceled", err)
+			}
+		})
+	}
+}
+
+// TestStartIdleAcquireIsBounded proves the IDLE lane's dial is bounded like the
+// background one, so a dead server cannot pin the loop right after a successful
+// pass. A timed-out start leaves IDLE off and the poll carries the load.
+func TestStartIdleAcquireIsBounded(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	w := mustWorker(t, h)
+	pool, opener := newBlockedPool(t, h)
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		w.startIdle(pool)
+	}()
+
+	testsupport.Await(t, opener.started, testsupport.DefaultTimeout)
+	h.clock.Advance(syncRecoveryBudget + time.Second)
+	testsupport.Await(t, done, testsupport.DefaultTimeout)
+
+	if w.idleLease != nil || w.idleHandle != nil {
+		t.Error("idle lane started despite the failed acquire")
+	}
+
+	if !h.handler.Contains("idle lane acquire failed") {
+		t.Errorf("failed idle acquire was not logged: %s", h.handler.Text())
+	}
+}
+
+// redialFailingOpener opens the first connection as a malformedStructureSession
+// over the fake server (so the pass needs a reconnect) and refuses every later
+// dial, as a server that dropped off the network would.
+type redialFailingOpener struct {
+	inner   imapc.Opener
+	dialErr error
+
+	mu    sync.Mutex
+	opens int
+}
+
+func (o *redialFailingOpener) Open(ctx context.Context, cfg imapc.Config) (imapc.Session, error) {
+	o.mu.Lock()
+	o.opens++
+	n := o.opens
+	o.mu.Unlock()
+
+	if n > 1 {
+		return nil, o.dialErr
+	}
+
+	sess, err := o.inner.Open(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	return &malformedStructureSession{Session: sess, malformedUIDs: map[uint32]struct{}{}}, nil
+}
+
+// TestSyncOnceFailedRedialLeavesLaneUsable drives the real redialSession through
+// the pool: a reconnect that cannot dial leaves the lease nil, the pass error
+// reaches the caller, and syncOnce neither double-releases the lane nor
+// poisons a nil lease. The lane must be free for the next acquire afterwards
+// (velo-0vp review).
+func TestSyncOnceFailedRedialLeavesLaneUsable(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX")
+	// Two messages make the first header fetch a multi-UID range, which the
+	// session fails as a malformed bulk decode and so forces a reconnect.
+	h.mail.Append("INBOX", rawMessage("<lane-a@test>", "Lane A", "", ""))
+	h.mail.Append("INBOX", rawMessage("<lane-b@test>", "Lane B", "", ""))
+
+	dialErr := errors.New("dial refused")
+	opener := &redialFailingOpener{inner: h.mail, dialErr: dialErr}
+
+	user, pass := h.mail.Credentials()
+	pool := imapc.NewPool(opener, h.params().IMAP, user, pass)
+
+	t.Cleanup(func() { _ = pool.Close() })
+
+	w := mustWorker(t, h)
+
+	err := w.syncOnce(t.Context(), pool)
+	if !errors.Is(err, dialErr) {
+		t.Fatalf("syncOnce = %v, want the redial dial error", err)
+	}
+
+	// The lane mutex is held until Release. A leaked lease would block this
+	// acquire; it also proves the failed-redial path released exactly once.
+	acquired := make(chan error, 1)
+
+	go func() {
+		lease, aerr := pool.Acquire(t.Context(), imapc.RoleBackground)
+		if lease != nil {
+			lease.Release()
+		}
+
+		acquired <- aerr
+	}()
+
+	// The next dial is the third and is refused by the opener, but it must be
+	// attempted: an error here (not a hang) shows the lane was free.
+	if aerr := testsupport.Await(t, acquired, testsupport.DefaultTimeout); !errors.Is(aerr, dialErr) {
+		t.Fatalf("follow-up Acquire = %v, want the dial error from a free lane", aerr)
 	}
 }

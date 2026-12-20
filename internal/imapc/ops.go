@@ -8,9 +8,11 @@ import (
 )
 
 // This file implements Session's real operations as thin translations over
-// go-imap. Each method checks ctx up front (go-imap commands carry no context;
-// the pool supplies deadlines through ctx, plan §2.2) and maps library errors
-// to Velo sentinels through mapError.
+// go-imap. Each method checks ctx up front and maps library errors to Velo
+// sentinels through mapError. go-imap commands do not take a context once
+// written, so an in-flight command is bounded by the library's socket timeouts
+// (30 s response, 5 min literal); callers use ctx to avoid starting commands
+// and to bound dialing and login.
 
 // List returns the mailboxes matching opts.
 func (c *conn) List(ctx context.Context, opts *ListOptions) ([]Folder, error) {
