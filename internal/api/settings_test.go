@@ -44,7 +44,7 @@ func TestSettingsGetShape(t *testing.T) {
 	}
 
 	assertJSONKeys(t, rec.Body.Bytes(), map[string]bool{
-		"signature": true, "senderName": true, "conversationView": true, "density": true,
+		"signature": true, "senderName": true, "senderAddress": true, "conversationView": true, "density": true,
 		"pageSize": true, "undoSendSeconds": true, "images": true, "theme": true, "shortcuts": true,
 	})
 }
@@ -114,14 +114,17 @@ func TestSettingsPatchInvalid(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]string{
-		"empty":          `{}`,
-		"bad density":    `{"density":"roomy"}`,
-		"bad page size":  `{"pageSize":42}`,
-		"bad undo send":  `{"undoSendSeconds":7}`,
-		"bad theme":      `{"theme":"sepia"}`,
-		"bad images":     `{"images":"never"}`,
-		"malformed json": `{`,
-		"unknown only":   `{"madeUpField":true}`,
+		"empty":                              `{}`,
+		"bad density":                        `{"density":"roomy"}`,
+		"bad page size":                      `{"pageSize":42}`,
+		"bad undo send":                      `{"undoSendSeconds":7}`,
+		"bad theme":                          `{"theme":"sepia"}`,
+		"bad images":                         `{"images":"never"}`,
+		"malformed json":                     `{`,
+		"unknown only":                       `{"madeUpField":true}`,
+		"sender address with a display name": `{"senderAddress":"Ann Lee <ann@relay.example.test>"}`,
+		"sender address not a mailbox":       `{"senderAddress":"ann"}`,
+		"sender address list":                `{"senderAddress":"a@relay.example.test, b@relay.example.test"}`,
 	}
 
 	for name, body := range tests {
@@ -235,4 +238,74 @@ func TestSettingsGolden(t *testing.T) {
 
 	autogold.ExpectFile(t, autogold.Raw(string(out)+"\n"),
 		autogold.Dir("../../testdata/api"), autogold.Name("settings_patch"))
+}
+
+// TestSettingsPatchSenderAddress proves the sending address is set, trimmed,
+// echoed and persisted by PATCH, leaves the other settings alone, and is cleared
+// by an empty string (send as the IMAP login).
+func TestSettingsPatchSenderAddress(t *testing.T) {
+	t.Parallel()
+
+	settings := store.DefaultSettings()
+	settings.Signature = "keep me"
+
+	accounts := &fakeAccounts{settings: settings, paths: store.NewPaths(t.TempDir())}
+	h, _ := newAPITestServer(t, accounts, nil)
+
+	rec := authedRequest(t, h, http.MethodPatch, "/api/settings",
+		`{"senderAddress":"  ann@relay.example.test "}`, mutationHeaders())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	var got userSettingsJSON
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	if got.SenderAddress != "ann@relay.example.test" {
+		t.Errorf("echoed sender address = %q, want the trimmed address", got.SenderAddress)
+	}
+
+	if accounts.settings.SenderAddress != "ann@relay.example.test" || accounts.settings.Signature != "keep me" {
+		t.Errorf("stored settings = %+v, want the address set and the signature kept", accounts.settings)
+	}
+
+	rec = authedRequest(t, h, http.MethodPatch, "/api/settings", `{"senderAddress":""}`, mutationHeaders())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	if accounts.settings.SenderAddress != "" {
+		t.Errorf("sender address = %q after clearing, want empty", accounts.settings.SenderAddress)
+	}
+}
+
+// TestSettingsPatchInvalidSenderAddressMessage proves a bad sending address is
+// refused with a message that names the field and does not echo the input, and
+// that nothing is saved.
+func TestSettingsPatchInvalidSenderAddressMessage(t *testing.T) {
+	t.Parallel()
+
+	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
+	h, _ := newAPITestServer(t, accounts, nil)
+
+	rec := authedRequest(t, h, http.MethodPatch, "/api/settings",
+		`{"senderAddress":"not an address"}`, mutationHeaders())
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	var env errorEnvelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	if !strings.Contains(env.Error.Message, "sending address") || strings.Contains(env.Error.Message, "not an address") {
+		t.Errorf("message = %q, want it to name the sending address without echoing it", env.Error.Message)
+	}
+
+	if accounts.settings.SenderAddress != "" {
+		t.Errorf("sender address = %q, want nothing saved", accounts.settings.SenderAddress)
+	}
 }
