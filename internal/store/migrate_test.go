@@ -254,3 +254,69 @@ func TestMigrationV4BackfillsSMTPUsername(t *testing.T) {
 		t.Errorf("smtp_secret = %q, want it untouched", smtp)
 	}
 }
+
+// TestMigrationV5BackfillsSenderAddress proves an existing v4 database with a
+// settings row migrates to v5, the row survives and its sending address
+// backfills to empty ("send as the IMAP login", SPEC §5.6).
+func TestMigrationV5BackfillsSenderAddress(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	steps := migrations()
+	if len(steps) < 5 || steps[3].version != 4 || steps[4].version != 5 {
+		t.Fatalf("migration steps = %v, want v4 then v5", steps)
+	}
+
+	// Build a v4 database: only the first four steps have run.
+	v := openTestStoreSteps(t, steps[:4])
+
+	if version, err := currentVersion(ctx, v.db); err != nil || version != 4 {
+		t.Fatalf("pre-migration version = %d (%v), want 4", version, err)
+	}
+
+	// Insert the user with the v4 column set: UpsertUser reads columns a later
+	// migration adds, so it cannot run on a database this old.
+	res, err := v.db.ExecContext(ctx, `
+		INSERT INTO users (key_hash, imap_host, imap_port, username, created_at)
+		VALUES (?, ?, ?, ?, ?)`, "v4-user-hash", "imap.example.com", 993, "ann", testNow().Unix())
+	if err != nil {
+		t.Fatalf("insert v4 user: %v", err)
+	}
+
+	userID, err := res.LastInsertId()
+	if err != nil {
+		t.Fatalf("v4 user id: %v", err)
+	}
+
+	user := User{ID: userID}
+
+	if _, err := v.db.ExecContext(ctx, `
+		INSERT INTO settings
+			(user_id, signature, sender_name, conversation_view, density, page_size,
+			 undo_send_seconds, images, theme, shortcuts)
+		VALUES (?, 'sig', 'Ann Lee', 1, 'default', 50, 5, 'ask', 'system', 1)`, user.ID); err != nil {
+		t.Fatalf("insert v4 settings: %v", err)
+	}
+
+	if err := migrate(ctx, v.db, steps); err != nil {
+		t.Fatalf("migrate to v5: %v", err)
+	}
+
+	if version, err := currentVersion(ctx, v.db); err != nil || version != schemaVersion {
+		t.Fatalf("post-migration version = %d (%v), want %d", version, err, schemaVersion)
+	}
+
+	got, err := v.Settings(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+
+	if got.SenderAddress != "" {
+		t.Errorf("sender address = %q, want empty for a pre-existing row", got.SenderAddress)
+	}
+
+	if got.Signature != "sig" || got.SenderName != "Ann Lee" {
+		t.Errorf("settings = %+v, want the existing row untouched", got)
+	}
+}

@@ -612,7 +612,13 @@ func mustWorker(t *testing.T, h *harness) *worker {
 
 	t.Cleanup(func() { _ = c.Close() })
 
-	return newWorker(h.mgr.cfg, h.params(), c)
+	w := newWorker(h.mgr.cfg, h.params(), c)
+
+	// A worker that is never run has no loop to tear down its armed sends' timer
+	// goroutines, so release them here.
+	t.Cleanup(w.stopArmed)
+
+	return w
 }
 
 // seedCache plants a prepared-schema cache at paths for h, so the next

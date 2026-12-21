@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"velo/internal/compose"
@@ -64,8 +65,9 @@ type SendResult struct {
 
 // outboxEntry is one armed send: the two built messages (no-Bcc wire copy and
 // Bcc-bearing Sent copy sharing one Message-ID), the envelope, the draft copy to
-// delete and the original to flag. It is owned by the loop goroutine until it is
-// dispatched to a sender goroutine.
+// delete and the original to flag. The loop builds it; from then on the outbox
+// mutex guards its membership in the outbox and its submitted flag, because the
+// entry's own timer goroutine can dispatch it while the loop is busy syncing.
 type outboxEntry struct {
 	id       string
 	deadline time.Time
@@ -90,8 +92,18 @@ type outboxEntry struct {
 	// bump).
 	recipients []store.Address
 	// submitted marks an entry already handed to a sender goroutine, so a
-	// shutdown flush never double-submits it.
+	// shutdown flush never double-submits it. Guarded by worker.outboxMu.
 	submitted bool
+	// stop ends the entry's timer goroutine (an undo, a filed send or a worker
+	// teardown); stopOnce makes closing it idempotent.
+	stop     chan struct{}
+	stopOnce sync.Once
+}
+
+// stopTimer releases the entry's timer goroutine. It is safe to call any number
+// of times from any goroutine.
+func (e *outboxEntry) stopTimer() {
+	e.stopOnce.Do(func() { close(e.stop) })
 }
 
 // sendOutcome is a finished submission, delivered to the loop to file.
@@ -164,6 +176,7 @@ func (w *worker) sendDraft(ctx context.Context, d *DraftSave, delay time.Duratio
 	}
 
 	entry := &outboxEntry{
+		stop:          make(chan struct{}),
 		id:            w.mintActionID(),
 		deadline:      w.cfg.Clock.Now().Add(delay),
 		draftKey:      d.Key,
@@ -178,7 +191,7 @@ func (w *worker) sendDraft(ctx context.Context, d *DraftSave, delay time.Duratio
 		recipients:    sentRecipients(d.Message),
 	}
 
-	w.outbox[entry.id] = entry
+	w.armSend(entry)
 
 	w.requestSync()
 
@@ -189,12 +202,19 @@ func (w *worker) sendDraft(ctx context.Context, d *DraftSave, delay time.Duratio
 // identity to reopen. After the deadline (already dispatched), or for an unknown
 // id, it is ErrSendNotFound (SPEC §12.3).
 func (w *worker) undoSend(sendID string) JobResult {
+	w.outboxMu.Lock()
+
 	entry, ok := w.outbox[sendID]
 	if !ok || entry.submitted {
+		w.outboxMu.Unlock()
+
 		return JobResult{Err: ErrSendNotFound}
 	}
 
 	delete(w.outbox, sendID)
+	w.outboxMu.Unlock()
+
+	entry.stopTimer()
 
 	return JobResult{Send: &SendResult{SendID: sendID}, DraftIdentity: &entry.draft}
 }
@@ -250,39 +270,137 @@ func sentRecipients(m compose.Message) []store.Address {
 	return out
 }
 
-// dispatchDueSends hands every due entry to a sender goroutine, off the loop, so
-// a slow server cannot stall IMAP (SPEC §12.3, plan §3). The entry is marked
-// submitted first so a shutdown flush skips it. It runs only on the loop
-// goroutine.
-func (w *worker) dispatchDueSends(now time.Time) {
+// armSend puts a built send on the outbox and starts its timer. The timer fires
+// at the deadline on the injected clock and submits the message from its own
+// goroutine, so an Undo Send window that ends while the loop is inside a long
+// sync pass still submits at once: SMTP needs no IMAP connection (SPEC §12.3).
+// The loop's dispatchDueSends stays as the backstop for an entry whose timer was
+// skipped (a shutdown join was running when it fired). The timer is armed here,
+// not in the goroutine, so a fake clock sees it before the job's reply.
+func (w *worker) armSend(entry *outboxEntry) {
+	timer := w.cfg.Clock.NewTimer(entry.deadline.Sub(w.cfg.Clock.Now()))
+
+	w.outboxMu.Lock()
+	w.outbox[entry.id] = entry
+	w.outboxMu.Unlock()
+
+	w.armWG.Add(1)
+
+	go func() {
+		defer w.armWG.Done()
+		defer timer.Stop()
+
+		select {
+		case <-timer.Chan():
+			if w.claimSend(entry) {
+				go w.runSender(entry)
+			}
+		case <-entry.stop:
+		case <-w.ctx.Done():
+			// The worker is stopping; its final flush submits what is pending.
+		}
+	}()
+}
+
+// claimSend marks an entry submitted and registers its sender goroutine with
+// sendWG. It reports false when the entry was undone, filed or already claimed,
+// or when a shutdown join is waiting on sendWG (an Add must not race that Wait);
+// the caller then does nothing and the loop's backstop or the flush takes over.
+func (w *worker) claimSend(entry *outboxEntry) bool {
+	w.outboxMu.Lock()
+	defer w.outboxMu.Unlock()
+
+	if w.outbox[entry.id] != entry || entry.submitted || w.joiningSenders {
+		return false
+	}
+
+	entry.submitted = true
+
+	w.sendWG.Add(1)
+
+	return true
+}
+
+// claimForFlush marks an entry submitted for the shutdown flush, which submits it
+// inline rather than through a sender goroutine. It reports false when the entry
+// is gone or was already claimed.
+func (w *worker) claimForFlush(entry *outboxEntry) bool {
+	w.outboxMu.Lock()
+	defer w.outboxMu.Unlock()
+
+	if w.outbox[entry.id] != entry || entry.submitted {
+		return false
+	}
+
+	entry.submitted = true
+
+	return true
+}
+
+// pendingSends returns a snapshot of the entries not yet submitted.
+func (w *worker) pendingSends() []*outboxEntry {
+	w.outboxMu.Lock()
+	defer w.outboxMu.Unlock()
+
+	out := make([]*outboxEntry, 0, len(w.outbox))
+
 	for _, entry := range w.outbox {
-		if entry.submitted || now.Before(entry.deadline) {
+		if !entry.submitted {
+			out = append(out, entry)
+		}
+	}
+
+	return out
+}
+
+// dispatchDueSends hands every due entry to a sender goroutine, off the loop, so
+// a slow server cannot stall IMAP (SPEC §12.3, plan §3). Each entry's own timer
+// normally does this first; this is the backstop, and claimSend makes the two
+// race-free.
+func (w *worker) dispatchDueSends(now time.Time) {
+	for _, entry := range w.pendingSends() {
+		if now.Before(entry.deadline) || !w.claimSend(entry) {
 			continue
 		}
 
-		entry.submitted = true
-
-		w.sendWG.Add(1)
-
-		go func(e *outboxEntry) {
-			defer w.sendWG.Done()
-
-			err := w.submit(e, w.ctx)
-
-			select {
-			case w.sendDone <- sendOutcome{entry: e, err: err}:
-				select {
-				case w.sendNotify <- struct{}{}:
-				default:
-				}
-			case <-w.done:
-				// The worker ended before the loop could file this outcome. The
-				// message may or may not have been delivered, and nobody will be
-				// told, so the log is the only record (velo-5dw).
-				w.logSendDropped(e, err)
-			}
-		}(entry)
+		go w.runSender(entry)
 	}
+}
+
+// runSender submits one claimed entry and hands the outcome to the loop to file.
+// It runs on its own goroutine, never the loop.
+func (w *worker) runSender(e *outboxEntry) {
+	defer w.sendWG.Done()
+
+	err := w.submit(e, w.ctx)
+
+	select {
+	case w.sendDone <- sendOutcome{entry: e, err: err}:
+		select {
+		case w.sendNotify <- struct{}{}:
+		default:
+		}
+	case <-w.done:
+		// The worker ended before the loop could file this outcome. The message
+		// may or may not have been delivered, and nobody will be told, so the log
+		// is the only record (velo-5dw).
+		w.logSendDropped(e, err)
+	}
+}
+
+// stopArmed releases every outbox entry's timer goroutine and joins them, so a
+// stopped worker leaves none behind. A send still pending is dropped with the
+// in-memory outbox; its draft stays on the server (SPEC §12.3).
+func (w *worker) stopArmed() {
+	w.outboxMu.Lock()
+
+	for _, entry := range w.outbox {
+		entry.stopTimer()
+	}
+
+	w.outboxMu.Unlock()
+
+	w.armWG.Wait()
 }
 
 // finishSend files a successfully submitted message on the loop, or keeps the
@@ -291,7 +409,11 @@ func (w *worker) dispatchDueSends(now time.Time) {
 func (w *worker) finishSend(ctx context.Context, out sendOutcome) {
 	entry := out.entry
 
+	w.outboxMu.Lock()
 	delete(w.outbox, entry.id)
+	w.outboxMu.Unlock()
+
+	entry.stopTimer()
 
 	if out.err != nil {
 		w.publishSendFailure(entry, out.err)
@@ -798,11 +920,7 @@ func (w *worker) flushSendsNow(ctx context.Context) {
 	deadlineCtx, cancel := w.flushContext(ctx)
 	defer cancel()
 
-	for _, entry := range w.outbox {
-		if entry.submitted {
-			continue
-		}
-
+	for _, entry := range w.pendingSends() {
 		if deadlineCtx.Err() != nil {
 			// The drain budget is spent. Leave the rest pending: the caller either
 			// retries (Manager.FlushSends) or the process is exiting, and a kept
@@ -812,7 +930,9 @@ func (w *worker) flushSendsNow(ctx context.Context) {
 			break
 		}
 
-		entry.submitted = true
+		if !w.claimForFlush(entry) {
+			continue
+		}
 
 		out := sendOutcome{entry: entry, err: w.submit(entry, deadlineCtx)}
 		w.finishSend(deadlineCtx, out)
@@ -913,6 +1033,19 @@ func budgetError(ctx context.Context, what string, budget time.Duration, err err
 // (SPEC §17). It must not run while the loop is also reading sendDone; only the
 // shutdown path calls it.
 func (w *worker) joinSenders(ctx context.Context) {
+	// While this join waits on sendWG, no timer goroutine may claim a send: an Add
+	// racing a Wait is a WaitGroup misuse. An entry skipped here is submitted by
+	// the flush or the loop's backstop.
+	w.outboxMu.Lock()
+	w.joiningSenders = true
+	w.outboxMu.Unlock()
+
+	defer func() {
+		w.outboxMu.Lock()
+		w.joiningSenders = false
+		w.outboxMu.Unlock()
+	}()
+
 	done := make(chan struct{})
 
 	go func() {
@@ -966,11 +1099,7 @@ func (w *worker) drainSendDone() bool {
 func (w *worker) nextSendDeadline() time.Time {
 	var earliest time.Time
 
-	for _, entry := range w.outbox {
-		if entry.submitted {
-			continue
-		}
-
+	for _, entry := range w.pendingSends() {
 		if earliest.IsZero() || entry.deadline.Before(earliest) {
 			earliest = entry.deadline
 		}

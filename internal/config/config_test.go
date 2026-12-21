@@ -63,6 +63,7 @@ func TestDefaults(t *testing.T) {
 		{"limits.cache_idle_days", d.Limits.CacheIdleDays, 30},
 		{"limits.body_days", d.Limits.BodyDays, 90},
 		{"limits.body_disk_mb", d.Limits.BodyDiskMB, 512},
+		{"limits.image_redirect_hops", d.Limits.ImageRedirectHops, 2},
 		{"tls.acme_domain", d.TLS.ACMEDomain, ""},
 		{"tls_trust.ca_file", d.TLSTrust.CAFile, ""},
 	}

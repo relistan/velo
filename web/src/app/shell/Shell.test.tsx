@@ -23,6 +23,7 @@ const session: SessionResponse = {
   settings: {
     signature: "",
     senderName: "",
+    senderAddress: "",
     conversationView: true,
     density: "default",
     pageSize: 50,
@@ -78,6 +79,29 @@ describe("Shell chrome", () => {
 
     expect(await screen.findByText(strings.appName)).toBeTruthy();
     expect(screen.getByText(session.user.username)).toBeTruthy();
+  });
+
+  it("shows a status light by the account that follows the backend connection", async () => {
+    const api = new FakeApi().onSession(session).onFolders(folders).onThreads("inbox", inboxPage([]));
+    const { eventSource } = signedInApp(api);
+
+    await screen.findByRole("navigation", { name: strings.shell.navLabel });
+    await waitFor(() => expect(eventSource.sources).toHaveLength(1));
+
+    const connecting = screen.getByRole("img", { name: strings.shell.connection.connecting });
+    expect(connecting.getAttribute("data-state")).toBe("connecting");
+
+    eventSource.last()?.open();
+    await waitFor(() =>
+      expect(screen.getByRole("img", { name: strings.shell.connection.connected }).getAttribute("data-state")).toBe("connected"),
+    );
+
+    eventSource.last()?.fail();
+    await waitFor(() =>
+      expect(screen.getByRole("img", { name: strings.shell.connection.disconnected }).getAttribute("data-state")).toBe(
+        "disconnected",
+      ),
+    );
   });
 
   it("lists the role views with Inbox unread and Drafts total counts", async () => {

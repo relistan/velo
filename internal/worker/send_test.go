@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -257,6 +259,200 @@ func TestSendAfterDeadlineFilesSentCopy(t *testing.T) {
 	if drafts := serverDrafts(t, h); len(drafts) != 0 {
 		t.Fatalf("Drafts still has %d copies after send, want 0", len(drafts))
 	}
+}
+
+// TestSendSubmitsWhileSyncIsMidPass proves a send whose Undo Send window ends
+// during a long sync pass is submitted at once, not when the pass finishes: the
+// SMTP exchange needs no IMAP connection, so a pass holding the loop must not
+// delay it (SPEC §12.3). The pass is held inside a header FETCH; the clock moves
+// past the deadline; the message reaches the SMTP server while the pass is still
+// held, and is filed once the pass resumes.
+func TestSendSubmitsWhileSyncIsMidPass(t *testing.T) {
+	t.Parallel()
+
+	var (
+		holdNext    atomic.Bool
+		atFetch     = make(chan struct{})
+		release     = make(chan struct{})
+		dataStarted = make(chan struct{})
+		once        sync.Once
+	)
+
+	// Free the held pass if a watchdog fails the test, so the worker can stop.
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+
+	h, smtp := sendHarness(t, sendOptions{
+		configure: func(h *harness, smtp *smtpctest.FakeSMTP) {
+			smtp.SetDataStarted(func() { close(dataStarted) })
+
+			hold := func(ctx context.Context) {
+				if !holdNext.CompareAndSwap(true, false) {
+					return
+				}
+
+				close(atFetch)
+
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+
+			h.mgr.cfg.Opener = &syncHookOpener{inner: h.mail, onHeaderFetch: hold}
+		},
+	})
+	_, pub := publishAndWorker(t, h)
+
+	h.submitSend(t, &DraftSave{Key: "k1", Message: sendDraftMessage(), Full: true}, 5*time.Second)
+
+	// New mail starts a pass that parks inside its header FETCH.
+	h.mail.Append("INBOX", rawMessage("<new@test>", "New mail", "", ""))
+	holdNext.Store(true)
+	h.mgr.Trigger(h.userID)
+
+	testsupport.Await(t, atFetch, testsupport.DefaultTimeout)
+
+	// The loop is inside the pass, so advance the clock without settling on it.
+	h.clock.Advance(6 * time.Second)
+
+	// DATA begins while the FETCH is still held: nothing has released the pass.
+	testsupport.Await(t, dataStarted, testsupport.DefaultTimeout)
+
+	once.Do(func() { close(release) })
+
+	awaitSendState(t, pub, "sent")
+
+	if got := len(smtp.Sent()); got != 1 {
+		t.Fatalf("SMTP received %d messages, want 1", got)
+	}
+
+	if drafts := serverDrafts(t, h); len(drafts) != 0 {
+		t.Fatalf("Drafts has %d copies after the send was filed, want 0", len(drafts))
+	}
+}
+
+// TestSendIsFiledAtTheSyncCheckpoint proves a send submitted during a pass is
+// filed (Sent copy, draft delete, `sent` event) at the pass's next IMAP command
+// boundary, not after the whole pass: the checkpoint drains finished sends as it
+// drains queued jobs. The pass is held at its first FETCH, the send submitted,
+// and the pass stepped on to its expunge SEARCH, a command only the sync pass
+// issues; the `sent` event must already be out when it gets there.
+func TestSendIsFiledAtTheSyncCheckpoint(t *testing.T) {
+	t.Parallel()
+
+	var (
+		holdNext    atomic.Bool
+		fetches     atomic.Int32
+		searches    atomic.Int32
+		atFetch     = make(chan struct{})
+		step        = make(chan struct{})
+		atSearch    = make(chan struct{})
+		release     = make(chan struct{})
+		dataStarted = make(chan struct{})
+		once        sync.Once
+	)
+
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+
+	h, _ := sendHarness(t, sendOptions{
+		// A cached INBOX message makes the next pass resync it: a flag FETCH, then
+		// the expunge SEARCH.
+		seed: func(h *harness) {
+			h.mail.Append("INBOX", rawMessage("<old@test>", "Old mail", "", ""))
+		},
+		configure: func(h *harness, smtp *smtpctest.FakeSMTP) {
+			smtp.SetDataStarted(func() { close(dataStarted) })
+
+			fetchHook := func(ctx context.Context) {
+				if !holdNext.Load() || fetches.Add(1) != 1 {
+					return
+				}
+
+				close(atFetch)
+
+				select {
+				case <-step:
+				case <-ctx.Done():
+				}
+			}
+
+			searchHook := func(ctx context.Context) {
+				if !holdNext.Load() || searches.Add(1) != 1 {
+					return
+				}
+
+				close(atSearch)
+
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+
+			h.mgr.cfg.Opener = &searchHookOpener{
+				inner:    &syncHookOpener{inner: h.mail, onHeaderFetch: fetchHook},
+				onSearch: searchHook,
+			}
+		},
+	})
+	w, pub := publishAndWorker(t, h)
+
+	h.submitSend(t, &DraftSave{Key: "k1", Message: sendDraftMessage(), Full: true}, 5*time.Second)
+
+	holdNext.Store(true)
+	h.mgr.Trigger(h.userID)
+
+	testsupport.Await(t, atFetch, testsupport.DefaultTimeout)
+	h.clock.Advance(6 * time.Second)
+	testsupport.Await(t, dataStarted, testsupport.DefaultTimeout)
+
+	// The sender goroutine rings sendNotify once it has queued its outcome; the
+	// loop is inside the pass, so the ring stays buffered until the test takes it.
+	testsupport.Await(t, w.sendNotify, testsupport.DefaultTimeout)
+
+	if got := len(sendEventsOfState(pub, "sent")); got != 0 {
+		t.Fatalf("published %d sent events before the checkpoint, want 0", got)
+	}
+
+	step <- struct{}{}
+
+	// Held at the SEARCH: the pass has not finished, yet the checkpoint before
+	// that command has already filed the send.
+	testsupport.Await(t, atSearch, testsupport.DefaultTimeout)
+
+	if got := len(sendEventsOfState(pub, "sent")); got != 1 {
+		t.Fatalf("published %d sent events at the SEARCH, want 1 (filed at the checkpoint)", got)
+	}
+
+	once.Do(func() { close(release) })
+}
+
+// searchHookOpener wraps an opener so a test can observe and hold the sync pass's
+// expunge SEARCH, which no foreground path issues.
+type searchHookOpener struct {
+	inner    imapc.Opener
+	onSearch func(context.Context)
+}
+
+func (o *searchHookOpener) Open(ctx context.Context, cfg imapc.Config) (imapc.Session, error) {
+	sess, err := o.inner.Open(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	return &searchHookSession{Session: sess, onSearch: o.onSearch}, nil
+}
+
+// searchHookSession calls onSearch before every SEARCH.
+type searchHookSession struct {
+	imapc.Session
+	onSearch func(context.Context)
+}
+
+func (s *searchHookSession) Search(ctx context.Context, criteria *imapc.SearchCriteria) (imapc.UIDSet, error) {
+	s.onSearch(ctx)
+
+	return s.Session.Search(ctx, criteria)
 }
 
 // TestSendAnswersOriginal proves a reply flags the original \Answered (SPEC

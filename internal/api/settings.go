@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
 	"velo/internal/store"
@@ -19,6 +20,7 @@ import (
 type settingsPatch struct {
 	Signature        *string `json:"signature"`
 	SenderName       *string `json:"senderName"`
+	SenderAddress    *string `json:"senderAddress"`
 	ConversationView *bool   `json:"conversationView"`
 	Density          *string `json:"density"`
 	PageSize         *int    `json:"pageSize"`
@@ -32,6 +34,7 @@ type settingsPatch struct {
 func (p settingsPatch) empty() bool {
 	return p.Signature == nil &&
 		p.SenderName == nil &&
+		p.SenderAddress == nil &&
 		p.ConversationView == nil &&
 		p.Density == nil &&
 		p.PageSize == nil &&
@@ -49,6 +52,10 @@ func (p settingsPatch) apply(s store.Settings) store.Settings {
 
 	if p.SenderName != nil {
 		s.SenderName = *p.SenderName
+	}
+
+	if p.SenderAddress != nil {
+		s.SenderAddress = *p.SenderAddress
 	}
 
 	if p.ConversationView != nil {
@@ -148,6 +155,12 @@ func (s *server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	next := store.NormalizeSettings(patch.apply(current))
 
 	if err := next.Validate(); err != nil {
+		if errors.Is(err, store.ErrInvalidSenderAddress) {
+			s.writeInvalidRequest(w, "That sending address isn't a valid email address.")
+
+			return
+		}
+
 		s.writeInvalidRequest(w, "Those settings aren't valid.")
 
 		return

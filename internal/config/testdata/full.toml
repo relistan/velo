@@ -36,6 +36,7 @@ session_idle_hours = 12
 cache_idle_days    = 30
 body_days          = 90
 body_disk_mb       = 512
+image_redirect_hops = 2
 
 [tls_trust]
 ca_file = ""

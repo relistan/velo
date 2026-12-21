@@ -17,6 +17,7 @@ const session: SessionResponse = {
   settings: {
     signature: "",
     senderName: "",
+    senderAddress: "",
     conversationView: false,
     density: "default",
     pageSize: 50,

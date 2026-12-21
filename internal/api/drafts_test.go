@@ -540,6 +540,85 @@ func TestDraftDiscard(t *testing.T) {
 	}
 }
 
+// TestDraftSaveFromUsesSenderAddress proves the From the worker sees is the
+// sending address from Settings when one is set, and the IMAP login when it is
+// blank, with the sender name either way. A relay such as SES authorizes the
+// identity mail is sent as, which need not be the login.
+func TestDraftSaveFromUsesSenderAddress(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name          string
+		senderAddress string
+		want          string
+	}{
+		{name: "set", senderAddress: "ann@relay." + "example.test", want: "ann@relay." + "example.test"},
+		{name: "blank_falls_back_to_login", senderAddress: "", want: addrForDraftTest("ann")},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			accounts := draftTestAccounts(t)
+			accounts.settings.SenderAddress = c.senderAddress
+
+			var from compose.Address
+
+			h := draftServer(t, accounts, draftExec(
+				func(d *worker.DraftSave) worker.JobResult {
+					from = d.Message.From
+
+					return worker.JobResult{Draft: &worker.DraftResult{}}
+				},
+				func(worker.DraftIdentity) worker.JobResult { return worker.JobResult{} },
+				func(int64) worker.JobResult { return worker.JobResult{} },
+			))
+
+			rec := authedRequest(t, h, http.MethodPut, "/api/drafts/k1", encodeJSON(t, draftSaveBody()), mutationHeaders())
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+
+			if from.Addr != c.want || from.Name != "Ann Lee" {
+				t.Errorf("worker From = %+v, want %q named Ann Lee", from, c.want)
+			}
+		})
+	}
+}
+
+// TestDraftSaveSenderAddressSurvivesUnusableLogin proves a sending address makes
+// a draft possible when the IMAP login is not an address at all (a bare username
+// or an IAM-style login), which is the case the setting exists for.
+func TestDraftSaveSenderAddressSurvivesUnusableLogin(t *testing.T) {
+	t.Parallel()
+
+	accounts := draftTestAccounts(t)
+	accounts.user.Key.Username = "not-an-address"
+	accounts.settings.SenderAddress = addrForDraftTest("ann")
+
+	var from compose.Address
+
+	h := draftServer(t, accounts, draftExec(
+		func(d *worker.DraftSave) worker.JobResult {
+			from = d.Message.From
+
+			return worker.JobResult{Draft: &worker.DraftResult{}}
+		},
+		func(worker.DraftIdentity) worker.JobResult { return worker.JobResult{} },
+		func(int64) worker.JobResult { return worker.JobResult{} },
+	))
+
+	rec := authedRequest(t, h, http.MethodPut, "/api/drafts/k1", encodeJSON(t, draftSaveBody()), mutationHeaders())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	if from.Addr != addrForDraftTest("ann") {
+		t.Errorf("worker From = %q, want the sending address", from.Addr)
+	}
+}
+
 // TestDraftSaveRefusesNoFrom proves a session with no valid account address cannot
 // save (P4: the SPA cannot supply From).
 func TestDraftSaveRefusesNoFrom(t *testing.T) {

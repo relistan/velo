@@ -107,20 +107,20 @@ func TestSetUserSMTPUnknownUser(t *testing.T) {
 	}
 }
 
-// The roaming SMTP credential columns (SPEC §5.6, §9.1, migration 5): the forward
+// The roaming SMTP credential columns (SPEC §5.6, §9.1, migration 6): the forward
 // migration adds them and backfills an existing row, and the setters round-trip a
 // login, a sealed blob and its key id.
 
-// TestSchemaV5BackfillsUserSMTPCredentials proves migration 5 applies on a
-// version 4 database and backfills an existing user to "no stored credentials":
+// TestSchemaV6BackfillsUserSMTPCredentials proves migration 6 applies on a
+// version 5 database and backfills an existing user to "no stored credentials":
 // an empty login, no blob and no key id. A session row's own credentials are not
 // touched.
-func TestSchemaV5BackfillsUserSMTPCredentials(t *testing.T) {
+func TestSchemaV6BackfillsUserSMTPCredentials(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
 
-	v := openTestStoreSteps(t, migrations()[:4])
+	v := openTestStoreSteps(t, migrations()[:5])
 
 	key := UserKey{IMAPHost: "imap.example.com", IMAPPort: 993, Username: "ann"}
 
@@ -128,15 +128,15 @@ func TestSchemaV5BackfillsUserSMTPCredentials(t *testing.T) {
 		INSERT INTO users (key_hash, imap_host, imap_port, username, created_at)
 		VALUES (?, ?, ?, ?, ?)`,
 		string(key.Hash()), key.IMAPHost, key.IMAPPort, key.Username, testNow().Unix()); err != nil {
-		t.Fatalf("insert v4 user: %v", err)
+		t.Fatalf("insert v5 user: %v", err)
 	}
 
-	if version, err := currentVersion(ctx, v.db); err != nil || version != 4 {
-		t.Fatalf("version = %d (%v), want 4 before the migration", version, err)
+	if version, err := currentVersion(ctx, v.db); err != nil || version != 5 {
+		t.Fatalf("version = %d (%v), want 5 before the migration", version, err)
 	}
 
 	if err := migrate(ctx, v.db, migrations()); err != nil {
-		t.Fatalf("migrate to 5: %v", err)
+		t.Fatalf("migrate to 6: %v", err)
 	}
 
 	user, err := v.User(ctx, key)
@@ -149,8 +149,8 @@ func TestSchemaV5BackfillsUserSMTPCredentials(t *testing.T) {
 			user.SMTPUsername, user.SMTPBlob, user.SMTPKeyID)
 	}
 
-	if version, err := currentVersion(ctx, v.db); err != nil || version != 5 {
-		t.Errorf("version = %d (%v), want 5 after the migration", version, err)
+	if version, err := currentVersion(ctx, v.db); err != nil || version != 6 {
+		t.Errorf("version = %d (%v), want 6 after the migration", version, err)
 	}
 }
 

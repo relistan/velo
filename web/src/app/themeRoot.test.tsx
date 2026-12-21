@@ -20,6 +20,7 @@ function session(theme: SessionResponse["settings"]["theme"]): SessionResponse {
     settings: {
       signature: "",
       senderName: "",
+      senderAddress: "",
       conversationView: true,
       density: "default",
       pageSize: 50,

@@ -1,6 +1,6 @@
-# Velo configuration (SPEC §4). Copy this file to ./velo.toml or
-# /etc/velo/velo.toml and replace the two example mail servers. Only
-# imap.host and smtp.host are required; every other value below is a
+# Velo configuration (docs/operator/configuration.md, SPEC §4). Copy this file
+# to ./velo.toml or /etc/velo/velo.toml and replace the two example mail servers.
+# Only imap.host and smtp.host are required; every other value below is a
 # production-sensible default. Unknown keys are rejected at startup.
 
 listen     = "127.0.0.1:8080"             # plain HTTP behind your HTTPS proxy
@@ -17,7 +17,7 @@ acme_domain = ""
 # 127.0.0.1, and the README's container quickstart runs with host networking,
 # so the container sees the proxy at 127.0.0.1 too. If you publish a port
 # mapping instead, the peer is the runtime's port-forwarding address rather
-# than 127.0.0.1; discover it and list it here (docs/operator.md §3).
+# than 127.0.0.1; discover it and list it here (docs/operator/installation.md).
 trusted_proxies = ["127.0.0.1"]
 
 [imap]
@@ -46,6 +46,7 @@ session_idle_hours = 12                   # browser-session lifetime, sliding
 cache_idle_days    = 30                   # cache deleted after this long unused
 body_days          = 90                   # bodies fetched for search within this window
 body_disk_mb       = 512                  # cap on cached bodies and raw messages
+image_redirect_hops = 2                   # extra image redirects followed; 0 disables them
 
 [tls_trust]
 ca_file = ""                              # extra CA bundle for the mail servers

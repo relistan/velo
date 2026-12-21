@@ -74,13 +74,14 @@ type CustomServers struct {
 
 // Limits holds the size and lifetime limits (§4).
 type Limits struct {
-	AttachmentMB     int `toml:"attachment_mb"`
-	DraftAutosaveMB  int `toml:"draft_autosave_mb"`
-	SessionDays      int `toml:"session_days"`
-	SessionIdleHours int `toml:"session_idle_hours"`
-	CacheIdleDays    int `toml:"cache_idle_days"`
-	BodyDays         int `toml:"body_days"`
-	BodyDiskMB       int `toml:"body_disk_mb"`
+	AttachmentMB      int `toml:"attachment_mb"`
+	DraftAutosaveMB   int `toml:"draft_autosave_mb"`
+	SessionDays       int `toml:"session_days"`
+	SessionIdleHours  int `toml:"session_idle_hours"`
+	CacheIdleDays     int `toml:"cache_idle_days"`
+	BodyDays          int `toml:"body_days"`
+	BodyDiskMB        int `toml:"body_disk_mb"`
+	ImageRedirectHops int `toml:"image_redirect_hops"`
 }
 
 // TLSTrust holds the extra CA bundle for mail servers.
@@ -205,13 +206,14 @@ func defaults() Config {
 			AllowPrivateNetworks: false,
 		},
 		Limits: Limits{
-			AttachmentMB:     25,
-			DraftAutosaveMB:  1,
-			SessionDays:      30,
-			SessionIdleHours: 12,
-			CacheIdleDays:    30,
-			BodyDays:         90,
-			BodyDiskMB:       512,
+			AttachmentMB:      25,
+			DraftAutosaveMB:   1,
+			SessionDays:       30,
+			SessionIdleHours:  12,
+			CacheIdleDays:     30,
+			BodyDays:          90,
+			BodyDiskMB:        512,
+			ImageRedirectHops: 2,
 		},
 		TLSTrust: TLSTrust{},
 	}

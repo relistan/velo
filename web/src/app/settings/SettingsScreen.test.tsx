@@ -15,6 +15,7 @@ import type { SessionResponse } from "../api/types";
 const baseSettings: SessionResponse["settings"] = {
   signature: "",
   senderName: "",
+  senderAddress: "",
   conversationView: true,
   density: "default",
   pageSize: 50,
@@ -406,6 +407,123 @@ describe("saved sending password", () => {
   });
 });
 
+// The sending address (SPEC §5.6, §12.2): the address mail is sent as, for relays
+// such as Amazon SES that authorize a specific identity rather than the login. It
+// sits with the sending login but is a setting, so it saves through PATCH
+// /api/settings on its own button.
+describe("sending address", () => {
+  const withAddress: SessionResponse = {
+    ...session,
+    settings: { ...baseSettings, senderAddress: "ann@relay.example.test" },
+  };
+
+  function accountsApp(initial: SessionResponse, configure: (api: FakeApi) => FakeApi = (api) => api) {
+    const api = configure(new FakeApi().onSession(initial).onFolders(folders).onThreads("inbox", { total: 0, items: [] }));
+    return { ...settingsApp(api, "/settings/accounts"), api };
+  }
+
+  const addressField = async () => (await screen.findByLabelText(strings.settings.sendingAddressLabel)) as HTMLInputElement;
+  const saveButton = () => screen.getByRole("button", { name: strings.settings.saveSendingAddress }) as HTMLButtonElement;
+
+  it("is blank by default, describes itself and keeps Save off until it changes", async () => {
+    const user = userEvent.setup({ delay: null });
+    accountsApp(session);
+
+    const field = await addressField();
+    expect(field.value).toBe("");
+    expect(field.getAttribute("aria-describedby")).toBeTruthy();
+    expect(screen.getByText(strings.settings.sendingAddressHint)).toBeTruthy();
+    expect(saveButton().disabled).toBe(true);
+
+    // Whitespace alone is still "no change".
+    await user.type(field, "   ");
+    expect(saveButton().disabled).toBe(true);
+
+    await user.type(field, "ann@relay.example.test");
+    expect(saveButton().disabled).toBe(false);
+  });
+
+  it("pre-fills the stored address", async () => {
+    accountsApp(withAddress);
+
+    expect((await addressField()).value).toBe("ann@relay.example.test");
+    expect(saveButton().disabled).toBe(true);
+  });
+
+  it("saves the trimmed address with a PATCH that carries nothing else", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { api } = accountsApp(session);
+
+    await user.type(await addressField(), "  ann@relay.example.test ");
+    await user.click(saveButton());
+
+    await waitFor(() => expect(api.settingsPatches()).toEqual([{ senderAddress: "ann@relay.example.test" }]));
+    expect(await screen.findByText(strings.settings.sendingAddressSaved)).toBeTruthy();
+    // The saved value is now the baseline, so there is nothing left to save.
+    await waitFor(() => expect(saveButton().disabled).toBe(true));
+    expect((await addressField()).value).toBe("ann@relay.example.test");
+    // Saving the address never touches the sending login.
+    expect(api.calls.some((c) => c.kind === "setSMTPCredentials")).toBe(false);
+  });
+
+  it("clears the address so sending falls back to the sign-in username", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { api } = accountsApp(withAddress);
+
+    await user.clear(await addressField());
+    await user.click(saveButton());
+
+    await waitFor(() => expect(api.settingsPatches()).toEqual([{ senderAddress: "" }]));
+    expect(await screen.findByText(strings.settings.sendingAddressCleared)).toBeTruthy();
+  });
+
+  it("shows the server's message and keeps what was typed when the address is refused", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { api } = accountsApp(session, (fake) =>
+      fake.onSettingsError({
+        status: 400,
+        code: "invalid_request",
+        message: "That sending address isn't a valid email address.",
+      }),
+    );
+
+    await user.type(await addressField(), "not an address");
+    await user.click(saveButton());
+
+    expect(await screen.findByText("That sending address isn't a valid email address.")).toBeTruthy();
+    expect(api.settingsPatches()).toEqual([{ senderAddress: "not an address" }]);
+    expect((await addressField()).value).toBe("not an address");
+    expect(saveButton().disabled).toBe(false);
+  });
+
+  it("is still saved after leaving and returning to the Accounts tab", async () => {
+    const user = userEvent.setup({ delay: null });
+    accountsApp(session);
+
+    await user.type(await addressField(), "ann@relay.example.test");
+    await user.click(saveButton());
+    await waitFor(() => expect(saveButton().disabled).toBe(true));
+
+    await user.click(screen.getByRole("button", { name: strings.settings.generalTab }));
+    await screen.findByLabelText(strings.settings.senderNameLabel);
+    await user.click(screen.getByRole("button", { name: strings.settings.accountsTab }));
+
+    expect((await addressField()).value).toBe("ann@relay.example.test");
+  });
+
+  it("is left alone by a save on the General tab", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = new FakeApi().onSession(withAddress).onFolders(folders).onThreads("inbox", { total: 0, items: [] });
+    settingsApp(api);
+
+    await screen.findByLabelText(strings.settings.senderNameLabel);
+    await user.click(screen.getByRole("button", { name: strings.settings.save }));
+
+    await waitFor(() => expect(api.settingsPatches().length).toBe(1));
+    expect(Object.keys(api.settingsPatches()[0] ?? {})).not.toContain("senderAddress");
+  });
+});
+
 // Roaming of the separate sending login (SPEC §5.6): the server stores it for the
 // account when it can, and Settings says so when it could not.
 describe("sending login roaming note", () => {
@@ -450,4 +568,3 @@ describe("sending login roaming note", () => {
     await waitFor(() => expect(api.sessionCalls()).toBeGreaterThanOrEqual(2));
   });
 });
-

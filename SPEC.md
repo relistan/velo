@@ -183,6 +183,7 @@ session_idle_hours  = 12                   # browser-session lifetime, sliding
 cache_idle_days     = 30                   # cache deleted after this long unused
 body_days           = 90                   # bodies fetched for search within this window
 body_disk_mb        = 512                  # cap on cached bodies and raw messages
+image_redirect_hops = 2                    # extra image redirects followed; 0 disables them
 
 [tls_trust]
 ca_file = ""                               # extra CA bundle for mail servers
@@ -439,6 +440,20 @@ supports that without weakening the vault (§5.2):
   the session's and the user's stored login, blob and key id, returning
   both to "same as IMAP"; the key message stays in the mailbox, because it
   holds no secret on its own and a later save reuses it.
+- **Sending address.** The address mail is sent as is the IMAP username
+  unless the user sets a *sending address* (`senderAddress`) in Settings,
+  beside the sending login. Some relays authorize the identity a message is
+  sent as, not the login: Amazon SES, for one, accepts a login that is an IAM
+  access key and refuses any `From` outside the identities that key may use.
+  The sending address is not a secret and is not tied to a session, so it is
+  a user setting stored with the others in `velo.db` (§9.1) and saved with
+  `PATCH /api/settings`; it carries over to new sessions and to a migrated
+  identity (`[[user_migration]]`, §9.1). It is one bare mailbox (no display
+  name, brackets or list), at most 254 bytes, trimmed and stripped of
+  control characters; anything else is a 400 `invalid_request`. Blank means "same as the IMAP username". It is the
+  `From` header, the `MAIL FROM` envelope sender and the domain of the
+  `Message-ID` (§12.2), so the Drafts and Sent copies agree with what was
+  submitted. The client never supplies it with a draft (P4).
 - An SMTP authentication failure never signs the user out; it only
   blocks sending, with a message that says exactly that (§18).
 
@@ -794,6 +809,20 @@ seconds; then other role folders, then the rest, then backfill (P6).
 every 2 minutes while the worker runs; an immediate sync of affected
 folders after Velo's own actions and sends; and the SPA's refresh button.
 
+**Unchanged folders are skipped.** Step 1's `STATUS` already says whether a
+folder moved. A folder whose `UIDVALIDITY`, `UIDNEXT`, `MESSAGES` and
+`UNSEEN` (and `HIGHESTMODSEQ` with CONDSTORE) are exactly what its last
+completed pass saw is not selected, so steps 3 and 4 issue no `SELECT`,
+flag `FETCH` or expunge `SEARCH` for it; backfill (step 5) is separate and
+continues as before. New mail changes `UIDNEXT` and `MESSAGES`, an
+expunge changes `MESSAGES`, and with CONDSTORE any flag change moves
+`HIGHESTMODSEQ`. Without CONDSTORE a flag change that leaves `UNSEEN`
+alone (starred, answered, a keyword) is invisible to `STATUS`, so every
+folder is resynced in full at least every 10 minutes (every hour with
+CONDSTORE, as a safety net). What a folder last synced against is kept in
+memory and written only after the folder's work succeeds, so a failed pass
+retries the folder it died in, and a restarted worker does one full pass.
+
 ### 9.4 Bodies on demand
 
 - A list page whose rows lack snippets triggers a foreground fetch of the
@@ -979,7 +1008,8 @@ using the form, as in Gmail (P5).
   only `text/plain`.
 - The `text/plain` part is generated from the editor's HTML, with links
   shown as `text <url>` and quotes prefixed with `> `.
-- Headers: `From` (display name and address from Settings), `To`, `Cc`,
+- Headers: `From` (the sender name and the sending address from Settings,
+  which is the IMAP username when none is set, §5.6), `To`, `Cc`,
   `Subject` (RFC 2047 encoded), `Date`, `Message-ID`
   (`<random@from-domain>`), `MIME-Version`, and for replies `In-Reply-To`
   and `References` (parent's `References` plus its `Message-ID`, trimmed
@@ -1004,8 +1034,12 @@ using the form, as in Gmail (P5).
 4. **Undo** before the deadline removes the send from the outbox and
    reopens the draft in a compose window.
 5. At the deadline the worker submits over SMTP: `MAIL FROM`, `RCPT TO`
-   for every To, Cc and Bcc address, and `DATA` with `Bcc` removed.
-6. Then (§12.4) it files the sent copy and deletes the draft.
+   for every To, Cc and Bcc address, and `DATA` with `Bcc` removed. The
+   submission starts at the deadline on its own, even while a sync pass is
+   running: it needs no IMAP connection, so it never waits for the pass.
+6. Then (§12.4) it files the sent copy and deletes the draft. This runs on
+   the worker loop, so during a sync pass it happens at the pass's next IMAP
+   command boundary rather than after the whole pass.
 
 Failure handling:
 
@@ -1091,10 +1125,14 @@ breaks kept).
 - The proxy fetches with the network guard's address rules (§6.3) —
   one resolve, dial the vetted address, refuse anything non-global — but
   not its port list: it only ever fetches `http` and `https` URLs, so
-  the ports are 80 and 443 by construction. `GET` only, no cookies or
-  referrer, a 10 s timeout and a 10 MiB limit. It returns only
-  responses whose sniffed type is an image, with `Content-Security-Policy:
-  default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`.
+  the ports are 80 and 443 by construction. It follows at most
+  `limits.image_redirect_hops` extra redirects, never changes the
+  scheme, and sends every redirect hop back through the same guarded
+  dial. Zero disables redirects; the default is two extra hops.
+  `GET` only, no cookies or referrer, a 10 s timeout and a 10 MiB
+  limit. It returns only responses whose sniffed type is an image, with
+  `Content-Security-Policy: default-src 'none'; sandbox` and
+  `X-Content-Type-Options: nosniff`.
 
 ### 13.4 Isolation in the page
 
@@ -1176,7 +1214,7 @@ Each message body is shown in an `iframe` loaded from
 | `POST /api/drafts/{key}/send` | Send with undo window → `{send_id, deadline}` |
 | `POST /api/sends/{id}/undo` | Undo Send |
 | `GET /api/contacts?q=` | Autocomplete (§12.5) |
-| `GET /api/settings` · `PATCH /api/settings` | User settings |
+| `GET /api/settings` · `PATCH /api/settings` | User settings, including the sender name and the sending address (`senderAddress`, §5.6); an invalid sending address is a 400 `invalid_request` |
 | `PUT /api/smtp_credentials` · `DELETE /api/smtp_credentials` | Set (`{username, password}`, either may be blank but not both; an omitted `password` keeps the saved one and changes only the username) or clear the separate SMTP username and password, for the session and for the user (§5.6) |
 | `POST /api/senders/{addr}/images` | Always display images from this sender |
 | `DELETE /api/senders/{addr}/images` | Stop always displaying images from this sender |
@@ -1576,6 +1614,7 @@ action is **Update credentials** (§5.6).
 | `recipient_rejected` | A permanent refusal of `RCPT TO` | The mail server rejected a recipient. Check the addresses and try again. It's still in Drafts. |
 | `sender_rejected` | A permanent refusal of `MAIL FROM` (the login may not send as this address) | The mail server won't send from this address. It's still in Drafts. |
 | `message_rejected` | A permanent refusal of `DATA` or of the body, not for size (spam or policy) | The mail server rejected this message. It's still in Drafts. |
+| `identity_rejected` | The server refused the sending identity (e.g. SES 554 identity-authorization refusal) | Sending is blocked: the mail server refused your sending identity. Check your sending address in Settings. It's still in Drafts. |
 | `too_large` | The message is over the advertised `SIZE`, or the server answered 552 to `MAIL FROM` or the body | This message is too large for the mail server. It's still in Drafts. |
 | `mail_server_error` | Everything else: a temporary (4xx) refusal, a server that offers no `AUTH`, a reply that is not SMTP (a port or mode mismatch), a dropped connection, a cancelled send | The mail server couldn't send this message. It's still in Drafts. |
 
@@ -1585,7 +1624,7 @@ The worker also records a finer `reason` in the log, never in the event:
 `unreachable`, `timeout`, `recipient_rejected`, `sender_rejected`,
 `policy_denied` (a refusal with a 5.7.x status, a relay or policy denial
 that the recipient or sender wording would misdescribe),
-`message_rejected`, `too_large`, `protocol`, `server_error`, `canceled`,
+`message_rejected`, `identity_rejected`, `too_large`, `protocol`, `server_error`, `canceled`,
 `not_configured` and `unknown`. The stage is one of `credentials`, `dial`,
 `tls`, `greeting`, `starttls`, `ehlo`, `auth`, `mail_from`, `rcpt_to`,
 `data` or `submit`. A failure is logged at `warn` when the user or the

@@ -34,6 +34,7 @@ func TestMigrateUserAdoptsSettings(t *testing.T) {
 
 	settings := DefaultSettings()
 	settings.Signature = "Ann"
+	settings.SenderAddress = "ann@relay.example.test"
 	if err := v.SaveSettings(ctx, fromUser.ID, settings); err != nil {
 		t.Fatalf("SaveSettings: %v", err)
 	}
@@ -66,6 +67,10 @@ func TestMigrateUserAdoptsSettings(t *testing.T) {
 
 	if got.Signature != "Ann" {
 		t.Errorf("settings not adopted: signature = %q", got.Signature)
+	}
+
+	if got.SenderAddress != "ann@relay.example.test" {
+		t.Errorf("sender address not adopted: %q", got.SenderAddress)
 	}
 
 	// Senders adopted.

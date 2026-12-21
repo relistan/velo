@@ -500,6 +500,10 @@ func TestSyncCommandBoundaryDrainsUserWork(t *testing.T) {
 			msgID := msgs[0].ID
 			w.pool = imapc.NewPool(h.mail, h.params().IMAP, "[REDACTED_EMAIL]", "canary-password")
 
+			// New mail makes the second pass resync INBOX (SEARCH, SELECT); a folder
+			// whose STATUS had not moved would be skipped and issue neither.
+			h.mail.Append("INBOX", rawMessage("<boundary2@test>", "Boundary two", "", ""))
+
 			var (
 				searchSeen  bool
 				selectCheck bool

@@ -183,8 +183,12 @@ func TestSyncFailedPassPublishesCommittedChanges(t *testing.T) {
 
 	pub.events = nil
 
-	// A new message arrives; this pass ingests it and then fails on Zeta.
+	// A new message arrives; this pass ingests it and then fails on Zeta. A folder
+	// whose STATUS has not moved is skipped and would never reach the scripted
+	// failure, so Zeta sees mail arrive and be deleted: its UIDNEXT advances while
+	// its message and unread counts stay as they were.
 	h.mail.Append("INBOX", rawMessage("<m2@test>", "Second", "", ""))
+	expungeOnServer(t, h.mail, "Zeta", h.mail.Append("Zeta", rawMessage("<z1@test>", "Zeta mail", "", "")))
 
 	failing := &failSelectOnceSession{Session: openSession(t, h), folder: "Zeta"}
 

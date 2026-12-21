@@ -85,9 +85,9 @@ func (v *Velo) migrateRows(ctx context.Context, fromID, toID int64) error {
 	// Settings move only when the new identity has none.
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO settings
-			(user_id, signature, sender_name, conversation_view, density, page_size,
+			(user_id, signature, sender_name, sender_address, conversation_view, density, page_size,
 			 undo_send_seconds, images, theme, shortcuts)
-		SELECT ?, signature, sender_name, conversation_view, density, page_size,
+		SELECT ?, signature, sender_name, sender_address, conversation_view, density, page_size,
 			undo_send_seconds, images, theme, shortcuts
 		FROM settings
 		WHERE user_id = ? AND NOT EXISTS (SELECT 1 FROM settings WHERE user_id = ?)`,

@@ -82,6 +82,10 @@ function AccountsPanel({ store, session, api }: SettingsScreenProps): JSX.Elemen
   const [passwordSaved, setPasswordSaved] = useState(session.smtpPasswordSet);
   const [changing, setChanging] = useState(false);
   const [busy, setBusy] = useState(false);
+  // The address mail is sent as. It is a setting, not a credential, so it saves
+  // through PATCH /api/settings on its own button (SPEC §5.6, §12.2).
+  const [savedAddress, setSavedAddress] = useState(session.settings.senderAddress);
+  const [senderAddress, setSenderAddress] = useState(session.settings.senderAddress);
   const passwordRef = useRef<HTMLInputElement>(null);
   const locked = passwordSaved && !changing;
 
@@ -204,6 +208,25 @@ function AccountsPanel({ store, session, api }: SettingsScreenProps): JSX.Elemen
     );
   };
 
+  const address = senderAddress.trim();
+
+  const saveAddress = (): void => {
+    if (address === savedAddress) {
+      return;
+    }
+
+    void runAccountAction(
+      async () => {
+        const saved = await api.patchSettings({ senderAddress: address });
+        setSavedAddress(saved.senderAddress);
+        setSenderAddress(saved.senderAddress);
+        store.setSession({ ...session, settings: saved });
+      },
+      address === "" ? strings.settings.sendingAddressCleared : strings.settings.sendingAddressSaved,
+      strings.settings.sendingAddressFailed,
+    );
+  };
+
   const startChange = (): void => {
     setSMTPPassword("");
     setChanging(true);
@@ -317,6 +340,34 @@ function AccountsPanel({ store, session, api }: SettingsScreenProps): JSX.Elemen
               {strings.settings.clearSendingPassword}
             </button>
           ) : null}
+        </div>
+        <div class="settings__field">
+          <label class="settings__label" for="settings-sending-address">
+            {strings.settings.sendingAddressLabel}
+          </label>
+          <input
+            id="settings-sending-address"
+            type="email"
+            class="settings__input"
+            value={senderAddress}
+            autoComplete="off"
+            aria-describedby="settings-sending-address-hint"
+            placeholder={session.user.username}
+            onInput={(e) => setSenderAddress((e.target as HTMLInputElement).value)}
+          />
+          <span id="settings-sending-address-hint" class="settings__hint">
+            {strings.settings.sendingAddressHint}
+          </span>
+        </div>
+        <div class="settings__buttons">
+          <button
+            type="button"
+            class="settings__button"
+            disabled={busy || address === savedAddress}
+            onClick={saveAddress}
+          >
+            {strings.settings.saveSendingAddress}
+          </button>
         </div>
       </section>
 

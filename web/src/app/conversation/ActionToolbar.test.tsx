@@ -15,6 +15,7 @@ const session: SessionResponse = {
   settings: {
     signature: "",
     senderName: "",
+    senderAddress: "",
     conversationView: true,
     density: "default",
     pageSize: 50,
@@ -81,6 +82,44 @@ describe("ActionToolbar", () => {
     await userEvent.click(markUnread);
 
     await waitFor(() => expect(api.actionCalls()).toHaveLength(1));
+    expect(api.actionCalls()[0]).toMatchObject({ op: "mark_unread", threads: ["k1"], view: "inbox" });
+  });
+
+  it("returns to the list with the conversation marked unread", async () => {
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", {
+        total: 1,
+        items: [
+          {
+            key: "k1",
+            subject: "Hello there",
+            participants: [{ name: "Ann", addr: "[REDACTED_EMAIL]" }],
+            messageCount: 1,
+            snippet: "new",
+            date: "2024-03-04T14:14:00Z",
+            folders: [{ id: 1, name: "INBOX", role: "inbox" }],
+            unread: false,
+            starred: false,
+            hasAttachment: false,
+          },
+        ],
+      })
+      .onThreadDetail("k1", detail("k1"));
+
+    const { navigation } = renderApp({ api, signedIn: true, path: "/inbox" });
+
+    const subject = await screen.findByText("Hello there", { selector: ".row__subject-text" });
+    await userEvent.click(subject);
+    await waitFor(() => expect(navigation.path()).toBe("/inbox/k1"));
+
+    const markUnread = await screen.findByRole("button", { name: strings.conversation.markUnread });
+    await userEvent.click(markUnread);
+
+    await waitFor(() => expect(navigation.path()).toBe("/inbox"));
+    const row = await screen.findByRole("row", { name: /Hello there/ });
+    expect(row.getAttribute("data-unread")).toBe("true");
     expect(api.actionCalls()[0]).toMatchObject({ op: "mark_unread", threads: ["k1"], view: "inbox" });
   });
 

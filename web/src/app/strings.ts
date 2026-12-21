@@ -172,6 +172,12 @@ export const strings = {
     // bounded wording, never the bare "Syncing mail…" text.
     syncingProgress: "Syncing {folder}: {done} of {total} messages",
     syncingGeneric: "Syncing mail…",
+    // The backend connection light left of the account address (velo-47r).
+    connection: {
+      connecting: "Connecting to Vélo",
+      connected: "Connected to Vélo",
+      disconnected: "Not connected to Vélo",
+    },
     skipToContent: "Skip to content",
     drawerClose: "Close navigation",
   },
@@ -403,6 +409,13 @@ export const strings = {
     // applies to this browser only (SPEC §5.6).
     sendingPasswordLocalOnly: "These apply to this browser only.",
     sendingUsernameLabel: "Separate sending username",
+    sendingAddressLabel: "Sending address",
+    sendingAddressHint:
+      "The address your mail is sent from. Leave blank to send from your sign-in username. Set it when your mail server only accepts a specific address, such as a verified sender at Amazon SES.",
+    saveSendingAddress: "Save sending address",
+    sendingAddressSaved: "Sending address saved.",
+    sendingAddressCleared: "Sending address cleared; mail is sent from your sign-in username.",
+    sendingAddressFailed: "Couldn't save the sending address. Please try again.",
     sendingPasswordLabel: "Separate sending password",
     // A saved separate sending password (velo-bf4). The mask is a fixed eight
     // bullets, never the real length; the server never returns the password.

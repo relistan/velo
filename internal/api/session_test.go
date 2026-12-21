@@ -19,6 +19,7 @@ func TestSessionEndpointShape(t *testing.T) {
 	settings := store.DefaultSettings()
 	settings.Signature = "Ann"
 	settings.SenderName = "Ann Lee"
+	settings.SenderAddress = "ann@relay.example.test"
 	settings.PageSize = 25
 	settings.Theme = store.ThemeDark
 	settings.Shortcuts = false
@@ -40,8 +41,9 @@ func TestSessionEndpointShape(t *testing.T) {
 		t.Errorf("user = %+v, want id 42 and the mail login", got.User)
 	}
 
-	if got.Settings.Signature != "Ann" || got.Settings.SenderName != "Ann Lee" {
-		t.Errorf("settings signature/senderName = %+v", got.Settings)
+	if got.Settings.Signature != "Ann" || got.Settings.SenderName != "Ann Lee" ||
+		got.Settings.SenderAddress != "ann@relay.example.test" {
+		t.Errorf("settings signature/senderName/senderAddress = %+v", got.Settings)
 	}
 
 	if got.Settings.PageSize != 25 || got.Settings.Theme != string(store.ThemeDark) {

@@ -36,6 +36,11 @@ export interface UserSummary {
 export interface SettingsSummary {
   readonly signature: string;
   readonly senderName: string;
+  /**
+   * The address mail is sent as, or "" to send as the sign-in username (SPEC
+   * §5.6). Needed when the relay authorizes a different identity than the login.
+   */
+  readonly senderAddress: string;
   readonly conversationView: boolean;
   readonly density: "default" | "comfortable" | "compact";
   readonly pageSize: number;
@@ -83,6 +88,7 @@ export interface SessionResponse {
 export interface SettingsPatch {
   readonly signature?: string;
   readonly senderName?: string;
+  readonly senderAddress?: string;
   readonly conversationView?: boolean;
   readonly density?: SettingsSummary["density"];
   readonly pageSize?: number;

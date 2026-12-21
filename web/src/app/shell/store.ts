@@ -96,6 +96,13 @@ export interface SyncProgress {
   readonly folder?: string;
 }
 
+/**
+ * ConnectionState is the backend reachability shown by the top-bar light
+ * (velo-47r): connecting before the event stream opens, connected while it is
+ * up, and disconnected when the stream errors and the browser retries.
+ */
+export type ConnectionState = "connecting" | "connected" | "disconnected";
+
 /** FocusTarget names a control the keyboard asked to receive focus (032). */
 export type FocusTarget =
   | { readonly kind: "row"; readonly key: string }
@@ -202,6 +209,8 @@ export interface ShellStore {
   readonly expandedFolders: Signal<ReadonlySet<number>>;
   /** syncProgress is the first-sync status indicator, or null when idle. */
   readonly syncProgress: Signal<SyncProgress | null>;
+  /** connection reports backend reachability for the top-bar status light. */
+  readonly connection: Signal<ConnectionState>;
   /**
    * announce is the last view-change message for the polite live region (033,
    * SPEC §15.8), or null before the first change.
@@ -464,6 +473,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   });
   const announce = signal<string | null>(null);
   const syncProgress = signal<SyncProgress | null>(null);
+  const connection = signal<ConnectionState>("connecting");
   // searching is the "Searching older mail…" notice (030). It is true only for a
   // search route whose latest answer said a server pass is running, and it is
   // cleared on a matching `search_more`, a later non-searching answer, a route
@@ -1475,6 +1485,16 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     for (const name of Object.values(eventNames)) {
       source.addEventListener(name, (ev) => handleEvent(name, ev.data));
     }
+
+    // The stream's open/error events are the backend reachability signal the
+    // top-bar light reports (velo-47r). EventSource reconnects on its own, so
+    // no timer or extra health probe is needed.
+    source.addEventListener("open", () => {
+      connection.value = "connected";
+    });
+    source.addEventListener("error", () => {
+      connection.value = "disconnected";
+    });
   };
 
   const setCache = (key: string, response: ThreadsResponse): void => {
@@ -2381,6 +2401,25 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       applyOptimistic(req);
     }
     const readEffect = readUpdate === undefined ? null : readState.emit(readUpdate);
+
+    // Marking the open conversation unread returns to the list, where the row
+    // now reads bold/unread (velo-mpz). The store owns this so the toolbar and
+    // the keyboard shortcut behave the same; the optimistic read update above
+    // already touched the cache the list paints on Back.
+    const openKey = route.value.threadKey;
+    if (
+      req.op === "mark_unread" &&
+      openKey !== undefined &&
+      ((req.threads ?? []).includes(openKey) ||
+        (req.messages ?? []).some(
+          (id) =>
+            detailState.value.kind === "ready" &&
+            detailState.value.detail.messages.some((message) => message.id === id),
+        ))
+    ) {
+      backToList();
+    }
+
     inFlight++;
 
     try {
@@ -2930,6 +2969,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     folderSectionOpen,
     expandedFolders,
     syncProgress,
+    connection,
     announce,
     toasts,
     compose,

@@ -16,6 +16,7 @@ const session: SessionResponse = {
   settings: {
     signature: "",
     senderName: "",
+    senderAddress: "",
     conversationView: true,
     density: "default",
     pageSize: 50,
@@ -116,6 +117,26 @@ describe("shell events", () => {
 
     store.dispose();
     expect(events.sources[0]?.closed).toBe(true);
+  });
+
+  it("tracks the connection state from the stream open and error events", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", page(1, "x"));
+    const nav = new FakeNavigation("/inbox");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    expect(store.connection.value).toBe("connecting");
+
+    events.last()?.open();
+    expect(store.connection.value).toBe("connected");
+
+    events.last()?.fail();
+    expect(store.connection.value).toBe("disconnected");
+
+    events.last()?.open();
+    expect(store.connection.value).toBe("connected");
+    store.dispose();
   });
 
   it("updates navigation counts and the title from a counts event", async () => {
