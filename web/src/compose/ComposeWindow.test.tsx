@@ -1,4 +1,5 @@
-import { fireEvent, screen, waitFor } from "@testing-library/preact";
+import { act, fireEvent, screen, waitFor } from "@testing-library/preact";
+import type { Editor } from "@tiptap/core";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { render } from "@testing-library/preact";
@@ -248,6 +249,31 @@ describe("ComposeWindow", () => {
     store.seedQuote('<div class="gmail_quote"><blockquote>Late quote</blockquote></div>');
 
     await waitFor(() => expect(document.querySelector(".ProseMirror")?.innerHTML ?? "").toContain("Late quote"));
+  });
+
+  it("keeps every keystroke typed between a render and its effect flush", async () => {
+    const { store } = renderWindow({ mode: "new", body: "<p></p>" });
+
+    const dom = await waitFor(() => {
+      const el = document.querySelector(".ProseMirror") as (HTMLElement & { editor?: Editor }) | null;
+      if (el?.editor === undefined) {
+        throw new Error("editor not mounted yet");
+      }
+      return el;
+    });
+    const editor = dom.editor!;
+
+    // The first keystroke renders the window; the second lands before that
+    // render's effects flush. The sync effect must not mistake the first
+    // keystroke's echo for an external seed and reset the editor to it.
+    editor.commands.insertContent("a");
+    await Promise.resolve();
+    await Promise.resolve();
+    editor.commands.insertContent("b");
+    await act(async () => undefined);
+
+    expect(editor.getText()).toBe("ab");
+    expect(store.html.value).toBe("<p>ab</p>");
   });
 
   it("offers the font-size, colour and insert-link controls", async () => {

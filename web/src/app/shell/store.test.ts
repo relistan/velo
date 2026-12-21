@@ -957,13 +957,15 @@ describe("createShellStore search (030)", () => {
 
   it("raises the notice from the answer and clears it on a matching search_more, refetching once", async () => {
     const api = new FakeApi().onFolders({ folders: [], delim: "/" });
-    // The first answer reports a running pass; the refetch after search_more
-    // answers with the merged rows and searching=false, as the server does.
+    // The first answer reports a running pass. The refetch after search_more
+    // answers with the merged rows and, as the server does for every search
+    // request, searching=true because it submits another pass: that answer must
+    // not bring the notice back.
     let calls = 0;
     api.threads = async (query) => {
       calls++;
 
-      return searchPage(query.q ?? "", calls === 1);
+      return searchPage(query.q ?? "", true);
     };
     const nav = new FakeNavigation("/search/quokka");
     const events = new FakeEventSourceFactory();
@@ -988,6 +990,33 @@ describe("createShellStore search (030)", () => {
     // The notice is gone and exactly one refetch ran.
     expect(store.searching.value).toBe(false);
     expect(calls).toBe(2);
+    store.dispose();
+  });
+
+  it("clears the notice without a refetch on a search_more that merged nothing", async () => {
+    const api = new FakeApi().onFolders({ folders: [], delim: "/" }).onThreads("search:quokka", searchPage("quokka", true));
+    const nav = new FakeNavigation("/search/quokka");
+    const events = new FakeEventSourceFactory();
+    const store = createShellStore({
+      api,
+      navigation: nav,
+      clock: new FakeClock(),
+      locale: "en-US",
+      timeZone: "UTC",
+      onSignedOut: () => undefined,
+      eventSource: events.open,
+    });
+    store.setSession(session);
+
+    await store.start();
+    expect(store.searching.value).toBe(true);
+    const before = api.calls.filter((c) => c.kind === "threads").length;
+
+    events.last()?.push("search_more", { query: "quokka", merged: false });
+    await flush();
+
+    expect(store.searching.value).toBe(false);
+    expect(api.calls.filter((c) => c.kind === "threads").length).toBe(before);
     store.dispose();
   });
 

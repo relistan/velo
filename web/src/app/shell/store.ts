@@ -1398,9 +1398,11 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       case "search_more": {
         // 029 publishes the query as typed. The server-pass hits are now in the
         // cache, so the notice drops and one refetch shows them (SPEC §14.3,
-        // §11.2). A notice for another query, or for a route the user has left,
-        // refetches nothing (030 plan §4).
-        const payload = parseJSON<{ query?: string }>(data);
+        // §11.2). A pass that merged nothing (`merged` false) still ends the
+        // notice, but there is nothing new to show, so it refetches nothing and
+        // cannot re-arm a pass. A notice for another query, or for a route the
+        // user has left, refetches nothing (030 plan §4).
+        const payload = parseJSON<{ query?: string; merged?: boolean }>(data);
         if (payload?.query === undefined) {
           return;
         }
@@ -1411,13 +1413,25 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         }
 
         clearSearchNotice();
+        if (payload.merged === false) {
+          // Cached answers for this query still say `searching`; drop that so a
+          // Back to them does not raise the notice again.
+          for (const [key, hit] of [...cache.entries()]) {
+            if (key.startsWith(`search:${payload.query}|`) && hit.searching === true) {
+              setCache(key, { ...hit, searching: false });
+            }
+          }
+
+          return;
+        }
+
         for (const key of [...cache.keys()]) {
           if (key.startsWith(`search:${payload.query}|`)) {
             cache.delete(key);
           }
         }
 
-        void loadList(current, false);
+        void loadList(current, false, true);
 
         return;
       }
@@ -1735,7 +1749,11 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }, searchNoticeDeadlineMs);
   };
 
-  const loadList = async (current: Route, useCache: boolean): Promise<void> => {
+  // loadList fetches the current page. `merged` marks the one refetch that shows
+  // a finished server pass: the server answers every search request with
+  // `searching` while it submits another pass, but this answer is the merged
+  // result and the pass is already done, so it must not re-raise the notice.
+  const loadList = async (current: Route, useCache: boolean, merged = false): Promise<void> => {
     const key = cacheKey(current, pageSize(), conversationView());
 
     // An unknown folder name (a stale or hand-edited URL) has nothing to fetch:
@@ -1779,8 +1797,9 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       listState.value = { kind: "ready", response: shown };
       if (current.view === "search") {
         // The notice follows the answer: `searching` raises it, a later answer
-        // without it (the merge is done) drops it (030 plan §3).
-        setSearchNotice(response.searching === true);
+        // without it (the merge is done) drops it (030 plan §3). The refetch after
+        // `search_more` is the merge itself, so it never raises the notice.
+        setSearchNotice(!merged && response.searching === true);
       }
     } catch (err) {
       if (generation !== gen || sequences.get(key) !== seq) {

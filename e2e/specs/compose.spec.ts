@@ -156,9 +156,21 @@ test.describe("compose", () => {
     await compose.getByRole("button", { name: strings.compose.close }).click();
     await expect(compose).toHaveCount(0);
 
-    await grid.getByText("Autosaved draft").click();
+    // Nothing below depends on time, and the reopened window needs it to flow:
+    // Preact flushes a fresh mount's effects (which lazy-load the editor) on the
+    // next animation frame or 100 ms timer, and a paused page clock freezes both.
+    await page.clock.resume();
+
+    // Closing full-saves the draft, which supersedes the autosaved copy under a
+    // new UID, and the row the grid still shows may point at the deleted copy
+    // (a 404 "That draft does not exist."). Refresh and reopen until the row is
+    // the live one; the server clock is paused, so no poll refreshes it for us.
     const reopened = page.getByRole("region", { name: "Autosaved draft" });
-    await expect(reopened).toBeVisible();
+    await expect(async () => {
+      await page.getByRole("button", { name: strings.shell.refresh }).click();
+      await grid.getByText("Autosaved draft").click();
+      await expect(reopened).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
     await expect(reopened.getByLabel(strings.compose.subject)).toHaveValue("Autosaved draft");
     await expect(reopened.getByRole("textbox", { name: strings.compose.body })).toContainText("Autosaved body text");
   });
@@ -246,6 +258,12 @@ test.describe("compose", () => {
     const compose = await fillNew(page, recipient, "Too late to undo");
     await compose.getByRole("button", { name: strings.compose.send }).click();
 
+    // The toast means the server armed the send and stamped its deadline from
+    // the paused server clock. Stepping before that would move the clock first
+    // and arm the send a full delay after it, so it would never come due.
+    const toast = page.getByRole("status").filter({ hasText: strings.toast.sent });
+    await expect(toast).toBeVisible();
+
     // Step both clocks past the 5 s Undo Send delay. The page clock is paused at
     // 6 s and the sent toast lives 10 s, so the toast is still on screen even
     // though the message was sent.
@@ -253,7 +271,6 @@ test.describe("compose", () => {
     await page.locator('a[href="/sent"]').click();
     await expect(page.getByRole("grid", { name: strings.shell.listLabel })).toContainText("Too late to undo", { timeout: 30_000 });
 
-    const toast = page.getByRole("status").filter({ hasText: strings.toast.sent });
     await expect(toast).toBeVisible();
     await toast.getByRole("button", { name: strings.toast.undo }).click();
     await expect(page.getByRole("alert").filter({ hasText: strings.toast.undoSendFailed })).toBeVisible();

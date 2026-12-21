@@ -187,10 +187,10 @@ func TestSearchPassThreadsHitIntoExistingConversation(t *testing.T) {
 }
 
 // TestSearchPassPublishesSearchMore proves a pass that finishes its scope after
-// merging hits publishes `search_more` with the query as typed (plan §2.6). The
-// hit is appended after the sync, so the pass genuinely does work; a pass with
-// nothing to merge must not publish (029 review B9, TestSearchPassNoOpDoesNot
-// ClaimCompleteness).
+// merging hits publishes `search_more` with the query as typed and merged true
+// (plan §2.6). The hit is appended after the sync, so the pass genuinely does
+// work; a pass with nothing to merge says merged false (029 review B9,
+// TestSearchPassNoOpDoesNotAskForRefetch).
 func TestSearchPassPublishesSearchMore(t *testing.T) {
 	t.Parallel()
 
@@ -227,6 +227,10 @@ func TestSearchPassPublishesSearchMore(t *testing.T) {
 
 	if more.Query != typed {
 		t.Errorf("search_more query = %q, want the query as typed %q", more.Query, typed)
+	}
+
+	if !more.Merged {
+		t.Error("search_more merged = false, want true for a pass that merged a hit")
 	}
 }
 
@@ -1209,10 +1213,11 @@ func TestSearchPassTextBudgetDoesNotClaimCompleteness(t *testing.T) {
 	}
 }
 
-// TestSearchPassNoOpDoesNotClaimCompleteness proves a pass with nothing left to
-// merge publishes no `search_more`, so a 030 refetch that submits another pass
-// cannot re-arm a loop (029 review B9's third reproduction).
-func TestSearchPassNoOpDoesNotClaimCompleteness(t *testing.T) {
+// TestSearchPassNoOpDoesNotAskForRefetch proves a pass with nothing left to merge
+// still ends the notice but publishes `search_more` with merged false, so a 030
+// refetch that submits another pass cannot re-arm a loop (029 review B9's third
+// reproduction) and a repeated query does not hold the notice up.
+func TestSearchPassNoOpDoesNotAskForRefetch(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
@@ -1220,8 +1225,8 @@ func TestSearchPassNoOpDoesNotClaimCompleteness(t *testing.T) {
 	h.mail.Append("INBOX", bodyWordMessage("<noop@test>", "Report", "zanzibar"))
 	h.start()
 
-	// The first pass does the work and publishes; subsequent passes have nothing
-	// to merge and must stay silent.
+	// The first pass does the work and publishes merged; subsequent passes have
+	// nothing to merge and publish merged false.
 	w := mustWorker(t, h)
 	pub := &fakePublisher{}
 	w.cfg.Publisher = pub
@@ -1241,8 +1246,20 @@ func TestSearchPassNoOpDoesNotClaimCompleteness(t *testing.T) {
 		}
 	}
 
-	if n := len(pub.byName(events.NameSearchMore)); n != 1 {
-		t.Errorf("search_more events = %d after no-op passes, want no further publish", n)
+	got := pub.byName(events.NameSearchMore)
+	if len(got) != 4 {
+		t.Fatalf("search_more events = %d after three no-op passes, want 4", len(got))
+	}
+
+	for i, ev := range got {
+		more, ok := ev.Data.(events.SearchMore)
+		if !ok {
+			t.Fatalf("event %d payload = %T, want events.SearchMore", i, ev.Data)
+		}
+
+		if want := i == 0; more.Merged != want {
+			t.Errorf("event %d merged = %v, want %v", i, more.Merged, want)
+		}
 	}
 }
 

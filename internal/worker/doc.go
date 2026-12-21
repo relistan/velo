@@ -76,7 +76,9 @@
 //     every readable text part, including one bounded descent into a
 //     message/rfc822 forward, so no term IMAP matched is dropped — and a snippet
 //     from the part a reader sees, so the local FTS query matches it afterwards;
-//     only then is `search_more` published with the query as typed. A refused plan
+//     only then is `search_more` published with the query as typed and a
+//     `merged` flag (false for a pass that completed its scope but had nothing
+//     new to ingest, so the client can clear its notice). A refused plan
 //     runs no pass, a refused folder is skipped, a transport failure still ends
 //     the pass, and identical submissions in one drain coalesce to a single UID
 //     SEARCH.

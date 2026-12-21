@@ -58,12 +58,13 @@ import (
 // the query's scope. A pass that stopped at a cap (searchPassHitCap, or a text
 // budget spent) has *not* finished the scope, so it must not claim completeness
 // (029 review B9): it publishes nothing, leaving the notice up rather than
-// declaring a truncated page final. A pass with nothing left to do publishes
-// nothing either — the third face of the same defect: 030 refetches on
-// `search_more`, the refetch submits another pass, and a no-op pass that
-// republished would re-arm forever. So the only pass that publishes is one that
-// finished its scope and actually merged hits, which makes the SPA's refetch
-// converge.
+// declaring a truncated page final. A pass with nothing left to do still
+// finished its scope, so it publishes too, but with `merged` false — the third
+// face of the same defect: 030 refetches on `search_more`, the refetch submits
+// another pass, and a no-op pass that asked for another refetch would re-arm
+// forever. Only a pass that actually merged hits says `merged` true and gets a
+// refetch, which makes the SPA's refetch converge, while a no-op pass just ends
+// the notice (a repeated query would otherwise keep it up to the SPA deadline).
 //
 // A folder the server refuses to read is the exception, and is not a truncation:
 // no pass can ever search it, so treating it as "more to come" would leave the
@@ -71,10 +72,9 @@ import (
 //
 // The notice's *lifetime* is 030's to own: a complete pass publishes
 // `search_more`, a failed pass drops the notice with its classified error, and a
-// refetch-submitted pass that has nothing left to merge stays silent, leaving 030
-// a client-side timeout as the last resort (the non-blocking contract the review
-// recorded next to B9). This item only fixes what a pass may *claim*, not how the
-// SPA ends the notice.
+// pass a cap truncated stays silent, leaving 030 a client-side timeout as the
+// last resort (the non-blocking contract the review recorded next to B9). This
+// item only fixes what a pass may *claim*, not how the SPA ends the notice.
 
 // Per-pass caps. They bound the foreground lane's occupation and the disk a pass
 // can spend on text, so a broad query against a huge mailbox cannot starve
@@ -138,18 +138,23 @@ func (w *worker) runSearchPass(ctx context.Context, query string) JobResult {
 		}
 	}
 
-	// Only a pass that finished its scope and merged hits may claim completeness
-	// (B9). A spent cap, or a hit whose text could not be decoded, means more of
-	// the scope is unseen, so publishing `search_more` here would tell the SPA a
-	// truncated page is final — and, once 030 refetches on it, re-arm a pass that
-	// truncates again (a refetch loop). A no-op pass publishes nothing for the same
-	// loop reason: the refetch already shows the complete (already-cached) result
-	// set, so a second event would only re-arm it.
-	if budget.incomplete || !budget.didWork {
+	// Only a pass that finished its scope may claim completeness (B9). A spent
+	// cap, or a hit whose text could not be decoded, means more of the scope is
+	// unseen, so publishing `search_more` here would tell the SPA a truncated page
+	// is final — and, once 030 refetches on it, re-arm a pass that truncates again
+	// (a refetch loop). A pass that finished with nothing to merge does claim it,
+	// but says so with Merged false: the SPA drops its notice without refetching,
+	// so the refetch that submits another pass cannot re-arm a loop, and a
+	// repeated query whose text is already cached does not leave "Searching older
+	// mail…" up until the SPA's deadline.
+	if budget.incomplete {
 		return JobResult{}
 	}
 
-	w.publish(events.Event{Name: events.NameSearchMore, Data: events.SearchMore{Query: q.Input()}})
+	w.publish(events.Event{
+		Name: events.NameSearchMore,
+		Data: events.SearchMore{Query: q.Input(), Merged: budget.didWork},
+	})
 
 	return JobResult{}
 }
@@ -161,7 +166,7 @@ func (w *worker) runSearchPass(ctx context.Context, query string) JobResult {
 // hit's text could not be decoded so it stays a target — because a pass that
 // cannot see the whole scope must not claim completeness. didWork records that at
 // least one target was handled. `search_more` is published only when the pass
-// finished its scope and did work (029 review B9).
+// finished its scope (029 review B9), and carries didWork as `merged`.
 type searchPassBudget struct {
 	hits       int
 	textBytes  int

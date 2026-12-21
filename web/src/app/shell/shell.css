@@ -647,9 +647,9 @@
 
 .row__check input {
   display: block;
-  width: 18px;
-  height: 18px;
-  margin: 0 6px;
+  width: 24px;
+  height: 24px;
+  margin: 0 3px;
   cursor: pointer;
   accent-color: var(--color-accent);
 }
@@ -1034,17 +1034,19 @@
   align-items: center;
 }
 
+/* Both checkboxes are 24 px square, the WCAG 2.5.8 minimum target size that
+ * axe's target-size rule enforces (velo-9md). */
 .list-toolbar__check,
 .row__check input {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   margin: 0;
   cursor: pointer;
   accent-color: var(--color-accent);
 }
 
 .list-toolbar__check {
-  margin-left: 6px;
+  margin-left: 3px;
 }
 
 .list-toolbar--selected .list-toolbar__check {

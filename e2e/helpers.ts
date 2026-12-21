@@ -28,12 +28,17 @@ export async function openFolders(page: Page): Promise<void> {
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
 }
 
-/** clockLeadMs is how far before epoch the page clock starts before load. */
-const clockLeadMs = 1_000;
+/**
+ * clockLeadMs is how far before epoch the page clock starts before load. It must
+ * outlast the load and sign-in that run on the live clock: pauseAt cannot move
+ * backwards, so a slow sign-in on a busy machine would otherwise fail with
+ * "Cannot fast-forward to the past".
+ */
+const clockLeadMs = 10_000;
 
 /**
  * startClock pins page.clock to the same instant the server clock starts at, so
- * autosave/toast deadlines and Undo Send agree. The clock starts a second
+ * autosave/toast deadlines and Undo Send agree. The clock starts clockLeadMs
  * earlier and runs naturally through load, because a clock paused before the
  * first navigation also freezes requestAnimationFrame and Playwright's stability
  * polling would never settle a click; pauseOnceLoaded then stops it on epoch.

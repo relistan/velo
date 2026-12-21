@@ -115,10 +115,13 @@ type Send struct {
 }
 
 // SearchMore reports that the server pass finished its query's scope, so the
-// SPA may drop its "Searching older mail…" notice and refetch; it is not
-// published by a pass a cap truncated (029 review B9).
+// SPA may drop its "Searching older mail…" notice; it is not published by a pass
+// a cap truncated (029 review B9). Merged says whether the pass added anything to
+// the cache: only then is a refetch worth making, so a pass with nothing left to
+// merge ends the notice without re-arming a refetch loop.
 type SearchMore struct {
-	Query string `json:"query"`
+	Query  string `json:"query"`
+	Merged bool   `json:"merged"`
 }
 
 // SignedOut reports that the user's credentials were refused (SPEC §5.5).

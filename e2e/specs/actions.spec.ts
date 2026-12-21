@@ -70,17 +70,21 @@ test.describe("actions", () => {
     await expect(page.getByRole("grid", { name: strings.shell.listLabel })).toContainText("Project kickoff");
   });
 
-  test("reports one conversation as spam and files it in Spam", async ({ page, velo }) => {
+  test("files one conversation in Spam through the Move to picker", async ({ page, velo }) => {
     await signIn(page, velo);
     const grid = page.getByRole("grid", { name: strings.shell.listLabel });
     const row = grid.getByRole("row").filter({ hasText: "Lunch on Friday" });
-    await row.hover();
-    // Report spam is a selection-toolbar action, so select exactly that row.
     await row.getByRole("checkbox").check();
-    const toolbar = page.getByRole("toolbar", { name: strings.shell.listLabel });
-    await toolbar.getByRole("button", { name: strings.actions.reportSpamLabel }).click();
 
-    await expect(page.getByRole("status").filter({ hasText: strings.actions.reportedSpam })).toBeVisible();
+    // There is no Report spam control (velo-qu8): Spam is reached by moving. The
+    // picker lists folders by their server name, which for the Spam role is Junk.
+    const toolbar = page.getByRole("toolbar", { name: strings.shell.listLabel });
+    await expect(toolbar.getByRole("button", { name: /spam/i })).toHaveCount(0);
+    await toolbar.getByRole("button", { name: strings.actions.moveTo }).click();
+    const picker = page.getByRole("dialog", { name: strings.keyboard.folderPickerTitle });
+    await picker.getByRole("button", { name: "Junk", exact: true }).click();
+
+    await expect(page.getByRole("status").filter({ hasText: strings.actions.moved })).toBeVisible();
     await expect(grid).not.toContainText("Lunch on Friday");
 
     await page.locator('a[href="/spam"]').click();

@@ -17,9 +17,13 @@ test.describe("keyboard", () => {
     await expect(rows).not.toHaveCount(0);
     await expect(dialog.locator("kbd").filter({ hasText: /^c$/ })).toHaveCount(1);
     await expect(dialog.locator("kbd").filter({ hasText: /^e, y$/ })).toHaveCount(1);
-    await expect(
-      dialog.locator(".shortcut-row").filter({ hasText: strings.keyboard.labels.archive }),
-    ).toContainText("e, y");
+    // "Archive" is also a prefix of "Archive and go newer/older", so match the
+    // label cell exactly to pick the plain Archive row.
+    const archiveRow = dialog.locator(".shortcut-row").filter({
+      has: page.locator(".shortcut-row__label").getByText(strings.keyboard.labels.archive, { exact: true }),
+    });
+    await expect(archiveRow).toHaveCount(1);
+    await expect(archiveRow).toContainText("e, y");
   });
 
   test("moves through the help dialog by keyboard and closes it with Esc", async ({ page, velo }) => {

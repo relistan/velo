@@ -1,5 +1,5 @@
 import type { JSX } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Editor } from "./tiptap";
 import { strings } from "../app/strings";
 import { plainCarriage, plainText } from "./plain";
@@ -97,7 +97,14 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
   // Apply a later external body (reply/forward quote seed). Skip when the value
   // is already what the editor holds, so a plain toggle or keystroke echo does
   // not reset the caret. emitUpdate:false keeps this from re-reporting upward.
-  useEffect(() => {
+  //
+  // This must be a layout effect. A passive effect flushes after the next frame
+  // (or 100 ms), so a keystroke typed in between makes lastApplied newer than
+  // the prop this render captured; the stale prop then looked like an external
+  // seed and setContent rewound the editor, dropping characters. A layout effect
+  // runs synchronously in the commit, so it compares against lastApplied before
+  // the passive-effect flush window in which that input could land.
+  useLayoutEffect(() => {
     const editor = editorRef.current;
     if (editor === null || initialHtml === lastApplied.current) {
       return;

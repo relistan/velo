@@ -1135,7 +1135,7 @@ costs at most a stale screen until the next one:
 | `sync` | `{phase, done, total}` | Shows first-sync progress quietly in the list footer |
 | `action_failed` | `{action_id, message}` | Toast, refetch |
 | `send` | `{send_id, state, message?, code?, draft?}` | Toast on `failed`, worded from `code` (§18); "View message" link on `sent` |
-| `search_more` | `{query}` | Refetches results if still showing that query |
+| `search_more` | `{query, merged}` | Drops the "Searching older mail…" notice; refetches results if `merged` and still showing that query |
 | `signed_out` | `{reason}` | Shows sign-in |
 
 ## 15. Web application
@@ -1192,7 +1192,7 @@ optionally followed by `/<thread-key>`; pages as `/inbox/p2`.
   folders.
 - **Toolbar**: select menu (All, None, Read, Unread, Starred, Unstarred),
   refresh, more; when a selection exists, the action buttons replace
-  refresh: Archive, Report spam, Delete, Mark as read/unread, Move to,
+  refresh: Archive, Delete, Mark as read/unread, Move to,
   more. Pagination on the right.
 - **Toasts** appear bottom-left, carry Undo where it applies, and stay
   for 10 s.
@@ -1344,14 +1344,13 @@ typing in a field, except the `⌘/Ctrl` combinations.
 | `j` / `k` | Older / newer conversation | `n` / `p` | Next / previous message in conversation |
 | `o`, `Enter` | Open | `u` | Back to list |
 | `e`, `y` | Archive | `#` | Delete |
-| `!` | Report spam | `s` | Star / unstar |
+| `?` | Show all shortcuts | `s` | Star / unstar |
 | `x` | Select | `z` | Undo |
 | `Shift+i` / `Shift+u` | Mark read / unread | `v`, `l` | Move to |
 | `r` / `a` / `f` | Reply / reply all / forward | `[` / `]` | Archive and go newer / older |
 | `g i` `g s` `g t` `g d` `g a` | Go to Inbox, Starred, Sent, Drafts, All Mail | `g l` | Go to folder |
 | `* a` `* n` `* r` `* u` `* s` `* t` | Select all, none, read, unread, starred, unstarred | `.` | More actions menu |
 | `⌘/Ctrl+Enter` | Send | `Esc` | Close dialog or leave field |
-| `?` | Show all shortcuts | | |
 
 `l` ("Label as" in Gmail) opens the same folder picker as `v`, because a
 message has one folder (intent: folders, not labels).
@@ -1598,7 +1597,7 @@ the same way.
 **Playwright (`e2e/`):**
 
 - Sign in (default and custom servers), list, open, archive and undo,
-  delete, spam, star, move, select-all actions, pagination.
+  delete, move to Spam, star, move, select-all actions, pagination.
 - Compose with attachments, reply inline, forward, draft autosave and
   reopen (including the size gate and its warning), Undo Send, send
   failure, SMTP-auth failure with the update-credentials path.
