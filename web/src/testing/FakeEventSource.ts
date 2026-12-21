@@ -33,6 +33,20 @@ export class FakeEventSource implements EventSourceLike {
   /** push delivers one `event:`/`data:` frame to its listeners. */
   push(type: string, data: unknown): void {
     const payload = typeof data === "string" ? data : JSON.stringify(data);
+    this.dispatch(type, payload);
+  }
+
+  /** open delivers the EventSource `open` event (the stream connected). */
+  open(): void {
+    this.dispatch("open", "");
+  }
+
+  /** fail delivers the EventSource `error` event (the stream dropped). */
+  fail(): void {
+    this.dispatch("error", "");
+  }
+
+  private dispatch(type: string, payload: string): void {
     const listeners = this.listeners.get(type);
     if (listeners === undefined) {
       return;
