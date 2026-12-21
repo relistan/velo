@@ -208,6 +208,12 @@ func setEnv(c *Config, name, value string) error {
 			return err
 		}
 		c.Limits.BodyDiskMB = v
+	case "VELO_LIMITS_IMAGE_REDIRECT_HOPS":
+		v, err := parseInt(name, value)
+		if err != nil {
+			return err
+		}
+		c.Limits.ImageRedirectHops = v
 	case "VELO_TLS_TRUST_CA_FILE":
 		c.TLSTrust.CAFile = value
 	default:
@@ -248,6 +254,7 @@ func supportedEnv() []string {
 		"VELO_LIMITS_CACHE_IDLE_DAYS",
 		"VELO_LIMITS_BODY_DAYS",
 		"VELO_LIMITS_BODY_DISK_MB",
+		"VELO_LIMITS_IMAGE_REDIRECT_HOPS",
 		"VELO_TLS_TRUST_CA_FILE",
 	}
 }

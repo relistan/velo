@@ -4,7 +4,8 @@
 // guard's address rules only (never the mail-server allowlists), resolve once,
 // dial the vetted address, verify TLS with the operator's trust pool.
 //
-// It fetches GET only, sends no cookies or referrer, refuses redirects and
+// It fetches GET only, sends no cookies or referrer, follows at most a
+// configured number of same-scheme redirects through the guard, refuses
 // non-default ports, enforces a clock-driven 10 s deadline and a 10 MiB cap, and
 // returns only responses whose sniffed type is an image.
 package imgfetch
@@ -17,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/jonboulle/clockwork"
@@ -30,6 +32,10 @@ const Timeout = 10 * time.Second
 // MaxBytes is the SPEC §13.3 response cap; an over-cap body fails, never
 // truncates.
 const MaxBytes = 10 << 20
+
+// DefaultRedirectHops is the SPEC §13.3 redirect budget: the initial request
+// plus two additional hops.
+const DefaultRedirectHops = 2
 
 // Clock is the time seam the fetcher needs: a current instant and a timer the
 // unit test advances deterministically (like worker.Clock, TESTING §3.1/§4.5).
@@ -67,15 +73,24 @@ func requestReason(err error) string {
 	}
 }
 
-// Fetcher fetches guarded remote images through one netguard connector.
+// Fetcher fetches guarded remote images through one netguard connector. The
+// zero value follows no redirects; New and WithRedirectHops configure a budget.
 type Fetcher struct {
-	conn  *netguard.Connector
-	clock Clock
+	conn         *netguard.Connector
+	clock        Clock
+	redirectHops int
 }
 
-// New builds a Fetcher. A nil connector or clock fails closed on every fetch.
+// New builds a Fetcher with a budget of two redirect hops. A nil connector or
+// clock fails closed on every fetch.
 func New(conn *netguard.Connector, clock Clock) *Fetcher {
-	return &Fetcher{conn: conn, clock: clock}
+	return WithRedirectHops(conn, clock, DefaultRedirectHops)
+}
+
+// WithRedirectHops builds a Fetcher that follows at most redirectHops
+// additional same-scheme redirects; zero follows none.
+func WithRedirectHops(conn *netguard.Connector, clock Clock, redirectHops int) *Fetcher {
+	return &Fetcher{conn: conn, clock: clock, redirectHops: redirectHops}
 }
 
 // Fetch retrieves rawURL and returns its bytes and sniffed content type. Every
@@ -141,7 +156,76 @@ func endpointPort(u *url.URL) (port int, secure, ok bool) {
 }
 
 // do performs the GET through a transport whose dial goes through the guard.
-func (f *Fetcher) do(ctx context.Context, u *url.URL, port int, secure bool) ([]byte, string, error) {
+func (f *Fetcher) do(ctx context.Context, firstURL *url.URL, port int, secure bool) ([]byte, string, error) {
+	current := firstURL
+	for hop := 0; ; hop++ {
+		resp, err := f.request(ctx, current, port, secure)
+		if err != nil {
+			return nil, "", err
+		}
+
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+			location := resp.Header.Get("Location")
+			_ = resp.Body.Close()
+
+			if hop == f.redirectHops {
+				return nil, "", refuse("redirect budget exhausted")
+			}
+			if location == "" {
+				return nil, "", refuse("redirect missing location")
+			}
+
+			// A protocol-relative or relative Location would inherit the current
+			// scheme; refuse it rather than treating it as a new absolute target.
+			if strings.HasPrefix(location, "/") {
+				return nil, "", refuse("redirect unsupported target")
+			}
+
+			next, err := url.Parse(location)
+			if err != nil || next.Scheme == "" || next.Hostname() == "" {
+				return nil, "", refuse("redirect unsupported target")
+			}
+			next.User = nil
+			nextPort, nextSecure, ok := endpointPort(next)
+			if !ok {
+				return nil, "", refuse("redirect unsupported target")
+			}
+			if nextSecure != secure {
+				return nil, "", refuse("redirect scheme change")
+			}
+
+			port = nextPort
+			current = next
+			continue
+		}
+
+		defer func() { _ = resp.Body.Close() }()
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, "", refuse(fmt.Sprintf("upstream status %d", resp.StatusCode))
+		}
+
+		limited := io.LimitReader(resp.Body, MaxBytes+1)
+
+		body, err := io.ReadAll(limited)
+		if err != nil {
+			return nil, "", refuse("body read failed")
+		}
+
+		if len(body) > MaxBytes {
+			return nil, "", refuse("body over size cap")
+		}
+
+		contentType := http.DetectContentType(body)
+		if len(contentType) < len("image/") || contentType[:len("image/")] != "image/" {
+			return nil, "", refuse("response is not an image")
+		}
+
+		return body, contentType, nil
+	}
+}
+
+func (f *Fetcher) request(ctx context.Context, u *url.URL, port int, secure bool) (*http.Response, error) {
 	host := u.Hostname()
 
 	transport := &http.Transport{
@@ -171,7 +255,7 @@ func (f *Fetcher) do(ctx context.Context, u *url.URL, port int, secure bool) ([]
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, "", refuse("bad url")
+		return nil, refuse("bad url")
 	}
 
 	req.Header.Set("User-Agent", "")
@@ -180,36 +264,8 @@ func (f *Fetcher) do(ctx context.Context, u *url.URL, port int, secure bool) ([]
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, "", refuse(requestReason(err))
+		return nil, refuse(requestReason(err))
 	}
 
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		// Redirects are never followed (SPEC §13.3), so a CDN that redirects its
-		// images is refused; say so, because that is the common surprise.
-		return nil, "", refuse(fmt.Sprintf("redirect not followed (status %d)", resp.StatusCode))
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", refuse(fmt.Sprintf("upstream status %d", resp.StatusCode))
-	}
-
-	limited := io.LimitReader(resp.Body, MaxBytes+1)
-
-	body, err := io.ReadAll(limited)
-	if err != nil {
-		return nil, "", refuse("body read failed")
-	}
-
-	if len(body) > MaxBytes {
-		return nil, "", refuse("body over size cap")
-	}
-
-	contentType := http.DetectContentType(body)
-	if len(contentType) < len("image/") || contentType[:len("image/")] != "image/" {
-		return nil, "", refuse("response is not an image")
-	}
-
-	return body, contentType, nil
+	return resp, nil
 }

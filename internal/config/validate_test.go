@@ -173,6 +173,16 @@ func TestValidateTable(t *testing.T) {
 			want:   "limits.body_disk_mb",
 		},
 		{
+			name:   "negative image redirect hops",
+			mutate: func(c *Config) { c.Limits.ImageRedirectHops = -1 },
+			want:   "limits.image_redirect_hops",
+		},
+		{
+			name:   "excessive image redirect hops",
+			mutate: func(c *Config) { c.Limits.ImageRedirectHops = 11 },
+			want:   "limits.image_redirect_hops",
+		},
+		{
 			name:   "trusted proxy hostname",
 			mutate: func(c *Config) { c.HTTP.TrustedProxies = []string{"localhost"} },
 			want:   "trusted_proxies",
