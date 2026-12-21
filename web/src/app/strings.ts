@@ -400,6 +400,13 @@ export const strings = {
       "Set a separate username, password or both if your mail server uses different ones for sending than for receiving. A blank field uses your sign-in value.",
     sendingPasswordSet: "A separate sending login is set for this session.",
     sendingUsernameLabel: "Separate sending username",
+    sendingAddressLabel: "Sending address",
+    sendingAddressHint:
+      "The address your mail is sent from. Leave blank to send from your sign-in username. Set it when your mail server only accepts a specific address, such as a verified sender at Amazon SES.",
+    saveSendingAddress: "Save sending address",
+    sendingAddressSaved: "Sending address saved.",
+    sendingAddressCleared: "Sending address cleared; mail is sent from your sign-in username.",
+    sendingAddressFailed: "Couldn't save the sending address. Please try again.",
     sendingPasswordLabel: "Separate sending password",
     // A saved separate sending password (velo-bf4). The mask is a fixed eight
     // bullets, never the real length; the server never returns the password.

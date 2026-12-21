@@ -128,6 +128,7 @@ describe("HttpApiClient.session", () => {
       settings: {
         signature: "",
         senderName: "",
+        senderAddress: "",
         conversationView: true,
         density: "default",
         pageSize: 50,

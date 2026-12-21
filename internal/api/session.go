@@ -18,6 +18,7 @@ import (
 type userSettingsJSON struct {
 	Signature        string `json:"signature"`
 	SenderName       string `json:"senderName"`
+	SenderAddress    string `json:"senderAddress"`
 	ConversationView bool   `json:"conversationView"`
 	Density          string `json:"density"`
 	PageSize         int    `json:"pageSize"`
@@ -52,6 +53,7 @@ func settingsToJSON(s store.Settings) userSettingsJSON {
 	return userSettingsJSON{
 		Signature:        s.Signature,
 		SenderName:       s.SenderName,
+		SenderAddress:    s.SenderAddress,
 		ConversationView: s.ConversationView,
 		Density:          string(s.Density),
 		PageSize:         s.PageSize,
