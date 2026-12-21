@@ -172,6 +172,12 @@ export const strings = {
     // bounded wording, never the bare "Syncing mail…" text.
     syncingProgress: "Syncing {folder}: {done} of {total} messages",
     syncingGeneric: "Syncing mail…",
+    // The backend connection light left of the account address (velo-47r).
+    connection: {
+      connecting: "Connecting to Vélo",
+      connected: "Connected to Vélo",
+      disconnected: "Not connected to Vélo",
+    },
     skipToContent: "Skip to content",
     drawerClose: "Close navigation",
   },

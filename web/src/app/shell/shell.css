@@ -88,6 +88,9 @@
 }
 
 .topbar__account {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
   margin-left: auto;
   font-size: var(--text-sm);
   color: var(--color-text-muted);
@@ -96,6 +99,27 @@
   white-space: nowrap;
   max-width: 40vw;
   position: relative;
+}
+
+/* The backend connection light left of the account address (velo-47r). */
+.topbar__connection {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: var(--radius-pill);
+  background: var(--color-warning);
+}
+
+.topbar__connection[data-state="connecting"] {
+  background: var(--color-warning);
+}
+
+.topbar__connection[data-state="connected"] {
+  background: var(--color-accent);
+}
+
+.topbar__connection[data-state="disconnected"] {
+  background: var(--color-danger);
 }
 
 /* The first-sync status (velo-r7h). It sits between the controls and the

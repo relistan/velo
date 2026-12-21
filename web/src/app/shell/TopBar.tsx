@@ -30,6 +30,8 @@ export function TopBar({
   // below 768 px it follows the drawer (033, SPEC §15.9).
   const navExpanded = store.navExpanded.value;
   const sync = store.syncProgress.value;
+  const connection = store.connection.value;
+  const connectionLabel = strings.shell.connection[connection];
 
   // The first-sync status lives in the top bar so it never pushes the list or
   // the sheet (velo-r7h). It is a polite status region with clear wording, and
@@ -89,6 +91,13 @@ export function TopBar({
         </div>
       ) : null}
       <div class="topbar__account">
+        <span
+          class="topbar__connection"
+          data-state={connection}
+          role="img"
+          aria-label={connectionLabel}
+          title={connectionLabel}
+        />
         <button
           type="button"
           class="topbar__account-button"
