@@ -48,7 +48,7 @@ func (w *sseWriter) Flush() {}
 
 // newEventsTestServer builds an edge whose /api/events route uses the supplied
 // hub and clock, with an authenticator for user 42.
-func newEventsTestServer(t *testing.T, hub *events.Hub, clock clockwork.Clock) http.Handler {
+func newEventsTestServer(t *testing.T, hub *events.Hub, clock clockwork.Clock) (http.Handler, *fakeWorkers) {
 	t.Helper()
 
 	accounts := &fakeAccounts{
@@ -61,13 +61,15 @@ func newEventsTestServer(t *testing.T, hub *events.Hub, clock clockwork.Clock) h
 		settings: store.DefaultSettings(),
 	}
 
+	workers := &fakeWorkers{}
+
 	return newTestServer(Deps{
 		Auth:     &fakeAuth{userID: 42},
 		Accounts: accounts,
-		Workers:  &fakeWorkers{},
+		Workers:  workers,
 		Events:   hub,
 		Clock:    clock,
-	})
+	}), workers
 }
 
 // eventsRequest builds an authenticated GET /api/events request bound to ctx.
@@ -87,7 +89,7 @@ func TestServeEventsWritesFrame(t *testing.T) {
 
 	hub := events.New()
 	clock := clockwork.NewFakeClockAt(time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC))
-	h := newEventsTestServer(t, hub, clock)
+	h, _ := newEventsTestServer(t, hub, clock)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -139,7 +141,7 @@ func TestServeEventsKeepAlive(t *testing.T) {
 
 	hub := events.New()
 	clock := clockwork.NewFakeClockAt(time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC))
-	h := newEventsTestServer(t, hub, clock)
+	h, _ := newEventsTestServer(t, hub, clock)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -167,6 +169,52 @@ func TestServeEventsKeepAlive(t *testing.T) {
 	awaitDone(t, done)
 }
 
+// TestServeEventsTouchesWorkerWhileStreamOpen proves an open event stream
+// counts as activity (SPEC §7): the handler touches the worker on subscribe and
+// on every keep-alive tick, so a worker cannot idle-stop under a live stream.
+func TestServeEventsTouchesWorkerWhileStreamOpen(t *testing.T) {
+	t.Parallel()
+
+	hub := events.New()
+	clock := clockwork.NewFakeClockAt(time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC))
+	h, workers := newEventsTestServer(t, hub, clock)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	w := newSSEWriter()
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		h.ServeHTTP(w, eventsRequest(t, ctx))
+	}()
+
+	if err := clock.BlockUntilContext(ctx, 1); err != nil {
+		t.Fatalf("BlockUntil timer: %v", err)
+	}
+
+	// One touch from authentication and one from the stream subscribing.
+	if got := workers.touchedCount(); got != 2 {
+		t.Fatalf("Touch calls after subscribe = %d, want 2 (auth plus stream)", got)
+	}
+
+	for i := range 2 {
+		clock.Advance(keepAliveInterval)
+
+		if frame := awaitFrame(t, w.ch); frame != ": keep-alive\n\n" {
+			t.Fatalf("keep-alive frame = %q, want the comment", frame)
+		}
+
+		if got, want := workers.touchedCount(), 3+i; got != want {
+			t.Fatalf("Touch calls after keep-alive %d = %d, want %d", i+1, got, want)
+		}
+	}
+
+	cancel()
+	awaitDone(t, done)
+}
+
 // TestServeEventsStopsOnCancel proves a client disconnect returns the handler
 // and stops its keep-alive timer (020, plan §3 goleak hazard).
 func TestServeEventsStopsOnCancel(t *testing.T) {
@@ -174,7 +222,7 @@ func TestServeEventsStopsOnCancel(t *testing.T) {
 
 	hub := events.New()
 	clock := clockwork.NewFakeClockAt(time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC))
-	h := newEventsTestServer(t, hub, clock)
+	h, _ := newEventsTestServer(t, hub, clock)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -199,7 +247,7 @@ func TestServeEventsHubCloseReturns(t *testing.T) {
 
 	hub := events.New()
 	clock := clockwork.NewFakeClockAt(time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC))
-	h := newEventsTestServer(t, hub, clock)
+	h, _ := newEventsTestServer(t, hub, clock)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

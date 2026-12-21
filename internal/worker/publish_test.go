@@ -1,10 +1,13 @@
 package worker
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"testing"
 
 	"velo/internal/events"
+	"velo/internal/imapc"
 )
 
 // fakePublisher records every published event so a test can assert the worker's
@@ -156,6 +159,103 @@ func TestSyncPassPublishesCountsChangedAndSync(t *testing.T) {
 	if n := len(pub.byName(events.NameSync)); n != 0 {
 		t.Errorf("second pass sync events = %d, want 0 (first sync only)", n)
 	}
+}
+
+// TestSyncFailedPassPublishesCommittedChanges proves a pass that ingests new
+// mail and then fails on a later folder announces those changes before
+// returning (velo-6i3). The retry sees no delta, so without this the SPA would
+// never be told to refetch the message list.
+func TestSyncFailedPassPublishesCommittedChanges(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX")
+	h.mail.SeedFolder("Zeta")
+	h.mail.Append("INBOX", rawMessage("<m1@test>", "First", "", ""))
+
+	w := mustWorker(t, h)
+	pub := &fakePublisher{}
+	w.cfg.Publisher = pub
+
+	if err := w.syncPass(t.Context(), openSession(t, h)); err != nil {
+		t.Fatalf("first syncPass: %v", err)
+	}
+
+	pub.events = nil
+
+	// A new message arrives; this pass ingests it and then fails on Zeta.
+	h.mail.Append("INBOX", rawMessage("<m2@test>", "Second", "", ""))
+
+	failing := &failSelectOnceSession{Session: openSession(t, h), folder: "Zeta"}
+
+	if err := w.syncPass(t.Context(), failing); err == nil {
+		t.Fatal("second syncPass = nil, want the scripted Zeta select failure")
+	}
+
+	if msgs := h.cacheMessages("INBOX"); len(msgs) != 2 {
+		t.Fatalf("cached %d INBOX messages after failed pass, want 2", len(msgs))
+	}
+
+	counts := pub.byName(events.NameCounts)
+	if len(counts) != 1 {
+		t.Fatalf("failed pass counts events = %d, want 1", len(counts))
+	}
+
+	changed := pub.byName(events.NameChanged)
+	if len(changed) != 1 {
+		t.Fatalf("failed pass changed events = %d, want 1", len(changed))
+	}
+
+	ch, ok := changed[0].Data.(events.Changed)
+	if !ok {
+		t.Fatalf("changed payload type = %T, want events.Changed", changed[0].Data)
+	}
+
+	inbox, ok := folderByName(h.cacheFolders(), "INBOX")
+	if !ok {
+		t.Fatal("INBOX not cached")
+	}
+
+	if len(ch.Folders) != 1 || ch.Folders[0] != inbox.ID {
+		t.Errorf("changed folders = %v, want [%d]", ch.Folders, inbox.ID)
+	}
+
+	if len(ch.Threads) != 1 || ch.Threads[0] == "" {
+		t.Errorf("changed threads = %v, want one thread key", ch.Threads)
+	}
+
+	// The clean retry has nothing new to announce: the failed pass already did.
+	pub.events = nil
+
+	if err := w.syncPass(t.Context(), openSession(t, h)); err != nil {
+		t.Fatalf("retry syncPass: %v", err)
+	}
+
+	if n := len(pub.byName(events.NameCounts)); n != 1 {
+		t.Errorf("retry counts events = %d, want 1", n)
+	}
+
+	if n := len(pub.byName(events.NameChanged)); n != 0 {
+		t.Errorf("retry changed events = %d, want 0", n)
+	}
+}
+
+// failSelectOnceSession fails one folder's SELECT once with a transport-class
+// error so the pass aborts after processing the folders before it.
+type failSelectOnceSession struct {
+	imapc.Session
+	folder string
+	failed bool
+}
+
+func (s *failSelectOnceSession) Select(ctx context.Context, name string, opts *imapc.SelectOptions) (imapc.SelectData, error) {
+	if !s.failed && name == s.folder {
+		s.failed = true
+
+		return imapc.SelectData{}, errors.New("imapctest: scripted transport failure")
+	}
+
+	return s.Session.Select(ctx, name, opts)
 }
 
 // TestSyncPassNilPublisherIsNoOp proves a nil Publisher publishes nothing and a

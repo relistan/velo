@@ -9,11 +9,13 @@ import (
 )
 
 // This file is the worker's half of the §14.3 event stream (020, plan §2): after
-// a successful sync pass the worker publishes one `counts` hint (folder totals
-// and unread) and one `changed` hint (the folders and thread keys the pass
-// touched), and coarse `sync` progress during a first sync. Publishing is
-// best-effort: the hub drops on a full buffer and a nil Publisher is a no-op, so
-// a slow browser can never block the worker (plan §3).
+// a sync pass the worker publishes one `counts` hint (folder totals and unread)
+// and one `changed` hint (the folders and thread keys the pass touched), and
+// coarse `sync` progress during a first sync. A pass that fails after it has
+// already committed ingest or counter updates announces those too, so the retry
+// cannot swallow them (velo-6i3). Publishing is best-effort: the hub drops on a
+// full buffer and a nil Publisher is a no-op, so a slow browser can never block
+// the worker (plan §3).
 
 // passTracker accumulates the deterministic change set of one sync pass.
 type passTracker struct {
@@ -107,6 +109,19 @@ func (w *worker) publishCounts(ctx context.Context) {
 	}
 
 	w.publish(events.Event{Name: events.NameCounts, Data: counts})
+}
+
+// publishTrackerChanges announces the changes a pass tracked, but only when it
+// touched something. Success always publishes counts separately; a failed pass
+// uses this so a retry with no delta cannot hide changes already in the cache
+// (velo-6i3).
+func (w *worker) publishTrackerChanges(ctx context.Context, tracker *passTracker) {
+	if !tracker.changed() {
+		return
+	}
+
+	w.publishCounts(ctx)
+	w.publish(events.Event{Name: events.NameChanged, Data: tracker.changedEvent()})
 }
 
 // publishSync emits coarse first-sync progress (phase "syncing" while running,

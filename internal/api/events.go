@@ -15,8 +15,11 @@ import (
 // The handler subscribes to the hub for the session's user, writes each event as
 // an `event:`/`data:` frame and flushes it, and sends a `: keep-alive` comment
 // every 25 s from the injected clock so proxies do not idle-close the stream. It
-// returns on client disconnect, hub close (shutdown) or write failure, and it
-// stops its keep-alive timer and unsubscribes on every exit path.
+// touches the user's worker on subscribe and on each keep-alive tick, because
+// an open stream counts as activity (SPEC §7) and must not let the worker
+// idle-stop. It returns on client disconnect, hub close (shutdown) or write
+// failure, and it stops its keep-alive timer and unsubscribes on every exit
+// path.
 
 // keepAliveInterval is the SPEC §14.3 comment cadence (plan §2).
 const keepAliveInterval = 25 * time.Second
@@ -51,6 +54,11 @@ func (s *server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	ch, cancel := s.deps.Events.Subscribe(sess.userID)
 	defer cancel()
 
+	// An open stream counts as activity (SPEC §7): touch the worker on
+	// subscribe and on every keep-alive tick below, so a tab left open on the
+	// inbox never lets the worker idle-stop and take IMAP push with it.
+	s.deps.Workers.Touch(sess.userID)
+
 	// Proxies buffer as well as idle-close, so disable caching and nginx's
 	// buffering alongside the keep-alive comments (plan §3, SPEC §17).
 	h := w.Header()
@@ -81,6 +89,8 @@ func (s *server) serveEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-timer.Chan():
+			s.deps.Workers.Touch(sess.userID)
+
 			if _, err := w.Write([]byte(": keep-alive\n\n")); err != nil {
 				return
 			}
