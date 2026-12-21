@@ -25,6 +25,7 @@ const session: SessionResponse = {
     shortcuts: true,
   },
   smtpCredentialsSet: false,
+  smtpPasswordSet: false,
 };
 
 const folders = {

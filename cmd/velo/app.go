@@ -143,6 +143,7 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 		AllowCustomServers: cfg.CustomServers.Allow,
 		Migrations:         signinMigrations(cfg.UserMigration),
 		Timeout:            signInTimeout,
+		Logger:             slog.Default(),
 	})
 
 	// The image-proxy secret signs the /api/img URLs a rendered body frame mints

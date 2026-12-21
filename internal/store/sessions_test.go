@@ -147,6 +147,42 @@ func TestUpdateSessionSMTPReplacesAndClears(t *testing.T) {
 	}
 }
 
+// TestUpdateSessionSMTPUsernameKeepsSecret proves the username-only update
+// changes the login and leaves the sealed password alone, and that an unknown id
+// is ErrNotFound (SPEC §5.6, velo-bf4).
+func TestUpdateSessionSMTPUsernameKeepsSecret(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	v := openTestStore(t)
+
+	user := mustUser(t, v)
+	s := newSession(t, user.ID, 5)
+	s.SMTPSecret = []byte("sealed")
+	s.SMTPUsername = "old-user"
+
+	if err := v.CreateSession(ctx, s); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	if err := v.UpdateSessionSMTPUsername(ctx, s.IDHash, "new-user"); err != nil {
+		t.Fatalf("UpdateSessionSMTPUsername: %v", err)
+	}
+
+	got, err := v.Session(ctx, s.IDHash)
+	if err != nil {
+		t.Fatalf("Session: %v", err)
+	}
+
+	if got.SMTPUsername != "new-user" || !bytes.Equal(got.SMTPSecret, []byte("sealed")) {
+		t.Errorf("after update = %q/%q, want new-user/sealed", got.SMTPUsername, got.SMTPSecret)
+	}
+
+	if err := v.UpdateSessionSMTPUsername(ctx, []byte("no-such-session-id-hash-0000000"), "x"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown id = %v, want ErrNotFound", err)
+	}
+}
+
 // TestSessionRejectsEmptyInputs proves a session needs an id hash and an IMAP
 // blob.
 func TestSessionRejectsEmptyInputs(t *testing.T) {

@@ -7,6 +7,7 @@ import { browserNavigation } from "./app/router/navigation";
 import { HttpApiClient } from "./app/api/http";
 import { browserRandom } from "./app/random";
 import { browserConfirm } from "./app/confirm";
+import { browserPrint } from "./app/print";
 import { browserSystemTheme } from "./app/systemTheme";
 import { browserViewport } from "./app/viewport";
 import "./design/base.css";
@@ -35,6 +36,7 @@ if (root !== null) {
         eventSource: browserEventSource,
         random: browserRandom,
         confirm: browserConfirm,
+        print: browserPrint,
         // The OS light/dark preference is read here, at the root, and nowhere
         // below (TESTING §4.5, plan §3.2).
         systemTheme: browserSystemTheme(),

@@ -85,6 +85,25 @@ describe("HttpApiClient.setSMTPCredentials", () => {
     expect(captured.init?.method).toBe("PUT");
     expect(JSON.parse(String(captured.init?.body))).toEqual({ username: "relay-user", password: "relay-pass" });
   });
+
+  it("omits the password key to keep the saved one", async () => {
+    const captured: Captured = {};
+    const client = new HttpApiClient("", fakeFetch(jsonResponse(204, null), captured));
+
+    await client.setSMTPCredentials("relay-user", null);
+
+    expect(captured.init?.method).toBe("PUT");
+    expect(JSON.parse(String(captured.init?.body))).toEqual({ username: "relay-user" });
+  });
+
+  it("sends an empty password as-is, which drops the saved one", async () => {
+    const captured: Captured = {};
+    const client = new HttpApiClient("", fakeFetch(jsonResponse(204, null), captured));
+
+    await client.setSMTPCredentials("relay-user", "");
+
+    expect(JSON.parse(String(captured.init?.body))).toEqual({ username: "relay-user", password: "" });
+  });
 });
 
 describe("HttpApiClient.discover", () => {
@@ -118,6 +137,7 @@ describe("HttpApiClient.session", () => {
         shortcuts: true,
       },
       smtpCredentialsSet: false,
+      smtpPasswordSet: false,
     };
     const client = new HttpApiClient("", fakeFetch(jsonResponse(200, body), captured));
 

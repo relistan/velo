@@ -2,6 +2,9 @@
  * accents come from the tokens in both themes; the message body keeps its own
  * white paper surface in message.css. */
 .conversation {
+  /* The height the pinned reply bar covers at the bottom of the pane, so a
+   * message scrolled into view (n/p, focus) never lands under it (velo-dvf). */
+  --conversation-reply-h: 72px;
   padding: 20px 36px var(--space-5) 28px;
 }
 
@@ -94,6 +97,7 @@
   margin-bottom: 10px;
   scroll-margin-top: 68px;
   border: 1.5px solid var(--color-divider);
+  scroll-margin-bottom: var(--conversation-reply-h);
   border-radius: var(--radius-xl);
   overflow: hidden;
 }
@@ -141,6 +145,32 @@
 
 .conversation-message__label {
   color: var(--color-text-muted);
+}
+
+/* The per-message Print button (velo-92s): a quiet round icon button after the
+ * date. It waits, disabled, until the body frame has loaded. */
+.conversation-message__print {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-soft);
+  cursor: pointer;
+}
+
+.conversation-message__print:hover:not(:disabled) {
+  background: var(--color-accent-muted);
+  color: var(--color-accent-strong);
+}
+
+.conversation-message__print:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .conversation-message--collapsed .conversation-message__header {
@@ -291,12 +321,24 @@
   color: var(--color-accent-strong);
 }
 
+/* The reply bar (026, velo-dvf) pins to the bottom of the scrolling pane while
+ * the end of the conversation is below the fold, as in Gmail, and settles into
+ * its place after the last message once that is in view. Its containing block is
+ * .conversation__thread, so it releases before the inline reply editor and never
+ * covers it. It paints a surface and a top rule, full-bleed like the toolbar, and
+ * sits below the toasts (10) and compose (50) in the stacking order. */
 .conversation__reply {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  padding: 6px 0 0 6px;
+  margin: 0 -36px 0 -28px;
+  padding: 10px 36px calc(10px + env(safe-area-inset-bottom, 0px)) 34px;
+  background: var(--color-surface);
+  box-shadow: 0 -1px 0 var(--color-divider);
 }
 
 .conversation__reply-button {
@@ -340,6 +382,7 @@
  * its header-aligned indent and the header wraps instead of colliding. */
 @media (max-width: 767.98px) {
   .conversation {
+    --conversation-reply-h: calc(66px + env(safe-area-inset-bottom, 0px));
     padding: var(--space-3) var(--space-3) var(--space-5);
   }
 
@@ -403,7 +446,20 @@
     padding: 0 var(--space-3) var(--space-3);
   }
 
+  /* One compact row of three on a phone, so the pinned bar stays short; it wraps
+   * only on the narrowest screens. The bottom padding adds the device's safe-area
+   * inset so the buttons clear a home indicator. */
   .conversation__reply {
-    padding: 6px 0 0;
+    gap: var(--space-1);
+    margin: 0 calc(var(--space-3) * -1);
+    padding: 8px var(--space-3) calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .conversation__reply-button {
+    flex: 1 1 auto;
+    justify-content: center;
+    gap: 6px;
+    height: 42px;
+    padding: 0 12px 0 10px;
   }
 }

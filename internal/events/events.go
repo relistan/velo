@@ -74,6 +74,21 @@ const (
 	SendFailureTooLarge = "too_large"
 	// SendFailureGeneric marks every other submission refusal.
 	SendFailureGeneric = "mail_server_error"
+	// SendFailureUnreachable marks a sending server that could not be reached: it
+	// would not resolve, refused the connection or was blocked by network policy.
+	SendFailureUnreachable = "smtp_unreachable"
+	// SendFailureTLS marks a TLS problem with the sending server: a certificate
+	// that does not verify, a failed handshake or no STARTTLS offered.
+	SendFailureTLS = "smtp_tls"
+	// SendFailureTimeout marks a sending server that took too long to answer.
+	SendFailureTimeout = "smtp_timeout"
+	// SendFailureRecipient marks a recipient the server refused.
+	SendFailureRecipient = "recipient_rejected"
+	// SendFailureSender marks a sender address the server refused to send as.
+	SendFailureSender = "sender_rejected"
+	// SendFailureRejected marks a message body the server refused (spam or policy),
+	// not for its size.
+	SendFailureRejected = "message_rejected"
 )
 
 // SendDraft is the server draft copy a refused send left in place: the identity

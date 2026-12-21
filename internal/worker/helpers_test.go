@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 
 	"velo/internal/imapc"
 	"velo/internal/imapc/imapctest"
+	"velo/internal/smtpc"
 	"velo/internal/store"
 	"velo/internal/testsupport"
 )
@@ -81,6 +83,13 @@ type harness struct {
 	// can model a worker started on a server class (e.g. no IDLE) whose params
 	// came from a restart (022, plan §5). The zero value means full caps.
 	capsOverride imapc.Capabilities
+
+	// smtp is the submission endpoint params() reports; the zero value is an empty
+	// untrusted endpoint, which the fake SMTP accepts.
+	smtp smtpc.Config
+	// failPassword makes the password reader fail, to model a vault that can no
+	// longer open the secret. Set it after the worker's IMAP session is up.
+	failPassword atomic.Bool
 
 	mu      sync.Mutex
 	authEnd []int64
@@ -229,7 +238,14 @@ func (h *harness) params() StartParams {
 		UserKey:      h.key,
 		IMAP:         imapc.Config{Host: "imap.example.test", Port: 993, Security: imapc.SecurityTLS, Trusted: true},
 		Capabilities: caps,
-		Password:     func() (string, error) { return "canary-password", nil },
+		SMTP:         h.smtp,
+		Password: func() (string, error) {
+			if h.failPassword.Load() {
+				return "", errors.New("vault: cannot open secret")
+			}
+
+			return "canary-password", nil
+		},
 	}
 }
 

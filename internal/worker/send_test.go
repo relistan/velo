@@ -421,8 +421,8 @@ func TestSendRefusedKeepsDraft(t *testing.T) {
 		t.Fatal("send{failed} carried no message")
 	}
 
-	if failed.Code != events.SendFailureGeneric {
-		t.Errorf("send{failed} code = %q, want %q", failed.Code, events.SendFailureGeneric)
+	if failed.Code != events.SendFailureRecipient {
+		t.Errorf("send{failed} code = %q, want %q", failed.Code, events.SendFailureRecipient)
 	}
 
 	// The draft is still on the server (SPEC §12.3: "the draft stays in Drafts").

@@ -33,6 +33,7 @@ const session: SessionResponse = {
     shortcuts: true,
   },
   smtpCredentialsSet: false,
+  smtpPasswordSet: false,
 };
 
 function newStore(api = new FakeApi(), path = "/inbox"): ShellStore {

@@ -1289,12 +1289,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
 
     // The closed code wins over the server's message: an auth refusal says
-    // sending is blocked (sign-in untouched, §18), while any other code shows
-    // the server's already-safe text (P2). No raw SMTP text reaches the user.
-    const message =
-      payload.code === "smtp_auth" ? strings.toast.sendBlocked : payload.message !== undefined && payload.message !== ""
-        ? payload.message
-        : strings.actions.failed;
+    // sending is blocked (sign-in untouched, §18), every other known code has its
+    // own short wording, and a code this build does not know shows the server's
+    // already-safe text (P2). No raw SMTP text reaches the user.
+    const message = sendFailureMessage(payload.code, payload.message);
     const sendID = payload.send_id;
     // The failure event carries the draft copy the send left behind, so Open
     // draft reopens it on that copy rather than a stale identity (027 B3).
@@ -3133,6 +3131,25 @@ function parseJSON<T>(data: string): T | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * sendFailureMessage picks the toast text for a send{failed} event from its closed
+ * code (SPEC §12.3, §18): the auth refusal's blocked-sending text, the catalogue's
+ * wording for every other known code, else the event's own already-safe message,
+ * else the generic action failure. The server's raw reply never reaches here (P2).
+ */
+function sendFailureMessage(code: string | undefined, message: string | undefined): string {
+  if (code === "smtp_auth") {
+    return strings.toast.sendBlocked;
+  }
+
+  const known = code === undefined ? undefined : strings.toast.sendFailed[code];
+  if (known !== undefined) {
+    return known;
+  }
+
+  return message !== undefined && message !== "" ? message : strings.actions.failed;
 }
 
 /**

@@ -44,7 +44,11 @@ export interface SendEvent {
   readonly send_id: string;
   readonly state: string;
   readonly message?: string;
-  /** code is the closed failure reason (027): `smtp_auth`, `too_large` or `mail_server_error`. */
+  /**
+   * code is the closed failure reason (027, velo-5dw): `smtp_auth`, `too_large`,
+   * `smtp_unreachable`, `smtp_tls`, `smtp_timeout`, `recipient_rejected`,
+   * `sender_rejected`, `message_rejected` or `mail_server_error`.
+   */
   readonly code?: string;
   /** draft is the copy a refused send left behind, so a reopen can adopt it (027). */
   readonly draft?: SendDraftIdentity;

@@ -29,6 +29,7 @@ const session: SessionResponse = {
     shortcuts: true,
   },
   smtpCredentialsSet: false,
+  smtpPasswordSet: false,
 };
 
 const folders = {
@@ -276,6 +277,118 @@ describe("ConversationView", () => {
 // The loading and failure states of an opened conversation (velo-3xm): the
 // header paints at once from the list row, the spinner appears only after the
 // injected clock passes the delay, and a failed load offers a retry.
+// The reply bar is pinned to the bottom of the reading pane by CSS (velo-dvf);
+// vitest has no layout engine, so these pin the structure the CSS relies on and
+// the actions it dispatches. The sticky behaviour itself is checked in a browser.
+describe("ConversationView reply bar (velo-dvf)", () => {
+  function readyApi(): FakeApi {
+    return new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", inbox([threadRow("k1", "Hello there")]))
+      .onThreadDetail("k1", detail("k1"));
+  }
+
+  function subjectValue(): string {
+    return (screen.getByLabelText(strings.compose.subject) as HTMLInputElement).value;
+  }
+
+  it("renders a labelled group of three buttons after the last message and before the inline reply", async () => {
+    renderApp({ api: readyApi(), signedIn: true, path: "/inbox/k1" });
+
+    const bar = await screen.findByRole("group", { name: strings.conversation.replyActions });
+    expect(bar.classList.contains("conversation__reply")).toBe(true);
+    expect(Array.from(bar.querySelectorAll("button")).map((b) => b.textContent)).toEqual([
+      strings.compose.reply,
+      strings.compose.replyAll,
+      strings.compose.forward,
+    ]);
+
+    // The bar lives in the thread wrapper right after the messages: its sticky
+    // containing block ends before the inline editor, so it never covers it.
+    const thread = bar.parentElement;
+    expect(thread?.className).toBe("conversation__thread");
+    expect(bar.previousElementSibling?.className).toBe("conversation__messages");
+    expect(thread?.nextElementSibling).toBeNull();
+
+    // The reply buttons come after the toolbar in focus order.
+    const toolbar = screen.getByRole("toolbar", { name: strings.actions.toolbarLabel });
+    expect(toolbar.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it.each([
+    ["reply", strings.compose.reply, "Re: Hello there"],
+    ["reply all", strings.compose.replyAll, "Re: Hello there"],
+    ["forward", strings.compose.forward, "Fwd: Re: Hello there"],
+  ])("%s acts on the newest message", async (_name, label, subject) => {
+    const user = userEvent.setup({ delay: null });
+    renderApp({ api: readyApi(), signedIn: true, path: "/inbox/k1" });
+
+    await user.click(await screen.findByRole("button", { name: label }));
+
+    await waitFor(() => expect(subjectValue()).toBe(subject));
+  });
+
+  it("opens the inline editor after the thread wrapper, outside the bar's sticky containing block", async () => {
+    const user = userEvent.setup({ delay: null });
+    renderApp({ api: readyApi(), signedIn: true, path: "/inbox/k1" });
+
+    const bar = await screen.findByRole("group", { name: strings.conversation.replyActions });
+    await user.click(screen.getByRole("button", { name: strings.compose.reply }));
+
+    await waitFor(() => expect(document.querySelector(".conversation__inline-compose")).toBeTruthy());
+    const inline = document.querySelector(".conversation__inline-compose");
+    expect(inline?.previousElementSibling).toBe(bar.parentElement);
+    expect(bar.isConnected).toBe(true);
+  });
+
+  it("keeps the r shortcut on the same message as the button", async () => {
+    const user = userEvent.setup({ delay: null });
+    renderApp({ api: readyApi(), signedIn: true, path: "/inbox/k1" });
+
+    await screen.findByRole("group", { name: strings.conversation.replyActions });
+    await user.keyboard("r");
+
+    await waitFor(() => expect(subjectValue()).toBe("Re: Hello there"));
+  });
+
+  it("is absent while the conversation loads", async () => {
+    const clock = new FakeClock();
+    const api = readyApi().holdThreadDetail();
+    renderApp({ api, clock, signedIn: true, path: "/inbox/k1" });
+    await waitFor(() => expect(api.threadCalls()).toHaveLength(1));
+    act(() => clock.advance(spinnerDelayMs));
+    expect(screen.getByText(strings.conversation.loading)).toBeTruthy();
+    expect(document.querySelector(".conversation__reply")).toBeNull();
+
+    api.releaseThreadDetail();
+    await screen.findByRole("group", { name: strings.conversation.replyActions });
+  });
+
+  it("is absent on a failed load", async () => {
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreadDetailError({ status: 500, code: "internal", message: "Server hiccup." });
+    renderApp({ api, signedIn: true, path: "/inbox/k1" });
+
+    await screen.findByRole("alert");
+    expect(document.querySelector(".conversation__reply")).toBeNull();
+  });
+
+  it("renders no empty bar for a conversation without messages", async () => {
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", inbox([threadRow("k1", "Hello there")]))
+      .onThreadDetail("k1", detail("k1", { messages: [] }));
+    renderApp({ api, signedIn: true, path: "/inbox/k1" });
+
+    await screen.findByRole("heading", { level: 1, name: "Hello there" });
+    expect(document.querySelector(".conversation__reply")).toBeNull();
+  });
+});
+
 describe("ConversationView loading", () => {
   function loadingApi(): FakeApi {
     return new FakeApi()

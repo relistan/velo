@@ -3,6 +3,7 @@ package smtpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"time"
@@ -51,12 +52,12 @@ func NewDialer(conn *netguard.Connector) Dialer {
 // deadline, or a shutdown flush would outlive the §17 budget.
 func (d *dialer) Open(ctx context.Context, cfg Config) (Session, error) {
 	if err := doneError(ctx); err != nil {
-		return nil, err
+		return nil, fail(StageDial, ctxKind(err), err)
 	}
 
 	raw, err := d.dial(ctx, cfg)
 	if err != nil {
-		return nil, err
+		return nil, classifyDialError(ctx, err)
 	}
 
 	// Watch ctx before the first read, not after it: go-smtp's greet() installs
@@ -73,7 +74,7 @@ func (d *dialer) Open(ctx context.Context, cfg Config) (Session, error) {
 		// A caller deadline that expired mid-dialogue is reported as such, not as
 		// a transport failure: the server is fine, we ran out of budget.
 		if cerr := doneError(ctx); cerr != nil {
-			return nil, cerr
+			return nil, fail(StageGreeting, ctxKind(cerr), cerr)
 		}
 
 		return nil, err
@@ -89,10 +90,10 @@ func (d *dialer) Open(ctx context.Context, cfg Config) (Session, error) {
 		_ = raw.Close()
 
 		if cerr := doneError(ctx); cerr != nil {
-			return nil, cerr
+			return nil, fail(helloStage(cfg), ctxKind(cerr), cerr)
 		}
 
-		return nil, ErrTransport
+		return nil, classifyHelloError(cfg, err)
 	}
 
 	// The EHLO exchange above is cached on the client, so this is a local read.
@@ -114,7 +115,7 @@ func (d *dialer) dial(ctx context.Context, cfg Config) (net.Conn, error) {
 	case SecurityStartTLS, SecurityNone:
 		return d.conn.DialVetted(ctx, cfg.Host, cfg.Port, cfg.Trusted)
 	default:
-		return nil, ErrTransport
+		return nil, fail(StageDial, ErrTransport, fmt.Errorf("unknown security mode %q", cfg.Security))
 	}
 }
 
@@ -166,19 +167,95 @@ const startTLSNotsupported = "server doesn't support STARTTLS"
 
 // classifyStartTLSError maps a failed STARTTLS open. A server that does not offer
 // the upgrade (no STARTTLS advertised, or a 5xx/454 reply to the command) is
-// ErrNoSTARTTLS; every other failure — a bad greeting, a certificate the trust
-// pool rejects, a dropped socket — is ErrTransport.
+// ErrNoSTARTTLS at the starttls stage; every other failure is classified by what
+// it is: a deadline is ErrTimeout, a non-SMTP banner ErrProtocol (a port or mode
+// mismatch), a refused greeting or EHLO ErrTransport with the reply code, and a
+// dropped socket ErrTransport. All happen before the upgrade, so the stage is the
+// greeting.
 func classifyStartTLSError(err error) error {
 	if strings.Contains(err.Error(), startTLSNotsupported) {
-		return ErrNoSTARTTLS
+		return fail(StageStartTLS, ErrNoSTARTTLS, err)
 	}
 
 	var smtpErr *smtp.SMTPError
 	if errors.As(err, &smtpErr) && (smtpErr.Code == 454 || smtpErr.Code == 500 || smtpErr.Code == 502) {
-		return ErrNoSTARTTLS
+		return fail(StageStartTLS, ErrNoSTARTTLS, err)
 	}
 
-	return ErrTransport
+	if isReply(err) {
+		return fail(StageGreeting, ErrTransport, err)
+	}
+
+	return fail(StageGreeting, classifyTransport(err), err)
+}
+
+// helloStage is the stage the forced EHLO belongs to: after a STARTTLS upgrade it
+// is where go-smtp runs the TLS handshake, so a failure there is the tls stage;
+// otherwise it is the greeting.
+func helloStage(cfg Config) Stage {
+	if cfg.Security == SecurityStartTLS {
+		return StageTLS
+	}
+
+	return StageGreeting
+}
+
+// classifyHelloError maps a failed forced EHLO. A server refusal is a reply at the
+// greeting (or ehlo) stage; any other failure after a STARTTLS upgrade is the TLS
+// handshake go-smtp deferred to this command, so a certificate the trust pool
+// rejects or a name mismatch is ErrTLS rather than an anonymous transport error.
+func classifyHelloError(cfg Config, err error) error {
+	if isReply(err) {
+		stage := StageGreeting
+		if cfg.Security == SecurityStartTLS {
+			stage = StageEHLO
+		}
+
+		return fail(stage, ErrTransport, err)
+	}
+
+	kind := classifyTransport(err)
+
+	if cfg.Security == SecurityStartTLS && kind == ErrTransport {
+		// The only network exchange after the upgrade is the handshake itself, so a
+		// failure that is not a deadline is a TLS failure the server ended abruptly.
+		kind = ErrTLS
+	}
+
+	return fail(helloStage(cfg), kind, err)
+}
+
+// ctxKind classifies a caller-context error: a deadline is ErrTimeout, a cancel
+// is the bare cause (a shutdown, not a server fault).
+func ctxKind(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return ErrTimeout
+	}
+
+	return nil
+}
+
+// classifyDialError maps a failed dial. netguard's certificate and handshake
+// sentinels are the tls stage; a guard refusal, a failed connect or a name that
+// would not resolve is ErrUnreachable (a connect timeout is ErrTimeout); a
+// caller deadline is reported as the deadline.
+func classifyDialError(ctx context.Context, err error) error {
+	if cerr := doneError(ctx); cerr != nil {
+		return fail(StageDial, ctxKind(cerr), errors.Join(cerr, err))
+	}
+
+	switch {
+	case errors.Is(err, netguard.ErrCertificate):
+		return fail(StageTLS, ErrCertificate, err)
+	case errors.Is(err, netguard.ErrHandshake):
+		return fail(StageTLS, ErrTLS, err)
+	case errors.Is(err, netguard.ErrRefused):
+		return fail(StageDial, ErrBlocked, err)
+	case isTimeout(err):
+		return fail(StageDial, ErrTimeout, err)
+	default:
+		return fail(StageDial, ErrUnreachable, err)
+	}
 }
 
 // doneError reports ctx's error when it is already done, without blocking. It is
@@ -232,11 +309,30 @@ type session struct {
 func (s *session) MaxSize() int64 { return s.maxSize }
 
 // Submit runs one transaction: optional AUTH, MAIL FROM, one RCPT TO per
-// recipient, then DATA. A refusal at any step returns a sentinel and transmits no
-// message body (SPEC §12.3).
+// recipient, then DATA. A refusal at any step returns an *Error naming the stage
+// and wrapping a sentinel, and transmits no message body (SPEC §12.3).
 func (s *session) Submit(ctx context.Context, sub Submission) error {
+	err := s.submit(ctx, sub)
+	if err == nil {
+		return nil
+	}
+
+	// The context watcher closes the socket when ctx ends, which surfaces from
+	// go-smtp as a read on a closed connection. That is the caller's deadline or
+	// cancel, not a transport fault, so report it as such at the same stage.
+	var serr *Error
+
+	if cerr := doneError(ctx); cerr != nil && errors.As(err, &serr) && serr.Code == 0 && serr.Err != nil {
+		return fail(serr.Stage, ctxKind(cerr), errors.Join(cerr, serr.Err))
+	}
+
+	return err
+}
+
+// submit is Submit's transaction.
+func (s *session) submit(ctx context.Context, sub Submission) error {
 	if err := doneError(ctx); err != nil {
-		return err
+		return fail(StageAuth, ctxKind(err), err)
 	}
 
 	if sub.Auth {
@@ -248,7 +344,7 @@ func (s *session) Submit(ctx context.Context, sub Submission) error {
 	// Bound the wire message before MAIL FROM when the server advertised SIZE; a
 	// local refusal is safer than a body the server would discard.
 	if s.maxSize > 0 && int64(len(sub.Raw)) > s.maxSize {
-		return ErrTooLarge
+		return fail(StageMailFrom, ErrTooLarge, nil)
 	}
 
 	opts := &smtp.MailOptions{Size: int64(len(sub.Raw))}
@@ -263,7 +359,7 @@ func (s *session) Submit(ctx context.Context, sub Submission) error {
 	}
 
 	if err := doneError(ctx); err != nil {
-		return err
+		return fail(StageData, ctxKind(err), err)
 	}
 
 	w, err := s.client.Data()
@@ -272,7 +368,7 @@ func (s *session) Submit(ctx context.Context, sub Submission) error {
 	}
 
 	if _, err := w.Write(sub.Raw); err != nil {
-		return ErrTransport
+		return fail(StageData, classifyTransport(err), err)
 	}
 
 	if err := w.Close(); err != nil {
@@ -288,7 +384,9 @@ func (s *session) Submit(ctx context.Context, sub Submission) error {
 
 // authenticate logs in with PLAIN when the server offers it, else LOGIN. A
 // refusal is ErrAuthFailed; a missing AUTH capability is ErrNoAuth. Neither ever
-// touches the session (SPEC §5.6, §18).
+// touches the session (SPEC §5.6, §18). Any reply to AUTH is a refusal, 4xx
+// included: go-smtp's own server answers a wrong password with 454 4.7.0, so the
+// reply class cannot tell a bad credential from a busy server.
 func (s *session) authenticate(sub Submission) error {
 	var auth sasl.Client
 
@@ -298,16 +396,16 @@ func (s *session) authenticate(sub Submission) error {
 	case s.client.SupportsAuth("LOGIN"):
 		auth = sasl.NewLoginClient(sub.Username, sub.Password)
 	default:
-		return ErrNoAuth
+		return fail(StageAuth, ErrNoAuth, nil)
 	}
 
 	if err := s.client.Auth(auth); err != nil {
 		var smtpErr *smtp.SMTPError
 		if errors.As(err, &smtpErr) {
-			return ErrAuthFailed
+			return fail(StageAuth, ErrAuthFailed, err)
 		}
 
-		return ErrTransport
+		return fail(StageAuth, classifyTransport(err), err)
 	}
 
 	return nil
@@ -333,40 +431,59 @@ func (s *session) Close() error {
 	return nil
 }
 
-// classifyMailError maps a MAIL FROM refusal: a size response is ErrTooLarge and
-// every other server refusal or transport failure is ErrTransport.
+// classifyMailError maps a MAIL FROM refusal: a size response is ErrTooLarge, a
+// permanent refusal is ErrSenderRefused (the account may not send as this
+// address), a temporary refusal or a transport failure is classified by what it
+// is.
 func classifyMailError(err error) error {
-	if isSizeResponse(err) {
-		return ErrTooLarge
+	switch {
+	case isSizeResponse(err):
+		return fail(StageMailFrom, ErrTooLarge, err)
+	case isPermanentReply(err):
+		return fail(StageMailFrom, ErrSenderRefused, err)
+	case isReply(err):
+		return fail(StageMailFrom, ErrTransport, err)
+	default:
+		return fail(StageMailFrom, classifyTransport(err), err)
 	}
-
-	return ErrTransport
 }
 
-// classifyRecipientError maps a RCPT TO refusal: a server refusal is
-// ErrRecipientRefused and a transport failure is ErrTransport.
+// classifyRecipientError maps a RCPT TO refusal: a permanent refusal is
+// ErrRecipientRefused, a temporary one (421, a greylist, a busy mailbox) is a
+// transport failure the user can retry, and a transport failure is classified by
+// what it is.
 func classifyRecipientError(err error) error {
-	var smtpErr *smtp.SMTPError
-	if errors.As(err, &smtpErr) {
-		return ErrRecipientRefused
+	switch {
+	case isPermanentReply(err):
+		return fail(StageRcptTo, ErrRecipientRefused, err)
+	case isReply(err):
+		return fail(StageRcptTo, ErrTransport, err)
+	default:
+		return fail(StageRcptTo, classifyTransport(err), err)
 	}
-
-	return ErrTransport
 }
 
-// classifyDataError maps a DATA failure: a size response is ErrTooLarge and
-// everything else (a refused body, a dropped connection) is ErrTransport.
+// classifyDataError maps a DATA failure: a size response is ErrTooLarge, a
+// permanent refusal of the body is ErrMessageRefused (spam or policy), and a
+// temporary refusal or dropped connection is classified by what it is.
 func classifyDataError(err error) error {
-	if isSizeResponse(err) {
-		return ErrTooLarge
+	switch {
+	case isSizeResponse(err):
+		return fail(StageData, ErrTooLarge, err)
+	case isPermanentReply(err):
+		return fail(StageData, ErrMessageRefused, err)
+	case isReply(err):
+		return fail(StageData, ErrTransport, err)
+	default:
+		return fail(StageData, classifyTransport(err), err)
 	}
+}
 
+// isPermanentReply reports a 5xx reply.
+func isPermanentReply(err error) bool {
 	var smtpErr *smtp.SMTPError
-	if errors.As(err, &smtpErr) {
-		return ErrTransport
-	}
 
-	return ErrTransport
+	return errors.As(err, &smtpErr) && smtpErr.Code/100 == 5
 }
 
 // isSizeResponse reports whether err is an SMTP 552 (message too large) reply.

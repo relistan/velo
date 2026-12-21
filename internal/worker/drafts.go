@@ -593,6 +593,8 @@ func (w *worker) discardDraft(ctx context.Context, claim DraftIdentity) JobResul
 	if err != nil {
 		// The API answered 204 when the discard was queued, so the SPA only
 		// learns of an IMAP failure from the event stream (velo-e1m).
+		w.log.Warn("worker: draft discard failed", "user_hash", w.hash, "error", err)
+
 		w.publish(events.Event{Name: events.NameActionFailed, Data: events.ActionFailed{
 			Message: draftDiscardFailedMessage,
 		}})

@@ -226,6 +226,21 @@ func TestActionRefusalReconcilesAndPublishes(t *testing.T) {
 	if ev.Name != events.NameActionFailed {
 		t.Fatalf("published %q, want %q", ev.Name, events.NameActionFailed)
 	}
+
+	// The event carries only a generic text, so the reason must be in the log
+	// (velo-5dw).
+	var logged bool
+
+	for _, e := range h.handler.Entries() {
+		if e.Message == "worker: action failed" && e.Attrs["error"] != "" && e.Attrs["action_id"] != "" &&
+			e.Attrs["user_hash"] != "" {
+			logged = true
+		}
+	}
+
+	if !logged {
+		t.Errorf("a refused action logged no \"worker: action failed\" record\n%s", h.handler.Text())
+	}
 }
 
 // TestActionUndoRestoresWithinWindow proves undo of a move restores server and

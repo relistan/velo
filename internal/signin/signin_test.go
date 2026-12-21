@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -797,6 +798,45 @@ func TestSignInLoginTransportError(t *testing.T) {
 	_, err := h.svc.SignIn(context.Background(), goodRequest())
 	if !errors.Is(err, transportErr) {
 		t.Fatalf("SignIn(login transport error) = %v, want the transport error", err)
+	}
+}
+
+// smtpFailStore is a Store whose SMTP endpoint write fails.
+type smtpFailStore struct {
+	Store
+	err error
+}
+
+func (s smtpFailStore) SetUserSMTP(context.Context, int64, string, int, string, bool) error {
+	return s.err
+}
+
+// TestSignInLogsFailureToRecordSMTPEndpoint proves a failed write of the user's
+// submission endpoint does not fail the sign-in but is logged: without it a later
+// restart sends through the operator's default server, and nothing would say why
+// (velo-5dw).
+func TestSignInLogsFailureToRecordSMTPEndpoint(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.svc.store = smtpFailStore{Store: h.svc.store, err: errors.New("disk on fire")}
+	h.svc.log = slog.New(h.handler)
+
+	if _, err := h.svc.SignIn(context.Background(), goodRequest()); err != nil {
+		t.Fatalf("SignIn = %v, want success despite the failed SMTP endpoint write", err)
+	}
+
+	var logged bool
+
+	for _, e := range h.handler.Entries() {
+		if e.Message == "signin: record smtp endpoint failed" && e.Level == slog.LevelWarn &&
+			e.Attrs["user_hash"] != "" && strings.Contains(e.Attrs["error"], "disk on fire") {
+			logged = true
+		}
+	}
+
+	if !logged {
+		t.Errorf("no warning logged for the failed SMTP endpoint write\n%s", h.handler.Text())
 	}
 }
 

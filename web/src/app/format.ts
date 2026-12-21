@@ -62,3 +62,22 @@ export function formatListDate(isoDate: string, inputs: FormatInputs): string {
 export function formatCount(n: number, locale: string): string {
   return new Intl.NumberFormat(locale).format(n);
 }
+
+/**
+ * formatFullDate renders a message date in full, with the weekday and the time
+ * ("Monday, March 4, 2024 at 2:14 PM"), for the printed header block (velo-92s),
+ * where a relative "Mar 4" would not make sense on paper. An invalid date
+ * renders as empty.
+ */
+export function formatFullDate(isoDate: string, inputs: { readonly locale: string; readonly timeZone: string }): string {
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+
+  return new Intl.DateTimeFormat(inputs.locale, {
+    timeZone: inputs.timeZone,
+    dateStyle: "full",
+    timeStyle: "short",
+  }).format(date);
+}

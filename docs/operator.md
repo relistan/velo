@@ -359,6 +359,15 @@ curl -fsS https://mail.example.com/healthz
   is the runtime's port-forwarding address, which you must read from the
   request log and list. Check `trusted_proxies` matches the address the proxy
   actually reaches Velo from.
+- **A user says sending failed:** the browser shows a short reason (it names
+  the class: login refused, server unreachable, secure connection, timeout,
+  recipient, sender, size). Find the matching `worker: send failed` line in §8 by
+  `user_hash`: `stage` and `reason` say where it broke, and `smtp_code` and
+  `enhanced_code` carry the server's answer. `reason=certificate` means the
+  sending server's certificate does not verify (add its CA to
+  `tls_trust.ca_file`); `reason=no_starttls` or `protocol` usually means the
+  port and `smtp.security` disagree (465 is `tls`, 587 is `starttls`);
+  `reason=auth_rejected` means the sending login or password is wrong.
 - **The page is blank and `/healthz` is healthy:** the binary was built without
   `web/dist`. Run `make web` before `go build`, or use `make build`/`make docker`,
   which do it for you.
@@ -382,3 +391,42 @@ email address, password or message content. Sync activity is logged at `INFO`:
   is ingested with a minimal structure and the rest of the sync continues.
 - `worker: sync failed` — a `WARN` for a retryable whole-pass failure (a
   transport or server error); the worker retries with backoff up to 60 seconds.
+
+Sending mail is logged too, so a failed send is never silent:
+
+- `worker: send failed` — one line for every send the sending server (or the
+  connection to it) refused. It is a `WARN` when the user or the mail server can
+  act on it and an `ERROR` for a bug or a broken deployment (`reason` of
+  `unknown`, `not_configured` or `credentials_unavailable`). Fields:
+
+  | Field | Meaning |
+  |---|---|
+  | `user_hash` | The same short user hash every worker line carries. |
+  | `send_id` | The id of this send (also the `send_id` of the `send` event). |
+  | `draft_key` | The compose window's draft key, a random id. |
+  | `draft_uid` | The UID of the draft copy the send left in Drafts. |
+  | `outcome` | `failed` when the browser was told, `dropped` when the worker had already stopped. |
+  | `stage` | Where the SMTP dialogue failed: `credentials`, `dial`, `tls`, `greeting`, `starttls`, `ehlo`, `auth`, `mail_from`, `rcpt_to`, `data` or `submit`. |
+  | `host`, `port`, `security` | The sending server Velo dialed and its mode (`tls`, `starttls` or `none`). |
+  | `reason` | The classified cause, such as `auth_rejected`, `unreachable`, `blocked_by_policy`, `certificate`, `tls_handshake`, `no_starttls`, `timeout`, `recipient_rejected`, `sender_rejected`, `policy_denied`, `message_rejected`, `too_large`, `protocol`, `server_error` or `canceled`. |
+  | `code` | The closed code the browser received, which picks the toast text. |
+  | `smtp_code`, `enhanced_code` | The server's reply codes, when it refused a command (for example `535` and `5.7.8`). |
+  | `error` | The structural error chain, with no server text. |
+  | `detail` | The server's or the network's own text, sanitized: usernames, passwords, address-shaped text (also when percent-encoded or split by spaces) and base64-looking runs replaced, whitespace collapsed, length bounded. It is omitted for a refused sender or recipient, whose reply names the address; read `smtp_code` and `enhanced_code` instead. |
+  | `size_bytes`, `limit_bytes` | The message size and the server's `SIZE` limit, for `too_large`. |
+
+  The line never carries an address, a subject, a body or a password.
+- `worker: send submitted` — an `INFO` line when the server accepted a message,
+  with `send_id`, `draft_key`, `host`, `port`, `recipients` (a count) and
+  `size_bytes`.
+- `worker: send finished after the worker stopped` — a `WARN` when a send was
+  accepted after its worker had already stopped, so nobody could be told
+  (`outcome` is `submitted`). Check Sent and Drafts. A send that *failed* after
+  its worker stopped is the usual `worker: send failed` line with
+  `outcome=dropped` instead of `failed`.
+- `worker: action failed`, `worker: undo failed`, `worker: draft discard failed`
+  — a `WARN` with the `error` behind an `action_failed` event.
+- `signin: record smtp endpoint failed` — a `WARN` when a sign-in could not store
+  the user's own sending server. Until the next sign-in, a restarted worker sends
+  through the default `[smtp]` server instead, which usually fails with
+  `auth_rejected` or `blocked_by_policy`.

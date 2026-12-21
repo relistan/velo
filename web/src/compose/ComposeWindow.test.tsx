@@ -45,6 +45,7 @@ function deps(api: FakeApi, clock: FakeClock): Deps {
     confirm: () => true,
     systemTheme: new FakeSystemTheme(false),
     viewport: new FakeViewport(false),
+    print: () => Promise.resolve(),
   };
 }
 

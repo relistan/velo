@@ -71,7 +71,10 @@ func (w *worker) executeAction(ctx context.Context, req *mailbox.Request, suppli
 		// The operation failed after any cache reconciliation runAction did.
 		// Publish after reconciling so the SPA refreshes server truth (P1); for
 		// an async delete the HTTP response has already gone out, so this event
-		// is the only failure signal (velo-e1m).
+		// is the only failure signal (velo-e1m), so the log is the only place the
+		// reason survives (velo-5dw).
+		w.log.Warn("worker: action failed", "user_hash", w.hash, "action_id", actionID, "error", err)
+
 		w.publish(events.Event{Name: events.NameActionFailed, Data: events.ActionFailed{
 			ActionID: actionID,
 			Message:  actionFailedMessage,
@@ -189,6 +192,8 @@ func (w *worker) undoAction(ctx context.Context, actionID string) JobResult {
 		return w.execOps(ctx, sess, entry.inverse, byID, byName, finalized, entry.forwardDest, true)
 	})
 	if err != nil {
+		w.log.Warn("worker: undo failed", "user_hash", w.hash, "action_id", actionID, "error", err)
+
 		w.publish(events.Event{Name: events.NameActionFailed, Data: events.ActionFailed{
 			ActionID: actionID,
 			Message:  actionFailedMessage,

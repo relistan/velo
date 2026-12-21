@@ -68,7 +68,7 @@ export type RecordedCall =
   | { readonly kind: "patchSettings"; readonly patch: SettingsPatch }
   | { readonly kind: "signOut"; readonly others: boolean }
   | { readonly kind: "clearCache" }
-  | { readonly kind: "setSMTPCredentials"; readonly username: string; readonly password: string }
+  | { readonly kind: "setSMTPCredentials"; readonly username: string; readonly password: string | null }
   | { readonly kind: "clearSMTPCredentials" };
 
 // Literal strings the server sends, copied from SPEC.md §5.1 / §14.1 so a test
@@ -116,6 +116,7 @@ const defaultSession: SessionResponse = {
     shortcuts: true,
   },
   smtpCredentialsSet: false,
+  smtpPasswordSet: false,
 };
 
 /** FakeApi is a scriptable, call-recording ApiClient. */
@@ -842,11 +843,16 @@ export class FakeApi implements ApiClient {
     this.calls.push({ kind: "clearCache" });
   }
 
-  async setSMTPCredentials(username: string, password: string): Promise<void> {
+  async setSMTPCredentials(username: string, password: string | null): Promise<void> {
     this.calls.push({ kind: "setSMTPCredentials", username, password });
+    // A null password keeps the saved one; any string replaces it, and a blank
+    // string drops it, as the server does (velo-bf4).
+    const { smtpUsername: _previous, ...rest } = this.sessionData;
+    const passwordSet = password === null ? rest.smtpPasswordSet : password.trim() !== "";
     this.sessionData = {
-      ...this.sessionData,
-      smtpCredentialsSet: true,
+      ...rest,
+      smtpCredentialsSet: username !== "" || passwordSet,
+      smtpPasswordSet: passwordSet,
       ...(username !== "" && { smtpUsername: username }),
     };
   }
@@ -854,7 +860,7 @@ export class FakeApi implements ApiClient {
   async clearSMTPCredentials(): Promise<void> {
     this.calls.push({ kind: "clearSMTPCredentials" });
     const { smtpUsername: _cleared, ...rest } = this.sessionData;
-    this.sessionData = { ...rest, smtpCredentialsSet: false };
+    this.sessionData = { ...rest, smtpCredentialsSet: false, smtpPasswordSet: false };
   }
 
   /**

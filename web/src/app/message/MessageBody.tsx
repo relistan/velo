@@ -1,5 +1,5 @@
 import type { JSX } from "preact";
-import { useCallback, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { ApiClient, ApiError } from "../api/types";
 import type { Clock } from "../clock";
 import { DelayedSpinner } from "../loading/DelayedSpinner";
@@ -36,6 +36,17 @@ export interface MessageBodyProps {
   readonly sender: string;
   /** onSignedOut is called when the frame's API answers 401 signed_out. */
   readonly onSignedOut?: () => void;
+  /**
+   * frameRef, when given, receives the live frame element, so the printing path
+   * can size and print this very frame (velo-92s). Printing never opens a second
+   * frame: that would refetch the body and, with images shown, every image.
+   */
+  readonly frameRef?: { current: HTMLIFrameElement | null };
+  /**
+   * onPrintable reports whether the frame holds a finished, successful body
+   * (loaded, not a server error document). Print waits for it (velo-92s).
+   */
+  readonly onPrintable?: (printable: boolean) => void;
 }
 
 /**
@@ -70,7 +81,7 @@ function fitFrame(frame: HTMLIFrameElement | null, doc: Document): void {
 
 /** MessageBody is the sandboxed body frame plus its consent banner. */
 export function MessageBody(props: MessageBodyProps): JSX.Element {
-  const { api, clock, imagesSetting, messageId, sender, onSignedOut } = props;
+  const { api, clock, imagesSetting, messageId, sender, onSignedOut, frameRef: externalFrameRef, onPrintable } = props;
 
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   // The first load honours the "always" setting so it needs no extra click.
@@ -91,6 +102,13 @@ export function MessageBody(props: MessageBodyProps): JSX.Element {
   const src = frameSrc(messageId, consent);
   const frameKey = `${src}#${retries}`;
   const loading = loadedKey !== frameKey;
+
+  // Tell the owner when the body can be printed: the frame finished loading and
+  // is the real message, not the server's error document.
+  const printable = !loading && !frameFailed;
+  useEffect(() => {
+    onPrintable?.(printable);
+  }, [onPrintable, printable]);
 
   // readFrame inspects the loaded document for the server markers. Same-origin
   // (allow-same-origin) so the SPA can size the frame and read the banner count;
@@ -188,7 +206,12 @@ export function MessageBody(props: MessageBodyProps): JSX.Element {
       <div class="message-body__stage">
         <iframe
           key={retries}
-          ref={frameRef}
+          ref={(el) => {
+            frameRef.current = el;
+            if (externalFrameRef !== undefined) {
+              externalFrameRef.current = el;
+            }
+          }}
           class="message-body__frame"
           title={strings.message.iframeTitle}
           sandbox={frameSandbox}

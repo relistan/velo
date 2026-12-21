@@ -349,8 +349,28 @@ supports that without weakening the vault (§5.2):
   reverts that field to "same as IMAP", and at least one must be set).
   `PUT` has replace semantics, not merge: a request carrying only a
   password also reverts the username to the IMAP one, and one carrying
-  only a username drops any separate password. Settings disables Save
-  while both fields are blank. Other browsers pick up the change at
+  only a username drops any separate password. A request that omits the
+  `password` field (or sends `null`) is the one exception: it keeps the
+  separate password already saved and changes only the username, because
+  the server never returns the password and a client editing the login
+  cannot resend it. An explicit `""` is not omission; it drops the
+  password. Omitting the password when no separate password is saved and
+  the username is blank is the same 400 as an empty request. Settings
+  disables Save while both fields are blank, or, with a password saved,
+  while nothing has changed.
+- **A saved separate password never looks empty.** `GET /api/session`
+  reports `smtpPasswordSet`, true only when a separate password is stored
+  (a username alone leaves it false). When it is true, Settings renders
+  the password field disabled and grayed, holding a fixed eight-bullet
+  mask (never the real length, which the server does not send), with a
+  decorative lock icon and the visible, field-describing text "A sending
+  password is saved." Two actions sit beside it: Change enables an empty
+  field (Cancel discards what was typed and relocks it), and Remove drops
+  only the password, keeping the saved username (`PUT` with the saved
+  username and an empty password, or `DELETE` when there is no username).
+  A blank entry after Change never replaces the saved password; it is sent
+  as an omitted `password`. Sign-in has no saved password to show, so the
+  Advanced fields there stay plain inputs. Other browsers pick up the change at
   their next sign-in, or when a send fails. Clearing them returns the
   session to "same as IMAP".
 - An SMTP authentication failure never signs the user out; it only
@@ -923,8 +943,11 @@ using the form, as in Gmail (P5).
 Failure handling:
 
 - **SMTP refuses** (or some recipients are refused): nothing is sent,
-  the draft stays in Drafts, and the SPA gets `send` with state `failed`
-  and the server's reason, with a toast offering **Open draft**.
+  the draft stays in Drafts, and the SPA gets `send` with state `failed`,
+  a closed `code` and a short safe text, with a toast offering **Open
+  draft**. The worker classifies every failure once, at the step it
+  happened in (§18), and logs it (§16, §17). The mail server's own reply
+  text never reaches the SPA (P2).
 - **Velo crashes during the undo window**: the outbox is lost, the
   message is still in Drafts, and the user sees it unsent. Nothing is
   lost and nothing is sent twice.
@@ -1025,6 +1048,11 @@ Each message body is shown in an `iframe` loaded from
   sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox`,
   so it is equally safe if opened directly in a tab.
 - `Referrer-Policy: no-referrer`.
+- Printing a message (§15.4.1) prints this same frame as it is: it adds no
+  frame, no request and no sandbox flag. The only thing done to the frame
+  is the parent adjusting its size and adding inert text and style to its
+  document while the print dialog is open, as it already does to size the
+  frame and fold quotes.
 - Message bodies render on a white "paper" surface in dark mode as well,
   because most HTML mail assumes a white background. Velo does not try
   to invert senders' colours.
@@ -1064,7 +1092,7 @@ Each message body is shown in an `iframe` loaded from
 | Method and path | Purpose |
 |---|---|
 | `POST /api/session` | Sign in (§5.1) |
-| `GET /api/session` | Current user, settings, server features (e.g. whether Archive exists), whether separate SMTP credentials are set, and the separate SMTP username if any (§5.6) |
+| `GET /api/session` | Current user, settings, server features (e.g. whether Archive exists), whether separate SMTP credentials are set (`smtpCredentialsSet`), whether a separate SMTP password is stored (`smtpPasswordSet`), and the separate SMTP username if any (§5.6) |
 | `DELETE /api/session` | Sign out; `?others=1` signs out all other sessions |
 | `GET /api/discover?email=` | SRV prefill for custom servers (§5.1); callable without a session (it is used on the sign-in page) but rate-limited per IP under the sign-in limits (§5.4) and returns only resolved host/port triples, never an error that distinguishes existing domains |
 | `GET /api/folders` | Folders with role, hierarchy, total and unread counts |
@@ -1082,7 +1110,7 @@ Each message body is shown in an `iframe` loaded from
 | `POST /api/sends/{id}/undo` | Undo Send |
 | `GET /api/contacts?q=` | Autocomplete (§12.5) |
 | `GET /api/settings` · `PATCH /api/settings` | User settings |
-| `PUT /api/smtp_credentials` · `DELETE /api/smtp_credentials` | Set (`{username, password}`, either may be blank but not both) or clear the session's separate SMTP username and password (§5.6) |
+| `PUT /api/smtp_credentials` · `DELETE /api/smtp_credentials` | Set (`{username, password}`, either may be blank but not both; an omitted `password` keeps the saved one and changes only the username) or clear the session's separate SMTP username and password (§5.6) |
 | `POST /api/senders/{addr}/images` | Always display images from this sender |
 | `DELETE /api/senders/{addr}/images` | Stop always displaying images from this sender |
 | `DELETE /api/cache` | Clear Velo's copy of my mail (§9.5) |
@@ -1106,7 +1134,7 @@ costs at most a stale screen until the next one:
 | `changed` | `{threads: [key], folders: [id]}` | Refetches the visible page or conversation if affected |
 | `sync` | `{phase, done, total}` | Shows first-sync progress quietly in the list footer |
 | `action_failed` | `{action_id, message}` | Toast, refetch |
-| `send` | `{send_id, state, message?}` | Toast on `failed`; "View message" link on `sent` |
+| `send` | `{send_id, state, message?, code?, draft?}` | Toast on `failed`, worded from `code` (§18); "View message" link on `sent` |
 | `search_more` | `{query}` | Refetches results if still showing that query |
 | `signed_out` | `{reason}` | Shows sign-in |
 
@@ -1212,10 +1240,78 @@ optionally followed by `/<thread-key>`; pages as `/inbox/p2`.
   "to me ▾" disclosure of all recipients and headers, date with relative
   time, star, reply, and a more menu (Reply all, Forward, Delete this
   message, Mark unread from here, Show original, Download message).
+- **Print** is a button in each expanded message's header (a printer icon
+  labelled "Print"); it prints that one message and nothing else, as
+  described in §15.4.1. It is disabled until the message body has loaded
+  (and stays disabled if the body failed to load), and while that
+  message's print dialog is open.
 - Under the last message: **Reply**, **Reply all**, **Forward**, opening
   an inline compose (which becomes a docked window when popped out —
-  popout arrives with step 7 of §21, not before).
+  popout arrives with step 7 of §21, not before). The three buttons are a
+  labelled group ("Reply actions") pinned to the bottom edge of the
+  scrolling pane while the end of the conversation is below the fold, so
+  replying never needs a scroll to the end, as in Gmail; once the last
+  message is in view the bar rests directly under it, and it never covers
+  the inline compose. It acts on the newest message, as `r` / `a` / `f`
+  do (§15.8), sits on the surface colour with a top rule in both themes,
+  stays below toasts, dialogs and compose windows, and adds the device's
+  safe-area inset on narrow screens (§15.9). It is absent while the
+  conversation loads or fails to load.
 - Opening a conversation marks it read, as in Gmail.
+
+#### 15.4.1 Printing a message
+
+Print is per message, never per conversation: with several messages
+expanded, only the one whose button was pressed prints.
+
+- **What prints**: a header block (From, To and Cc as `Name <address>`,
+  or the bare address when there is no name, then Date in full with the
+  weekday and time in the user's locale and zone, then Subject), the
+  message body, then the attachment names and sizes. To and Cc lines are
+  left out when empty. The header block carries no `Bcc`: a received
+  message's Bcc is never shown (§12.2) and the header reads only those
+  five fields, so Reply-To, folder chips and the avatar do not print.
+  Attachment content, download links, Show original and every other
+  control do not print.
+- **What the paper shows is what the screen shows**: remote images print
+  only if the reader has loaded them for this message (§13.3); folded
+  quoted history stays folded and its "•••" toggle is not printed.
+- **No new request and no new surface**: printing prints the message's own
+  already-loaded body frame, with the same sandbox, CSP and
+  `Referrer-Policy` as on screen (§13.4). It opens no second frame, so it
+  fetches nothing: not the body again, and not a single image again
+  through the proxy (§13.3), so a sender sees no extra hit from a print.
+  Nothing about the sandbox or the CSP is relaxed for printing; the frame
+  still has no `allow-scripts`, and there is no print dialog opened from
+  inside the frame. The print dialog is opened by the SPA through an
+  injected seam (TESTING §4.5), not by message content.
+- **Layout**: when the dialog opens, the page is cut down by a print
+  stylesheet to the one message: navigation, top bar, list, toolbar,
+  toasts, compose windows, the pinned reply bar, the other messages, the
+  screen header and the Show original / Download links are all removed,
+  and the app's scroll panes and fixed heights are released so the message
+  flows across as many pages as it needs. Paper is white and ink is black
+  in both themes. Page margins are 18 mm. Only while printing is the body
+  frame fixed at 6.5 inches wide, which fits both Letter and A4 inside
+  those margins, so its content is measured at the width it prints at on
+  a phone as well as on a desktop; it is given its full content height so
+  it never scrolls or cuts, and the header block is placed at the top of
+  the same frame so the header and the start of the message share the
+  first page. A table or image wider than the page is shrunk to fit (never
+  below 40 percent) rather than cut. Every change to the frame is undone
+  when the dialog closes. The header block is added to the frame document
+  as text with inline styles, not markup from the message.
+- **Keyboard**: no new shortcut. `p` is already "previous message" and
+  `⌘/Ctrl+P` is the browser's own print command, which prints the page as
+  it stands rather than one message, so Velo does not take it over; the
+  Print button is reachable by Tab like any other.
+- The page is put back when the browser reports the dialog closed
+  (`afterprint`); on a browser without that event it is put back as soon as
+  `print()` returns. Either way, whether the dialog printed, was cancelled
+  or failed to open, focus returns to the Print button.
+- A message whose body is still loading, or failed to load, cannot be
+  printed (the button is disabled), so an empty or error page is never
+  printed.
 
 ### 15.5 Compose
 
@@ -1259,6 +1355,9 @@ typing in a field, except the `⌘/Ctrl` combinations.
 
 `l` ("Label as" in Gmail) opens the same folder picker as `v`, because a
 message has one folder (intent: folders, not labels).
+
+Printing a message has no shortcut (§15.4.1): `p` is taken, and
+`⌘/Ctrl+P` belongs to the browser.
 
 ### 15.7 Visual design
 
@@ -1341,6 +1440,19 @@ Beyond §5, §6 and §13:
   key, never usernames, passwords, cookies, addresses, subjects or
   message content. IMAP and SMTP protocol traces exist only under
   `VELO_DEV=1` and redact authentication commands even then.
+  Every failed send logs one `worker: send failed` record carrying the
+  stage, the sending server's host and port (a server name, not a
+  mailbox), the classified reason, the SMTP reply codes and a sanitized
+  cause (§18). The cause has the sending and IMAP usernames and
+  passwords replaced, percent escapes decoded first (so `alice%40host`
+  is seen as an address), any address-shaped text replaced, including
+  one split by whitespace around the `@`, base64-looking runs of 16 or
+  more characters replaced (an `AUTH` echo), control characters and runs
+  of whitespace collapsed and its length bounded;
+  for `MAIL FROM` and `RCPT TO`, whose reply text names the address, only
+  the reply codes are logged. The record never carries a recipient, a
+  subject, a body, a Message-ID (it embeds the sender's domain) or a
+  password.
 - **Limits**: request bodies 1 MiB except uploads (`attachment_mb`);
   per-session API rate limit of 50 requests/s with bursts of 100.
 
@@ -1374,10 +1486,52 @@ Beyond §5, §6 and §13:
 | Mail server unreachable | Cached mail stays readable; a quiet banner says "Can't reach the mail server. Retrying…"; actions queue and fail with a toast after 30 s |
 | Password changed elsewhere | Sign-in page with "Your mail password has changed. Sign in again." |
 | Action refused by server | Toast with the reason; screen returns to the truth |
-| Send refused | Toast with the reason and **Open draft**; message safe in Drafts |
+| Send refused | Toast with the reason for its class (below) and **Open draft**; message safe in Drafts |
 | SMTP authentication refused | Toast: sending is blocked, sign-in untouched; offer to update SMTP credentials (§5.6) |
 | Velo restarted | Next request starts the worker again; nothing to do unless the session expired; in-flight Undo windows are lost |
 | Cache deleted | Rebuilt on next sign-in, inbox first |
+
+### 18.1 Send failures
+
+A send that the mail server refuses is classified once, in the worker, at
+the step of the SMTP dialogue it failed in. The class is the `code` the
+`send` event carries; the SPA words its toast from the code alone and
+falls back to the event's own safe `message` for a code it does not
+know. Server reply text never reaches the SPA (P2). Every class keeps
+the draft in Drafts and offers **Open draft**, except `smtp_auth`, whose
+action is **Update credentials** (§5.6).
+
+| `code` | Cause | Toast |
+|---|---|---|
+| `smtp_auth` | `AUTH` refused (any reply to `AUTH`, 4xx included, because some servers answer a wrong password with 454), or the sending password could not be read | Sending is blocked: the mail server refused your sending login. Check your sending username and password. Your sign-in is unaffected. |
+| `smtp_unreachable` | Name would not resolve, connection refused or unroutable, or the network guard refused a custom server (§6.3) | Couldn't reach the sending server. Check your connection and the server settings. It's still in Drafts. |
+| `smtp_tls` | Certificate rejected (unknown authority, wrong name), TLS handshake failed, or STARTTLS not offered or refused | Couldn't make a secure connection to the sending server. Check its port and security settings. It's still in Drafts. |
+| `smtp_timeout` | The server, or the send's time budget, ran out at any step | The sending server took too long to respond. Try again in a moment. It's still in Drafts. |
+| `recipient_rejected` | A permanent refusal of `RCPT TO` | The mail server rejected a recipient. Check the addresses and try again. It's still in Drafts. |
+| `sender_rejected` | A permanent refusal of `MAIL FROM` (the login may not send as this address) | The mail server won't send from this address. It's still in Drafts. |
+| `message_rejected` | A permanent refusal of `DATA` or of the body, not for size (spam or policy) | The mail server rejected this message. It's still in Drafts. |
+| `too_large` | The message is over the advertised `SIZE`, or the server answered 552 to `MAIL FROM` or the body | This message is too large for the mail server. It's still in Drafts. |
+| `mail_server_error` | Everything else: a temporary (4xx) refusal, a server that offers no `AUTH`, a reply that is not SMTP (a port or mode mismatch), a dropped connection, a cancelled send | The mail server couldn't send this message. It's still in Drafts. |
+
+The worker also records a finer `reason` in the log, never in the event:
+`auth_rejected`, `auth_unavailable`, `credentials_unavailable`,
+`no_starttls`, `certificate`, `tls_handshake`, `blocked_by_policy`,
+`unreachable`, `timeout`, `recipient_rejected`, `sender_rejected`,
+`policy_denied` (a refusal with a 5.7.x status, a relay or policy denial
+that the recipient or sender wording would misdescribe),
+`message_rejected`, `too_large`, `protocol`, `server_error`, `canceled`,
+`not_configured` and `unknown`. The stage is one of `credentials`, `dial`,
+`tls`, `greeting`, `starttls`, `ehlo`, `auth`, `mail_from`, `rcpt_to`,
+`data` or `submit`. A failure is logged at `warn` when the user or the
+mail server can act on it and at `error` when it is a bug or a broken
+deployment (`unknown`, `not_configured`, `credentials_unavailable`). A
+send that is accepted logs `worker: send submitted` at `info`. A send
+whose worker stopped before the outcome could be filed is still logged: a
+failure as the usual `worker: send failed` record with `outcome=dropped`
+(every record carries `outcome`, `failed` or `dropped`), a success as
+`worker: send finished after the worker stopped`. No outcome is silent. A failed
+action, undo or draft discard (the `action_failed` event) logs its cause
+the same way.
 
 ## 19. Testing
 
