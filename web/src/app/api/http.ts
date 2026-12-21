@@ -311,11 +311,12 @@ export class HttpApiClient implements ApiClient {
     await this.readBody(response);
   }
 
-  async setSMTPCredentials(username: string, password: string): Promise<void> {
+  async setSMTPCredentials(username: string, password: string | null): Promise<void> {
     const response = await this.request("/api/smtp_credentials", {
       method: "PUT",
       headers: { "Content-Type": "application/json", "X-Velo": "1" },
-      body: JSON.stringify({ username, password }),
+      // An omitted password keeps the one the server holds (velo-bf4).
+      body: JSON.stringify(password === null ? { username } : { username, password }),
     });
 
     await this.readBody(response);

@@ -29,6 +29,7 @@ function session(theme: SessionResponse["settings"]["theme"]): SessionResponse {
       shortcuts: true,
     },
     smtpCredentialsSet: false,
+    smtpPasswordSet: false,
   };
 }
 

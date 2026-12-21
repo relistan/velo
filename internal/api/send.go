@@ -38,10 +38,12 @@ type sendUndoResponse struct {
 
 // smtpCredentialsRequest is PUT /api/smtp_credentials' body. A blank username
 // means "same as IMAP username" and a blank password "same as IMAP password";
-// at least one must be set.
+// at least one must be set. A password that is omitted (or null) is the "keep the
+// saved password" mode: only the login changes, because the server never returns
+// the password and so a client editing the login cannot resend it (velo-bf4).
 type smtpCredentialsRequest struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
+	Username string  `json:"username"`
+	Password *string `json:"password"`
 }
 
 // isDraftSendPath reports whether p is /api/drafts/{key}/send.
@@ -280,7 +282,7 @@ func (s *server) postSendUndo(w http.ResponseWriter, r *http.Request) {
 // session's separate SMTP login and (re-sealed) password and updates the live
 // worker (SPEC §5.6).
 func (s *server) putSMTPCredentials(w http.ResponseWriter, r *http.Request) {
-	_, user, ok := s.sessionOrFail(w, r)
+	sess, user, ok := s.sessionOrFail(w, r)
 	if !ok {
 		return
 	}
@@ -299,10 +301,16 @@ func (s *server) putSMTPCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if body.Password == nil {
+		s.keepSMTPPassword(w, r, sess.auth.SMTPPasswordSet, user.ID, username)
+
+		return
+	}
+
 	var password *string
 
-	if strings.TrimSpace(body.Password) != "" {
-		password = &body.Password
+	if strings.TrimSpace(*body.Password) != "" {
+		password = body.Password
 	}
 
 	if username == "" && password == nil {
@@ -334,6 +342,42 @@ func (s *server) putSMTPCredentials(w http.ResponseWriter, r *http.Request) {
 	} else {
 		s.deps.Workers.SetSMTPCredentials(user.ID, username, "", false)
 	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// keepSMTPPassword is PUT /api/smtp_credentials with the password omitted: it
+// changes only the separate login and leaves the saved password, in the session
+// row and the live worker, untouched (velo-bf4). With no saved password and a
+// blank login there is nothing to keep, which is the same 400 an empty replace
+// gets.
+func (s *server) keepSMTPPassword(
+	w http.ResponseWriter, r *http.Request, passwordSet bool, userID int64, username string,
+) {
+	if username == "" && !passwordSet {
+		s.writeInvalidRequest(w, "Please enter a sending username or password.")
+
+		return
+	}
+
+	cookie, ok := s.sessionCookie(w, r)
+	if !ok {
+		return
+	}
+
+	if err := s.deps.Auth.UpdateSMTPUsername(r.Context(), cookie, username); err != nil {
+		if errors.Is(err, auth.ErrSignedOut) {
+			s.writeSignedOut(w, r)
+
+			return
+		}
+
+		s.writeInternal(w, r, err)
+
+		return
+	}
+
+	s.deps.Workers.SetSMTPUsername(userID, username)
 
 	w.WriteHeader(http.StatusNoContent)
 }

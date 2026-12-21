@@ -24,6 +24,9 @@ import (
 type Authenticator interface {
 	Authenticate(ctx context.Context, raw string) (auth.Authenticated, error)
 	UpdateSMTPCredentials(ctx context.Context, raw string, username string, password *string) error
+	// UpdateSMTPUsername changes only the separate SMTP login and keeps the saved
+	// password: PUT /api/smtp_credentials with the password omitted (velo-bf4).
+	UpdateSMTPUsername(ctx context.Context, raw string, username string) error
 	// SignOut deletes the session behind raw and is idempotent for an unknown
 	// cookie (031, SPEC §5.5).
 	SignOut(ctx context.Context, raw string) error
@@ -64,6 +67,9 @@ type Workers interface {
 	// PUT/DELETE /api/smtp_credentials takes effect without a restart (025, SPEC
 	// §5.6).
 	SetSMTPCredentials(userID int64, username, password string, set bool)
+	// SetSMTPUsername updates only a live worker's SMTP login, keeping its
+	// password (velo-bf4).
+	SetSMTPUsername(userID int64, username string)
 	// Stop joins and removes the user's worker so DELETE /api/cache can delete
 	// the cache without a writer recreating it (031, SPEC §9.5).
 	Stop(ctx context.Context, userID int64) error

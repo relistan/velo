@@ -51,14 +51,6 @@ const (
 	SavesSentNever = "false"
 )
 
-// Safe failure texts the worker publishes (P2: the server's own text never
-// forwards). The API and SPA only ever show these.
-const (
-	sendFailedGeneric  = "The mail server couldn't send this message. It's still in Drafts."
-	sendFailedAuth     = "Sending is blocked: the mail server refused your sending password. It's still in Drafts."
-	sendFailedTooLarge = "This message is too large for the mail server. It's still in Drafts."
-)
-
 // The closed failure codes a send{failed} event carries live in the events
 // package (027), shared with the SPA so it selects recovery wording from a code,
 // never the human text (P2).
@@ -77,6 +69,9 @@ type SendResult struct {
 type outboxEntry struct {
 	id       string
 	deadline time.Time
+	// draftKey is the client's draft key, kept for the failure log so an operator
+	// can follow one compose window (a random id, never content).
+	draftKey string
 	// wire is the no-Bcc message sent over SMTP; sent is the Bcc-bearing copy
 	// filed to Sent (both share messageID, SPEC §12.3/§12.4).
 	wire      []byte
@@ -171,6 +166,7 @@ func (w *worker) sendDraft(ctx context.Context, d *DraftSave, delay time.Duratio
 	entry := &outboxEntry{
 		id:            w.mintActionID(),
 		deadline:      w.cfg.Clock.Now().Add(delay),
+		draftKey:      d.Key,
 		wire:          wireBuilt.Raw,
 		sent:          sentBuilt.Raw,
 		messageID:     draftBuilt.MessageID,
@@ -280,6 +276,10 @@ func (w *worker) dispatchDueSends(now time.Time) {
 				default:
 				}
 			case <-w.done:
+				// The worker ended before the loop could file this outcome. The
+				// message may or may not have been delivered, and nobody will be
+				// told, so the log is the only record (velo-5dw).
+				w.logSendDropped(e, err)
 			}
 		}(entry)
 	}
@@ -299,6 +299,10 @@ func (w *worker) finishSend(ctx context.Context, out sendOutcome) {
 		return
 	}
 
+	w.log.Info("worker: send submitted", "user_hash", w.hash, "send_id", entry.id,
+		"draft_key", entry.draftKey, "host", w.params.SMTP.Host, "port", w.params.SMTP.Port,
+		"recipients", len(entry.envelope), "size_bytes", len(entry.wire))
+
 	w.fileSent(ctx, entry)
 
 	w.publish(events.Event{Name: events.NameSend, Data: events.Send{
@@ -308,16 +312,99 @@ func (w *worker) finishSend(ctx context.Context, out sendOutcome) {
 	w.requestSync()
 }
 
-// publishSendFailure publishes the safe failure reason and its closed code for a
-// refused send and leaves the draft in place (SPEC §12.3, §18). It also carries
-// the draft copy's identity, so the SPA reopens the draft with the copy the send
-// appended and supersedes it, rather than claiming a stale pre-send identity and
-// manufacturing a duplicate (027 B3).
+// publishSendFailure logs a refused send, then publishes the safe failure reason
+// and its closed code and leaves the draft in place (SPEC §12.3, §18). The log
+// line is the operator's only view of why (velo-5dw): it carries the stage, the
+// endpoint, the classified reason and the sanitized cause, never a password, an
+// address or message content (SPEC §16). The event also carries the draft copy's
+// identity, so the SPA reopens the draft with the copy the send appended and
+// supersedes it, rather than claiming a stale pre-send identity and manufacturing
+// a duplicate (027 B3).
 func (w *worker) publishSendFailure(entry *outboxEntry, err error) {
+	f := classifySendFailure(err, w.sendSecrets())
+
+	w.logSendFailure(entry, f, outcomeFailed)
+
 	w.publish(events.Event{Name: events.NameSend, Data: events.Send{
-		SendID: entry.id, State: "failed", Message: sendFailureMessage(err), Code: sendFailureCode(err),
+		SendID: entry.id, State: "failed", Message: f.Message, Code: f.Code,
 		Draft: sendDraftIdentity(entry.draft),
 	}})
+}
+
+// The outcome a send failure's log record carries: failed, the user was told, or
+// dropped, the worker ended before it could tell them.
+const (
+	outcomeFailed  = "failed"
+	outcomeDropped = "dropped"
+)
+
+// logSendFailure writes the one structured line every failed send produces.
+func (w *worker) logSendFailure(entry *outboxEntry, f *sendFailure, outcome string) {
+	attrs := []any{
+		"user_hash", w.hash,
+		"send_id", entry.id,
+		"draft_key", entry.draftKey,
+		"draft_uid", entry.draft.UID,
+		"outcome", outcome,
+		"stage", f.Stage,
+		"host", w.params.SMTP.Host,
+		"port", w.params.SMTP.Port,
+		"security", string(w.params.SMTP.Security),
+		"reason", f.Reason,
+		"code", f.Code,
+		"error", f.Error(),
+	}
+
+	if f.SMTPCode != 0 {
+		attrs = append(attrs, "smtp_code", f.SMTPCode)
+	}
+
+	if f.Enhanced != "" {
+		attrs = append(attrs, "enhanced_code", f.Enhanced)
+	}
+
+	if f.Detail != "" {
+		attrs = append(attrs, "detail", f.Detail)
+	}
+
+	if f.Size > 0 {
+		attrs = append(attrs, "size_bytes", f.Size, "limit_bytes", f.Limit)
+	}
+
+	w.log.Log(context.Background(), f.Level, "worker: send failed", attrs...)
+}
+
+// logSendDropped records a finished submission nobody can be told about because
+// the worker ended first. A failure goes through the same record as any refused
+// send, marked outcome=dropped, so it carries the same fields; a success is logged
+// as submitted (the draft may linger).
+func (w *worker) logSendDropped(entry *outboxEntry, err error) {
+	if err == nil {
+		w.log.Warn("worker: send finished after the worker stopped", "user_hash", w.hash,
+			"send_id", entry.id, "draft_key", entry.draftKey, "outcome", "submitted")
+
+		return
+	}
+
+	w.logSendFailure(entry, classifySendFailure(err, w.sendSecrets()), outcomeDropped)
+}
+
+// sendSecrets lists every value a send failure's text must never carry: the IMAP
+// and sending usernames and passwords.
+func (w *worker) sendSecrets() []string {
+	w.smtpMu.Lock()
+	user, pass := w.smtpUsername, w.smtpPassword
+	w.smtpMu.Unlock()
+
+	secrets := []string{w.params.UserKey.Username, user, pass}
+
+	if w.params.Password != nil {
+		if imap, err := w.params.Password(); err == nil {
+			secrets = append(secrets, imap)
+		}
+	}
+
+	return keepSecrets(secrets)
 }
 
 // sendDraftIdentity returns the draft identity a failure event carries, or nil
@@ -332,64 +419,74 @@ func sendDraftIdentity(d DraftIdentity) *events.SendDraft {
 	return &events.SendDraft{MessageID: d.MessageID, UID: d.UID, UIDValidity: d.UIDValidity}
 }
 
-// sendFailureMessage maps a submission sentinel to a fixed, safe text (P2).
-func sendFailureMessage(err error) string {
-	switch {
-	case errors.Is(err, smtpc.ErrAuthFailed), errors.Is(err, smtpc.ErrNoAuth):
-		return sendFailedAuth
-	case errors.Is(err, smtpc.ErrTooLarge):
-		return sendFailedTooLarge
-	default:
-		return sendFailedGeneric
-	}
-}
-
-// sendFailureCode maps a submission sentinel to the closed code the SPA selects
-// its recovery wording from (027, mirroring api.writeSendError).
-func sendFailureCode(err error) string {
-	switch {
-	case errors.Is(err, smtpc.ErrAuthFailed), errors.Is(err, smtpc.ErrNoAuth):
-		return events.SendFailureAuth
-	case errors.Is(err, smtpc.ErrTooLarge):
-		return events.SendFailureTooLarge
-	default:
-		return events.SendFailureGeneric
-	}
-}
-
 // submit opens one SMTP connection, checks the wire size against the advertised
 // SIZE, authenticates when required and submits the transaction. It runs on a
-// sender goroutine, never the loop.
+// sender goroutine, never the loop. A failure comes back as a *sendFailure,
+// classified here while the credentials are in scope to redact from its text.
 func (w *worker) submit(entry *outboxEntry, ctx context.Context) error {
 	if w.cfg.SMTPDialer == nil {
-		return smtpc.ErrTransport
-	}
-
-	sess, err := w.cfg.SMTPDialer.Open(ctx, w.params.SMTP)
-	if err != nil {
-		return err
-	}
-
-	defer func() { _ = sess.Close() }()
-
-	if maxSize := sess.MaxSize(); maxSize > 0 && int64(len(entry.wire)) > maxSize {
-		return smtpc.ErrTooLarge
+		return classifySendFailure(errNoSMTPDialer, nil)
 	}
 
 	sub := smtpc.Submission{From: entry.from, To: entry.envelope, Raw: entry.wire}
 
+	secrets := []string{w.params.UserKey.Username}
+
 	if w.smtpAuthRequired() {
-		user, pass, ok := w.smtpCredentials()
-		if !ok {
-			return smtpc.ErrNoAuth
+		user, pass, err := w.smtpCredentials()
+		if err != nil {
+			return classifySendFailure(err, nil)
 		}
 
 		sub.Auth = true
 		sub.Username = user
 		sub.Password = pass
+		secrets = append(secrets, user, pass)
 	}
 
-	return sess.Submit(ctx, sub)
+	secrets = keepSecrets(secrets)
+
+	sess, err := w.cfg.SMTPDialer.Open(ctx, w.params.SMTP)
+	if err != nil {
+		return classifySendFailureIn(ctx, err, secrets)
+	}
+
+	defer func() { _ = sess.Close() }()
+
+	if maxSize := sess.MaxSize(); maxSize > 0 && int64(len(entry.wire)) > maxSize {
+		f := classifySendFailure(&smtpc.Error{Stage: smtpc.StageMailFrom, Kind: smtpc.ErrTooLarge}, secrets)
+		f.Size, f.Limit = int64(len(entry.wire)), maxSize
+
+		return f
+	}
+
+	if err := sess.Submit(ctx, sub); err != nil {
+		f := classifySendFailureIn(ctx, err, secrets)
+		if f.Code == events.SendFailureTooLarge {
+			f.Size, f.Limit = int64(len(entry.wire)), sess.MaxSize()
+		}
+
+		return f
+	}
+
+	return nil
+}
+
+// minSecretLen is the shortest secret worth redacting from a log line: a shorter
+// one would garble the text it is replaced in for no protection.
+const minSecretLen = 3
+
+// keepSecrets drops values too short to redact usefully.
+func keepSecrets(in []string) []string {
+	out := make([]string, 0, len(in))
+
+	for _, s := range in {
+		if len(s) >= minSecretLen {
+			out = append(out, s)
+		}
+	}
+
+	return out
 }
 
 // smtpAuthRequired reports whether this endpoint must authenticate: always for a
@@ -400,9 +497,11 @@ func (w *worker) smtpAuthRequired() bool {
 
 // smtpCredentials returns the submission username and password. A separate SMTP
 // login and password set on this session each win independently; whichever is
-// not set falls back to the IMAP one (SPEC §5.6). ok is false when the IMAP
-// password is needed and cannot be read.
-func (w *worker) smtpCredentials() (string, string, bool) {
+// not set falls back to the IMAP one (SPEC §5.6). The error is
+// errCredentialsUnavailable when the IMAP password is needed and cannot be read;
+// its cause is dropped on purpose, because a password error chain is never
+// rendered (P2), and the failure log says "credentials_unavailable".
+func (w *worker) smtpCredentials() (string, string, error) {
 	w.smtpMu.Lock()
 	user := w.smtpUsername
 	separate := w.smtpPassword
@@ -414,19 +513,19 @@ func (w *worker) smtpCredentials() (string, string, bool) {
 	}
 
 	if set {
-		return user, separate, true
+		return user, separate, nil
 	}
 
 	if w.params.Password == nil {
-		return "", "", false
+		return "", "", errCredentialsUnavailable
 	}
 
 	pass, err := w.params.Password()
 	if err != nil {
-		return "", "", false
+		return "", "", errCredentialsUnavailable
 	}
 
-	return user, pass, true
+	return user, pass, nil
 }
 
 // setSMTPCredentials replaces (or clears) the worker's in-memory SMTP login and
@@ -437,6 +536,14 @@ func (w *worker) setSMTPCredentials(username, password string, set bool) {
 	w.smtpUsername = username
 	w.smtpPassword = password
 	w.smtpSet = set
+	w.smtpMu.Unlock()
+}
+
+// setSMTPUsername replaces only the worker's in-memory SMTP login, leaving the
+// separate password and its "set" flag alone (SPEC §5.6, velo-bf4).
+func (w *worker) setSMTPUsername(username string) {
+	w.smtpMu.Lock()
+	w.smtpUsername = username
 	w.smtpMu.Unlock()
 }
 

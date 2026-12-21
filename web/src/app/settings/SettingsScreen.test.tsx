@@ -28,6 +28,7 @@ const session: SessionResponse = {
   user: { id: 42, username: "[REDACTED_EMAIL]" },
   settings: baseSettings,
   smtpCredentialsSet: false,
+  smtpPasswordSet: false,
 };
 
 const folders = { folders: [], delim: "/" };
@@ -224,5 +225,183 @@ describe("settings account actions", () => {
     // Either field enables it.
     await user.type(screen.getByLabelText(strings.settings.sendingPasswordLabel), "x");
     expect((save as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+// A saved separate sending password (velo-bf4): the server never returns it, so
+// the field is a locked, masked placeholder with a lock icon rather than an empty
+// box, and a Change/Remove pair edits it.
+describe("saved sending password", () => {
+  const saved: SessionResponse = { ...session, smtpCredentialsSet: true, smtpPasswordSet: true };
+
+  function accountsApp(initial: SessionResponse) {
+    const api = new FakeApi().onSession(initial).onFolders(folders).onThreads("inbox", { total: 0, items: [] });
+    return { ...settingsApp(api, "/settings/accounts"), api };
+  }
+
+  const passwordField = async () =>
+    (await screen.findByLabelText(strings.settings.sendingPasswordLabel)) as HTMLInputElement;
+
+  it("leaves the field enterable, with no lock or actions, when no password is saved", async () => {
+    accountsApp(session);
+
+    const field = await passwordField();
+    expect(field.disabled).toBe(false);
+    expect(field.value).toBe("");
+    expect(screen.queryByText(strings.settings.sendingPasswordSaved)).toBeNull();
+    expect(screen.queryByRole("button", { name: strings.settings.changeSendingPasswordAria })).toBeNull();
+    expect(screen.queryByRole("button", { name: strings.settings.removeSendingPasswordAria })).toBeNull();
+  });
+
+  it("leaves the field enterable when only a sending username is saved", async () => {
+    accountsApp({ ...session, smtpCredentialsSet: true, smtpUsername: "relay-user" });
+
+    const field = await passwordField();
+    expect(field.disabled).toBe(false);
+    expect(field.value).toBe("");
+    expect(screen.queryByText(strings.settings.sendingPasswordSaved)).toBeNull();
+  });
+
+  it("shows a disabled, masked field with a lock and an accessible description when saved", async () => {
+    accountsApp(saved);
+
+    const field = await passwordField();
+    expect(field.disabled).toBe(true);
+    expect(field.value).toBe(strings.settings.sendingPasswordMask);
+    expect(field.getAttribute("type")).toBe("password");
+    expect(field.getAttribute("autocomplete")).toBe("off");
+
+    // The description is the visible "saved" text, wired to the field.
+    const note = screen.getByText(strings.settings.sendingPasswordSaved);
+    expect(field.getAttribute("aria-describedby")).toBe(note.id);
+
+    // The lock is decorative: the description and buttons carry the meaning.
+    const lock = document.querySelector(".settings__secret svg");
+    expect(lock).not.toBeNull();
+    expect(lock?.getAttribute("aria-hidden")).toBe("true");
+
+    expect(screen.getByRole("button", { name: strings.settings.changeSendingPasswordAria })).toBeTruthy();
+    expect(screen.getByRole("button", { name: strings.settings.removeSendingPasswordAria })).toBeTruthy();
+  });
+
+  it("Change enables an empty field and Cancel restores the locked one without a request", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { api } = accountsApp(saved);
+
+    await user.click(await screen.findByRole("button", { name: strings.settings.changeSendingPasswordAria }));
+
+    const field = await passwordField();
+    expect(field.disabled).toBe(false);
+    expect(field.value).toBe("");
+    expect(document.activeElement).toBe(field);
+    expect(screen.queryByRole("button", { name: strings.settings.changeSendingPasswordAria })).toBeNull();
+
+    await user.type(field, "half-typed");
+    await user.click(screen.getByRole("button", { name: strings.settings.cancelChangeSendingPassword }));
+
+    const locked = await passwordField();
+    expect(locked.disabled).toBe(true);
+    expect(locked.value).toBe(strings.settings.sendingPasswordMask);
+    expect(api.calls.some((c) => c.kind === "setSMTPCredentials")).toBe(false);
+
+    // Changing again starts from empty: the cancelled text is gone.
+    await user.click(screen.getByRole("button", { name: strings.settings.changeSendingPasswordAria }));
+    expect((await passwordField()).value).toBe("");
+  });
+
+  it("saves a changed password, then locks the field again", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { api } = accountsApp(saved);
+
+    await user.click(await screen.findByRole("button", { name: strings.settings.changeSendingPasswordAria }));
+    await user.type(await passwordField(), "fresh-secret");
+    await user.click(screen.getByRole("button", { name: strings.settings.setSendingPassword }));
+
+    await waitFor(() =>
+      expect(api.calls).toContainEqual({ kind: "setSMTPCredentials", username: "", password: "fresh-secret" }),
+    );
+
+    await waitFor(async () => expect((await passwordField()).disabled).toBe(true));
+    expect((await passwordField()).value).toBe(strings.settings.sendingPasswordMask);
+  });
+
+  it("keeps the saved password when only the username changes", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { api } = accountsApp({ ...saved, smtpUsername: "relay-user" });
+
+    const save = await screen.findByRole("button", { name: strings.settings.setSendingPassword });
+    // Nothing is edited yet, so there is nothing to save.
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+
+    const username = screen.getByLabelText(strings.settings.sendingUsernameLabel);
+    await user.clear(username);
+    await user.type(username, "other-user");
+    await user.click(save);
+
+    // A null password omits the field, so the server keeps the saved one.
+    await waitFor(() =>
+      expect(api.calls).toContainEqual({ kind: "setSMTPCredentials", username: "other-user", password: null }),
+    );
+    expect((await passwordField()).disabled).toBe(true);
+  });
+
+  it("keeps the saved password when Change is opened but nothing is typed", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { api } = accountsApp({ ...saved, smtpUsername: "relay-user" });
+
+    await user.click(await screen.findByRole("button", { name: strings.settings.changeSendingPasswordAria }));
+    const username = screen.getByLabelText(strings.settings.sendingUsernameLabel);
+    await user.clear(username);
+    await user.type(username, "other-user");
+    await user.click(screen.getByRole("button", { name: strings.settings.setSendingPassword }));
+
+    // A blank entry never replaces the saved password with an empty one.
+    await waitFor(() =>
+      expect(api.calls).toContainEqual({ kind: "setSMTPCredentials", username: "other-user", password: null }),
+    );
+  });
+
+  it("Remove drops only the password and keeps the saved username", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { api } = accountsApp({ ...saved, smtpUsername: "relay-user" });
+
+    await user.click(await screen.findByRole("button", { name: strings.settings.removeSendingPasswordAria }));
+
+    await waitFor(() =>
+      expect(api.calls).toContainEqual({ kind: "setSMTPCredentials", username: "relay-user", password: "" }),
+    );
+    expect(api.calls.some((c) => c.kind === "clearSMTPCredentials")).toBe(false);
+
+    await waitFor(async () => expect((await passwordField()).disabled).toBe(false));
+    expect((await passwordField()).value).toBe("");
+    expect((screen.getByLabelText(strings.settings.sendingUsernameLabel) as HTMLInputElement).value).toBe("relay-user");
+    expect(screen.queryByText(strings.settings.sendingPasswordSaved)).toBeNull();
+  });
+
+  it("Remove clears the credentials when there is no saved username", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { api } = accountsApp(saved);
+
+    await user.click(await screen.findByRole("button", { name: strings.settings.removeSendingPasswordAria }));
+
+    await waitFor(() => expect(api.calls).toContainEqual({ kind: "clearSMTPCredentials" }));
+    await waitFor(async () => expect((await passwordField()).disabled).toBe(false));
+  });
+
+  it("stays locked after leaving and returning to the Accounts tab", async () => {
+    const user = userEvent.setup({ delay: null });
+    accountsApp(session);
+
+    await user.type(await passwordField(), "new-secret");
+    await user.click(screen.getByRole("button", { name: strings.settings.setSendingPassword }));
+    await waitFor(async () => expect((await passwordField()).disabled).toBe(true));
+
+    await user.click(screen.getByRole("button", { name: strings.settings.generalTab }));
+    await screen.findByLabelText(strings.settings.senderNameLabel);
+    await user.click(screen.getByRole("button", { name: strings.settings.accountsTab }));
+
+    const field = await passwordField();
+    expect(field.disabled).toBe(true);
+    expect(field.value).toBe(strings.settings.sendingPasswordMask);
   });
 });

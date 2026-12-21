@@ -37,6 +37,11 @@ type currentSessionResponse struct {
 	// session. It is an explicit flag, not inferred from a non-empty password,
 	// because "" also means "same as IMAP" (plan-review note 4).
 	SMTPCredentialsSet bool `json:"smtpCredentialsSet"`
+	// SMTPPasswordSet is the narrower fact that this session holds a separate SMTP
+	// password (a login alone leaves it false), so Settings can show "a sending
+	// password is saved" and never an empty field. The password itself, and its
+	// length, never cross this endpoint (velo-bf4).
+	SMTPPasswordSet bool `json:"smtpPasswordSet"`
 	// SMTPUsername is the session's separate SMTP login, omitted when it sends as
 	// the IMAP username. A login is not a secret, so Settings can show it.
 	SMTPUsername string `json:"smtpUsername,omitempty"`
@@ -83,6 +88,7 @@ func (s *server) serveSession(w http.ResponseWriter, r *http.Request) {
 		User:               userSummary{ID: user.ID, Username: user.Key.Username},
 		Settings:           settingsToJSON(settings),
 		SMTPCredentialsSet: sess.auth.SMTPCredentialsSet,
+		SMTPPasswordSet:    sess.auth.SMTPPasswordSet,
 		SMTPUsername:       sess.auth.SMTPUsername,
 	})
 }

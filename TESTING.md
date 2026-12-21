@@ -286,6 +286,7 @@ application they are passed to the app at its root and reached through context.
 | Network | `Resolver` and `Dialer`, used by `internal/netguard`; the image-proxy fetcher | API client and event-source factory |
 | Trust | Root certificate pool (system roots plus `tls_trust.ca_file`) | -- |
 | Environment | Environment as a map; `VELO_DEV` read once, in `cmd/velo` | Locale and time zone |
+| Printing | -- | `print` seam, the one owner of `window.print` (`FakePrint` records calls and can inspect the page at the moment of printing) |
 | Storage | `data_dir` path | -- |
 | Logging | `slog.Handler` | -- |
 
@@ -306,7 +307,7 @@ Unit tests replace every external boundary with a fast, in-memory fake.
 | Boundary (spec) | Unit-tier fake | Real implementation tested in |
 |-----------------|----------------|--------------------------------|
 | IMAP connection, via `internal/imapc` (§3, §6.4) | `FakeMailServer`: folders with roles and delimiters, UIDs, `UIDVALIDITY`, `MODSEQ`, flags and keywords, `PERMANENTFLAGS`; selectable capability sets (*full*, *minimal*, *Gmail-like*, none of `MOVE`/`UIDPLUS`); scripted `NO`/`BAD` responses and disconnects; blocking hooks; a command log; a second, independent client view for P1 checks | `integration` (`go-imap` memory server), `interop` (Dovecot) |
-| SMTP submission (§12.3) | `FakeSMTP`: recorded envelopes and `DATA`, scripted refusals per recipient, `SIZE` limits, auth failures, blocking hooks | `integration` (`go-smtp`), `interop` (SMTP sink) |
+| SMTP submission (§12.3) | `FakeSMTP`: recorded envelopes and `DATA`, scripted refusals per recipient, `SIZE` limits, auth failures, a scripted failure at any stage of the dialogue (`FailAt`: dial, tls, greeting, starttls, auth, mail_from, rcpt_to, data), blocking hooks; its failures are `*smtpc.Error`s naming their stage, like the real boundary's. `smtpc`'s own tests drive the real `go-smtp` client against a scripted SMTP server over `net.Pipe` to prove each stage's classification | `integration` (`go-smtp`), `interop` (SMTP sink) |
 | DNS and dialing, via `internal/netguard` (§6.3) | `FakeResolver` (including mixed public and private answers, IPv4-mapped IPv6) and `FakeDialer` that records the address dialed | `integration` (loopback, test CA) |
 | SRV discovery (§5.1) | `FakeResolver` SRV answers | `integration` |
 | Image-proxy fetcher (§13.3) | `FakeFetcher`: scripted responses, content types, sizes, redirects | `integration` (loopback server) |

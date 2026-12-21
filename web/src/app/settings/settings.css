@@ -88,6 +88,42 @@
   font: inherit;
 }
 
+/* A saved secret (velo-bf4): a grayed, masked field with a lock inside its
+ * leading edge and its Change/Remove actions beside it. Colours are tokens, so
+ * the locked look follows the light and dark palettes. */
+.settings__secret {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.settings__secret-input {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.settings__secret-icon {
+  position: absolute;
+  inset-inline-start: var(--space-2);
+  display: inline-flex;
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+.settings__secret-input--locked {
+  padding-inline-start: calc(var(--space-2) + 16px + var(--space-2));
+  background: var(--color-surface-muted);
+  color: var(--color-text-muted);
+  cursor: not-allowed;
+}
+
+.settings__secret-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
 .settings__textarea {
   min-height: 96px;
   resize: vertical;

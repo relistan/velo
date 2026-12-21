@@ -5,6 +5,7 @@ import type { Clock } from "./clock";
 import type { ConfirmFn } from "./confirm";
 import type { EventSourceFactory } from "./events";
 import type { Navigation } from "./router/navigation";
+import type { PrintFn } from "./print";
 import type { RandomSource } from "./random";
 import type { SystemTheme } from "../design/theme";
 import type { Viewport } from "./viewport";
@@ -64,6 +65,13 @@ export interface Deps {
    * CSS-first, this only drives the interaction and its ARIA.
    */
   readonly viewport: Viewport;
+  /**
+   * print opens the browser's print dialog for the page (velo-92s). It is the one
+   * seam that owns `window.print`, so tests inject a fake and never open a
+   * dialog. The conversation view arranges the page so that only the chosen
+   * message prints before it calls this.
+   */
+  readonly print: PrintFn;
 }
 
 export const DepsContext = createContext<Deps | null>(null);

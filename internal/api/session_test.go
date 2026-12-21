@@ -57,6 +57,7 @@ func TestSessionEndpointShape(t *testing.T) {
 		"user":               true,
 		"settings":           true,
 		"smtpCredentialsSet": true,
+		"smtpPasswordSet":    true,
 	})
 }
 

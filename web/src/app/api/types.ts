@@ -56,6 +56,12 @@ export interface SessionResponse {
    */
   readonly smtpCredentialsSet: boolean;
   /**
+   * Whether this session holds a separate SMTP password (a login alone leaves it
+   * false). Settings shows a locked "a password is saved" field from it; the
+   * password itself, and its length, never come from the server (velo-bf4).
+   */
+  readonly smtpPasswordSet: boolean;
+  /**
    * The session's separate SMTP login, absent when sending uses the IMAP
    * username (SPEC §5.6). It is not a secret, so Settings pre-fills it.
    */
@@ -278,9 +284,10 @@ export interface ApiClient {
   /**
    * PUT /api/smtp_credentials: replace this session's separate sending login and
    * password (031, SPEC §5.6). A blank field means "same as sign-in"; at least
-   * one must be set.
+   * one must be set. A `null` password is the "keep the saved password" mode: the
+   * field is omitted from the body and only the login changes (velo-bf4).
    */
-  setSMTPCredentials(username: string, password: string): Promise<void>;
+  setSMTPCredentials(username: string, password: string | null): Promise<void>;
   /** DELETE /api/smtp_credentials: clear it, returning to "same as IMAP" (031). */
   clearSMTPCredentials(): Promise<void>;
 }

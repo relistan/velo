@@ -238,3 +238,26 @@ func (v *Velo) UpdateSessionSMTP(ctx context.Context, idHash []byte, username st
 
 	return nil
 }
+
+// UpdateSessionSMTPUsername changes only one session's separate SMTP login,
+// leaving the sealed SMTP password as it is. It backs a PUT that omits the
+// password ("keep the one already saved", SPEC §5.6). An unknown id yields
+// ErrNotFound.
+func (v *Velo) UpdateSessionSMTPUsername(ctx context.Context, idHash []byte, username string) error {
+	res, err := v.db.ExecContext(ctx,
+		`UPDATE sessions SET smtp_username = ? WHERE id_hash = ?`, username, idHash)
+	if err != nil {
+		return fmt.Errorf("store: update session smtp username: %w", err)
+	}
+
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: update session smtp username: %w", err)
+	}
+
+	if n == 0 {
+		return fmt.Errorf("store: update session smtp username: %w", ErrNotFound)
+	}
+
+	return nil
+}

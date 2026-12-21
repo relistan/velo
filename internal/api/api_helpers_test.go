@@ -40,6 +40,9 @@ type fakeAuth struct {
 	smtpSet          bool
 	updateCalls      int
 	lastSMTPPassword string
+	// usernameCalls counts username-only updates, which keep the password
+	// (velo-bf4).
+	usernameCalls int
 	smtpUsername     string
 	// signOutCalls and signOutOthersCalls record DELETE /api/session (031).
 	signOutCalls       int
@@ -92,6 +95,23 @@ func (f *fakeAuth) UpdateSMTPCredentials(
 
 	f.smtpSet = true
 	f.lastSMTPPassword = *password
+
+	return nil
+}
+
+// UpdateSMTPUsername records a username-only update: the saved password is left
+// as it was (velo-bf4).
+func (f *fakeAuth) UpdateSMTPUsername(_ context.Context, raw string, username string) error {
+	f.calls++
+
+	if f.userID == 0 || raw != testSessionValue {
+		return auth.ErrSignedOut
+	}
+
+	f.usernameCalls++
+
+	f.smtpUsername = username
+	f.smtpSet = username != "" || f.lastSMTPPassword != ""
 
 	return nil
 }
@@ -231,6 +251,8 @@ type fakeWorkers struct {
 	smtpPassword string
 	smtpSet      bool
 	smtpUpdates  int
+	// usernameUpdates records SetSMTPUsername calls (velo-bf4).
+	usernameUpdates int
 	// stops records Stop calls (031, DELETE /api/cache).
 	stops []int64
 }
@@ -244,6 +266,16 @@ func (f *fakeWorkers) SetSMTPCredentials(_ int64, username, password string, set
 	f.smtpPassword = password
 	f.smtpSet = set
 	f.smtpUpdates++
+}
+
+// SetSMTPUsername records a live-worker login-only change, which leaves the
+// recorded password alone (velo-bf4).
+func (f *fakeWorkers) SetSMTPUsername(_ int64, username string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.smtpUsername = username
+	f.usernameUpdates++
 }
 
 // Stop records a worker stop (031).

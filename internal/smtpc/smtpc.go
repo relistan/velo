@@ -6,9 +6,10 @@
 // authenticates, and performs exactly one transaction on a fresh connection.
 //
 // The package never logs, never stores a credential and never forwards a mail
-// server's own text to the user: every failure is one of the sentinels here or a
-// netguard sentinel, so the worker owns the user-facing message (P2,
-// TESTING.md §8.2).
+// server's own text to the user: every failure is an *Error that names the stage
+// it happened in and wraps one of the sentinels here (and, for a dial, the
+// netguard sentinel), so the worker owns both the user-facing message and the
+// log line (P2, TESTING.md §8.2, SPEC §18).
 package smtpc
 
 import (

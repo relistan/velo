@@ -7,6 +7,7 @@ import { FakeEventSourceFactory } from "./FakeEventSource";
 import { FakeNavigation } from "./FakeNavigation";
 import { FakeRandom } from "./FakeRandom";
 import { FakeConfirm } from "./FakeConfirm";
+import { FakePrint } from "./FakePrint";
 import { FakeSystemTheme } from "./FakeSystemTheme";
 import { FakeViewport } from "./FakeViewport";
 import type { RandomSource } from "../app/random";
@@ -47,6 +48,8 @@ export interface RenderAppOptions {
   readonly systemTheme?: FakeSystemTheme;
   /** The viewport seam; a fresh wide FakeViewport when omitted (033). */
   readonly viewport?: FakeViewport;
+  /** The print seam; a fresh FakePrint when omitted (velo-92s). */
+  readonly print?: FakePrint;
 }
 
 export interface RenderedApp {
@@ -58,6 +61,7 @@ export interface RenderedApp {
   readonly confirm: FakeConfirm;
   readonly systemTheme: FakeSystemTheme;
   readonly viewport: FakeViewport;
+  readonly print: FakePrint;
   readonly deps: Deps;
   readonly onSignedIn: () => void;
   readonly unmount: () => void;
@@ -73,6 +77,7 @@ export function renderApp(options: RenderAppOptions = {}): RenderedApp {
   const confirm = options.confirm ?? new FakeConfirm();
   const systemTheme = options.systemTheme ?? new FakeSystemTheme(false);
   const viewport = options.viewport ?? new FakeViewport(false);
+  const print = options.print ?? new FakePrint();
   const onSignedIn = options.onSignedIn ?? (() => undefined);
   const deps: Deps = {
     api,
@@ -87,9 +92,10 @@ export function renderApp(options: RenderAppOptions = {}): RenderedApp {
     confirm: confirm.fn,
     systemTheme,
     viewport,
+    print: print.fn,
   };
 
   const { unmount } = render(<App deps={deps} onSignedIn={onSignedIn} />);
 
-  return { api, clock, navigation, eventSource, random, confirm, systemTheme, viewport, deps, onSignedIn, unmount };
+  return { api, clock, navigation, eventSource, random, confirm, systemTheme, viewport, print, deps, onSignedIn, unmount };
 }

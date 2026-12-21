@@ -10,6 +10,7 @@ import type { Clock } from "../clock";
 import { AttachmentList } from "../message/AttachmentList";
 import { RawLinks } from "../message/RawLinks";
 import { MessageBody } from "../message/MessageBody";
+import { prepareFrameForPrint, printHeaderRows } from "../message/print";
 import { ComposeWindow } from "../../compose/ComposeWindow";
 import { Icon } from "../../design/IconSprite";
 import { strings } from "../strings";
@@ -17,6 +18,7 @@ import type { ShellStore } from "../shell/store";
 import { ActionToolbar } from "./ActionToolbar";
 import { collapseMessages } from "./collapse";
 import "./conversation.css";
+import "./print.css";
 
 // ConversationView renders one opened conversation (018, SPEC §15.3). The server
 // already de-duplicated the messages, so this only collapses read older messages
@@ -211,10 +213,12 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
       <div ref={toolbarRef} class="conversation__toolbar">
         <ActionToolbar store={store} detail={detail} view={store.route.value.view as ViewKind} folders={store.folders.value} />
       </div>
-      <div class="conversation__messages">
-        {rendered}
+      <div class="conversation__thread">
+        <div class="conversation__messages">
+          {rendered}
+        </div>
+        <ReplyButtons store={store} messages={detail.messages} />
       </div>
-      <ReplyButtons store={store} messages={detail.messages} />
       <InlineReply store={store} api={deps.api} clock={clock} threadKey={threadKey} />
     </article>
   );
@@ -280,17 +284,20 @@ function InlineReply({ store, api, clock, threadKey }: { readonly store: ShellSt
 /**
  * ReplyButtons opens reply/reply-all/forward on the newest message (026). The
  * conversation view seeds from the last message, which is the one a reply
- * targets; a forward from the whole conversation uses the newest too.
+ * targets; a forward from the whole conversation uses the newest too. The bar
+ * pins to the bottom of the scrolling pane (velo-dvf) while the end of the
+ * conversation is out of view; it renders only for a loaded conversation, so
+ * the loading and error states never show it.
  */
-function ReplyButtons({ store, messages }: { readonly store: ShellStore; readonly messages: readonly DetailMessage[] }): JSX.Element {
+function ReplyButtons({ store, messages }: { readonly store: ShellStore; readonly messages: readonly DetailMessage[] }): JSX.Element | null {
   const newest = messages[messages.length - 1];
 
   if (newest === undefined) {
-    return <div class="conversation__reply" />;
+    return null;
   }
 
   return (
-    <div class="conversation__reply" role="group" aria-label={strings.compose.title}>
+    <div class="conversation__reply" role="group" aria-label={strings.conversation.replyActions}>
       <button type="button" class="conversation__reply-button" onClick={() => store.replyTo(newest, "reply")}>
         <Icon name="reply" size={18} />
         {strings.compose.reply}
@@ -326,10 +333,59 @@ function MessageView(props: {
 }): JSX.Element {
   const { message, imagesSetting, clock, locale, timeZone, me, collapsed = false, bodyExpanded = false, onToggleBody, messageRef } = props;
   const deps = useDeps();
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const printButtonRef = useRef<HTMLButtonElement | null>(null);
+  // refocusPrint asks the next idle render to return focus to the Print button.
+  const refocusPrint = useRef(false);
+  // printable: the body frame holds the finished message. printing: this message
+  // was chosen for the print dialog, which marks it the one thing print.css keeps.
+  const [printable, setPrintable] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  // A background refresh may hand this component a new message object while the
+  // dialog is open; the print effect must not restart for it, so it reads the
+  // latest header inputs from here instead of depending on them.
+  const headerInputs = useRef({ message, locale, timeZone });
+  headerInputs.current = { message, locale, timeZone };
+
+  // The print dialog shows the page as it is when it opens, so this runs after
+  // the "printing" class is on the section. The live frame is laid out for paper
+  // first and put back once the dialog closes (velo-92s).
+  useEffect(() => {
+    if (!printing) {
+      return undefined;
+    }
+
+    const inputs = headerInputs.current;
+    const restore = prepareFrameForPrint(frameRef.current, printHeaderRows(inputs.message, inputs));
+    // A print that fails to open is the same as one that was cancelled: the page
+    // goes back to normal either way.
+    void deps
+      .print()
+      .catch(() => undefined)
+      .then(() => {
+        restore();
+        refocusPrint.current = true;
+        setPrinting(false);
+      });
+
+    return restore;
+  }, [printing, deps]);
+
+  // The button is disabled while the dialog is open, which drops focus from it;
+  // once it is enabled again focus goes back, whether the dialog printed, was
+  // cancelled or failed to open.
+  useEffect(() => {
+    if (!printing && refocusPrint.current) {
+      refocusPrint.current = false;
+      printButtonRef.current?.focus();
+    }
+  }, [printing]);
+
   const className = [
     "conversation-message",
     message.unread ? "conversation-message--unread" : "",
     collapsed && !bodyExpanded ? "conversation-message--collapsed" : "",
+    printing ? "conversation-message--printing" : "",
   ]
     .filter((part) => part !== "")
     .join(" ");
@@ -387,6 +443,17 @@ function MessageView(props: {
         <span class="conversation-message__date">
           {date}
         </span>
+        <button
+          ref={printButtonRef}
+          type="button"
+          class="conversation-message__print"
+          aria-label={strings.conversation.print}
+          title={printable ? strings.conversation.print : strings.conversation.printWaiting}
+          disabled={!printable || printing}
+          onClick={() => setPrinting(true)}
+        >
+          <Icon name="print" size={18} />
+        </button>
         <DetailField label={strings.conversation.cc} participants={message.cc} />
         {message.replyTo !== "" ? (
           <span class="conversation-message__field">
@@ -401,6 +468,8 @@ function MessageView(props: {
         imagesSetting={imagesSetting}
         messageId={message.id}
         sender={message.from.addr}
+        frameRef={frameRef}
+        onPrintable={setPrintable}
       />
       {message.parts.length > 0 ? <AttachmentList messageId={message.id} parts={message.parts} /> : null}
       <RawLinks messageId={message.id} />

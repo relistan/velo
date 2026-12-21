@@ -1,0 +1,117 @@
+/* Printing one message (velo-92s, SPEC §15.4). Pressing Print on a message marks
+ * its section `.conversation-message--printing` for the length of the print
+ * dialog; every rule below applies only in print and only while that class is in
+ * the page, so an ordinary print of the app is untouched.
+ *
+ * The page is not copied or rebuilt: the app is cut down to the one message.
+ * Everything that is neither the message, one of its ancestors, nor inside it is
+ * removed (navigation, list, toolbar, toasts, compose windows, the pinned reply
+ * bar, the other messages), and the ancestors lose their app layout (fixed
+ * height, scroll panes, sticky and grid) so the message flows across pages. The
+ * body frame is the message's own, already loaded, so its images are exactly the
+ * ones the reader chose to show. */
+
+@media print {
+  @page {
+    /* Letter and A4 both leave at least 6.5in between these (printFrameWidth). */
+    margin: 18mm;
+  }
+
+  /* The message's ancestors, html and body included: a plain, unscrolled,
+   * unpinned block on white paper in black ink, whatever the theme. */
+  :has(.conversation-message--printing) {
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    overflow: visible !important;
+    transform: none !important;
+    box-shadow: none !important;
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  /* Everything else outside the message goes: not an ancestor of it, not it,
+   * and not inside it. */
+  html:has(.conversation-message--printing) body
+    :not(:has(.conversation-message--printing)):not(.conversation-message--printing):not(.conversation-message--printing *) {
+    display: none !important;
+  }
+
+  /* The message itself: full width, no card. */
+  .conversation-message--printing {
+    display: block !important;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    overflow: visible;
+    background: #fff;
+    color: #000;
+  }
+
+  .conversation-message--printing * {
+    color: #000 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+
+  /* The on-screen header (avatar, relative date, folder chips, Print button) is
+   * replaced by the printed header block, which prepareFrameForPrint puts at the
+   * top of the body frame (see print.ts for why it is inside the frame). */
+  .conversation-message--printing .conversation-message__header {
+    display: none;
+  }
+
+  /* The body: the frame is sized to its content by prepareFrameForPrint, so it
+   * never scrolls and the message flows over as many pages as it needs. The
+   * frame's own paper is white; its content is the sender's. */
+  .conversation-message--printing .message-body {
+    padding: 0;
+  }
+
+  .conversation-message--printing .message-body__stage {
+    display: block;
+  }
+
+  .conversation-message--printing .message-body__frame {
+    display: block;
+    border-radius: 0;
+    background: #fff !important;
+  }
+
+  /* Remote-image consent, errors, retry and the spinner are screen controls. */
+  .conversation-message--printing .message-body__banner,
+  .conversation-message--printing .message-body__error,
+  .conversation-message--printing .message-body__retry,
+  .conversation-message--printing .message-body__loading {
+    display: none !important;
+  }
+
+  /* Attachments print as a list of names (and sizes): no content, no links, no
+   * download buttons, no previews. */
+  .conversation-message--printing .attachments {
+    padding: 12pt 0 0;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .conversation-message--printing .attachments__chip {
+    padding: 0;
+    border-radius: 0;
+  }
+
+  .conversation-message--printing .attachments__icon,
+  .conversation-message--printing .attachments__actions,
+  .conversation-message--printing .attachments__raw,
+  .conversation-message--printing .lightbox,
+  .conversation-message--printing .pdf-preview {
+    display: none !important;
+  }
+}

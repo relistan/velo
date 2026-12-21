@@ -327,6 +327,18 @@ func (m *Manager) SetSMTPCredentials(userID int64, username, password string, se
 	w.setSMTPCredentials(username, password, set)
 }
 
+// SetSMTPUsername updates only a live worker's in-memory SMTP login and keeps the
+// SMTP password it holds (SPEC §5.6, velo-bf4). username "" means the IMAP
+// username. It is a no-op when no worker is live.
+func (m *Manager) SetSMTPUsername(userID int64, username string) {
+	w := m.liveWorker(userID)
+	if w == nil {
+		return
+	}
+
+	w.setSMTPUsername(username)
+}
+
 // count reports the number of tracked workers. It exists for tests in this
 // package to assert coalescing without reaching into the map.
 func (m *Manager) count() int {

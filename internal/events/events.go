@@ -74,6 +74,21 @@ const (
 	SendFailureTooLarge = "too_large"
 	// SendFailureGeneric marks every other submission refusal.
 	SendFailureGeneric = "mail_server_error"
+	// SendFailureUnreachable marks a sending server that could not be reached: it
+	// would not resolve, refused the connection or was blocked by network policy.
+	SendFailureUnreachable = "smtp_unreachable"
+	// SendFailureTLS marks a TLS problem with the sending server: a certificate
+	// that does not verify, a failed handshake or no STARTTLS offered.
+	SendFailureTLS = "smtp_tls"
+	// SendFailureTimeout marks a sending server that took too long to answer.
+	SendFailureTimeout = "smtp_timeout"
+	// SendFailureRecipient marks a recipient the server refused.
+	SendFailureRecipient = "recipient_rejected"
+	// SendFailureSender marks a sender address the server refused to send as.
+	SendFailureSender = "sender_rejected"
+	// SendFailureRejected marks a message body the server refused (spam or policy),
+	// not for its size.
+	SendFailureRejected = "message_rejected"
 )
 
 // SendDraft is the server draft copy a refused send left in place: the identity
@@ -100,10 +115,13 @@ type Send struct {
 }
 
 // SearchMore reports that the server pass finished its query's scope, so the
-// SPA may drop its "Searching older mail…" notice and refetch; it is not
-// published by a pass a cap truncated (029 review B9).
+// SPA may drop its "Searching older mail…" notice; it is not published by a pass
+// a cap truncated (029 review B9). Merged says whether the pass added anything to
+// the cache: only then is a refetch worth making, so a pass with nothing left to
+// merge ends the notice without re-arming a refetch loop.
 type SearchMore struct {
-	Query string `json:"query"`
+	Query  string `json:"query"`
+	Merged bool   `json:"merged"`
 }
 
 // SignedOut reports that the user's credentials were refused (SPEC §5.5).

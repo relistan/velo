@@ -26,6 +26,7 @@ const session: SessionResponse = {
     shortcuts: true,
   },
   smtpCredentialsSet: false,
+  smtpPasswordSet: false,
 };
 
 function newStore(api: FakeApi, nav: FakeNavigation, events: FakeEventSourceFactory, clock = new FakeClock()) {
@@ -138,6 +139,62 @@ describe("send toasts and Undo Send (027)", () => {
     toast?.action?.run();
     expect(store.compose.value?.open.value).toBe(true);
     expect(store.compose.value?.subject.value).toBe("Retry me");
+  });
+
+  // Every closed failure code has its own short, specific wording (velo-5dw): the
+  // user learns whether to check the server, the login, the recipients or the
+  // size, and Open draft still reopens the retained draft. The server's text in
+  // `message` never wins over a known code, so no raw reply can reach the screen.
+  it.each([
+    ["too_large", "This message is too large for the mail server. It's still in Drafts."],
+    ["smtp_unreachable", "Couldn't reach the sending server. Check your connection and the server settings. It's still in Drafts."],
+    ["smtp_tls", "Couldn't make a secure connection to the sending server. Check its port and security settings. It's still in Drafts."],
+    ["smtp_timeout", "The sending server took too long to respond. Try again in a moment. It's still in Drafts."],
+    ["recipient_rejected", "The mail server rejected a recipient. Check the addresses and try again. It's still in Drafts."],
+    ["sender_rejected", "The mail server won't send from this address. It's still in Drafts."],
+    ["message_rejected", "The mail server rejected this message. It's still in Drafts."],
+    ["mail_server_error", "The mail server couldn't send this message. It's still in Drafts."],
+  ])("a %s failure shows its own wording with Open draft", async (code, text) => {
+    const { store, events } = await sentStore();
+    store.openCompose({ mode: "new", subject: "Retry me", to: [{ name: "", addr: "bob@example.test" }] });
+    const res = await store.compose.value!.send();
+
+    events.last()?.push("send", {
+      send_id: res!.send_id,
+      state: "failed",
+      code,
+      message: "550 5.1.1 <bob@example.test> internal-host.corp rejected",
+    });
+
+    const toast = store.toasts.value.find((t) => t.message === text);
+    expect(toast).toBeTruthy();
+    expect(toast?.tone).toBe("error");
+    expect(toast?.action?.label).toBe(strings.toast.openDraft);
+    expect(store.toasts.value.some((t) => t.message.includes("internal-host"))).toBe(false);
+
+    toast?.action?.run();
+    expect(store.compose.value?.open.value).toBe(true);
+    expect(store.compose.value?.subject.value).toBe("Retry me");
+  });
+
+  it("an unknown failure code falls back to the event's safe message", async () => {
+    const { store, events } = await sentStore();
+    store.openCompose({ mode: "new", subject: "Hi", to: [{ name: "", addr: "bob@example.test" }] });
+    const res = await store.compose.value!.send();
+
+    events.last()?.push("send", { send_id: res!.send_id, state: "failed", code: "from_the_future", message: "Safe text." });
+
+    expect(store.toasts.value.some((t) => t.message === "Safe text.")).toBe(true);
+  });
+
+  it("an event with neither a known code nor a message shows the generic failure", async () => {
+    const { store, events } = await sentStore();
+    store.openCompose({ mode: "new", subject: "Hi", to: [{ name: "", addr: "bob@example.test" }] });
+    const res = await store.compose.value!.send();
+
+    events.last()?.push("send", { send_id: res!.send_id, state: "failed" });
+
+    expect(store.toasts.value.some((t) => t.message === strings.actions.failed)).toBe(true);
   });
 
   it("an auth failure code shows the blocked-sending recovery", async () => {

@@ -47,6 +47,12 @@ type FakeSMTP struct {
 	// smtpc.ErrNoSTARTTLS with nothing authenticated (SPEC §6.1).
 	startTLS bool
 
+	// stageErrors scripts a failure at a stage: the fake returns it (an
+	// *smtpc.Error naming the stage when the script gave a bare error) the moment
+	// the client reaches that step. Open-time stages (dial, tls, greeting,
+	// starttls, ehlo) fail Open; the rest fail Submit.
+	stageErrors map[smtpc.Stage]error
+
 	// dataStarted, when non-nil, is called as DATA begins; dataGate, when
 	// non-nil, blocks DATA until it is closed (or the context ends).
 	dataStarted func()
@@ -65,7 +71,7 @@ type FakeSMTP struct {
 // NewFakeSMTP returns an empty fake: no credentials, AUTH not required, no SIZE
 // limit, no refusals, no STARTTLS.
 func NewFakeSMTP() *FakeSMTP {
-	return &FakeSMTP{refuseRecipients: make(map[string]bool)}
+	return &FakeSMTP{refuseRecipients: make(map[string]bool), stageErrors: make(map[smtpc.Stage]error)}
 }
 
 // SetCredentials scripts the accepted username and password and enables AUTH.
@@ -119,6 +125,33 @@ func (f *FakeSMTP) RefuseRecipient(addr string) *FakeSMTP {
 	f.refuseRecipients[addr] = true
 
 	return f
+}
+
+// FailAt scripts a failure at one stage of the dialogue, so a test can prove how
+// every step's failure is classified, logged and shown. err is what the real
+// boundary would return: an *smtpc.Error, or a bare sentinel the fake wraps with
+// the stage. The scripted failure fires the moment the client reaches the stage.
+func (f *FakeSMTP) FailAt(stage smtpc.Stage, err error) *FakeSMTP {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var typed *smtpc.Error
+	if !errors.As(err, &typed) {
+		err = &smtpc.Error{Stage: stage, Kind: err}
+	}
+
+	f.stageErrors[stage] = err
+
+	return f
+}
+
+// stageError returns the failure scripted at stage, or nil. The caller holds no
+// lock.
+func (f *FakeSMTP) stageError(stage smtpc.Stage) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.stageErrors[stage]
 }
 
 // SetStartTLS selects whether a STARTTLS-mode dial succeeds.
@@ -214,8 +247,16 @@ func (f *FakeSMTP) Open(_ context.Context, cfg smtpc.Config) (smtpc.Session, err
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	for _, stage := range []smtpc.Stage{
+		smtpc.StageDial, smtpc.StageTLS, smtpc.StageGreeting, smtpc.StageStartTLS, smtpc.StageEHLO,
+	} {
+		if err := f.stageErrors[stage]; err != nil {
+			return nil, err
+		}
+	}
+
 	if cfg.Security == smtpc.SecurityStartTLS && !f.startTLS {
-		return nil, smtpc.ErrNoSTARTTLS
+		return nil, &smtpc.Error{Stage: smtpc.StageStartTLS, Kind: smtpc.ErrNoSTARTTLS}
 	}
 
 	f.opens++
@@ -257,12 +298,16 @@ func (s *fakeSession) Submit(ctx context.Context, sub smtpc.Submission) error {
 	f.mu.Unlock()
 
 	if sub.Auth {
+		if err := f.stageError(smtpc.StageAuth); err != nil {
+			return err
+		}
+
 		if !authEnable {
-			return smtpc.ErrNoAuth
+			return &smtpc.Error{Stage: smtpc.StageAuth, Kind: smtpc.ErrNoAuth}
 		}
 
 		if refuseAuth || sub.Username != username || sub.Password != password {
-			return smtpc.ErrAuthFailed
+			return &smtpc.Error{Stage: smtpc.StageAuth, Kind: smtpc.ErrAuthFailed}
 		}
 
 		f.mu.Lock()
@@ -271,13 +316,25 @@ func (s *fakeSession) Submit(ctx context.Context, sub smtpc.Submission) error {
 	}
 
 	if maxSize > 0 && int64(len(sub.Raw)) > maxSize {
-		return smtpc.ErrTooLarge
+		return &smtpc.Error{Stage: smtpc.StageMailFrom, Kind: smtpc.ErrTooLarge}
+	}
+
+	if err := f.stageError(smtpc.StageMailFrom); err != nil {
+		return err
 	}
 
 	for _, rcpt := range sub.To {
 		if refused[rcpt] {
-			return smtpc.ErrRecipientRefused
+			return &smtpc.Error{Stage: smtpc.StageRcptTo, Kind: smtpc.ErrRecipientRefused}
 		}
+	}
+
+	if err := f.stageError(smtpc.StageRcptTo); err != nil {
+		return err
+	}
+
+	if err := f.stageError(smtpc.StageData); err != nil {
+		return err
 	}
 
 	if dataStarted != nil {

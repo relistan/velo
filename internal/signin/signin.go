@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"strconv"
 	"sync"
@@ -77,6 +78,9 @@ type Config struct {
 	Migrations []Migration
 	// Timeout is the connect+secure+login budget (15 s in production).
 	Timeout time.Duration
+	// Logger receives the warnings a sign-in swallows rather than fails on. Nil
+	// discards them.
+	Logger *slog.Logger
 }
 
 // Request is one sign-in attempt. ClientIP is the resolved client address for
@@ -183,6 +187,7 @@ type Service struct {
 	factory imapc.Factory
 	clock   Clock
 	cfg     Config
+	log     *slog.Logger
 
 	// OnSignIn, when set, receives each successful sign-in (see SignInEvent).
 	OnSignIn func(ctx context.Context, ev SignInEvent)
@@ -197,7 +202,12 @@ func New(
 	clock Clock,
 	cfg Config,
 ) *Service {
-	return &Service{store: st, mgr: mgr, limit: limit, factory: factory, clock: clock, cfg: cfg}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+
+	return &Service{store: st, mgr: mgr, limit: limit, factory: factory, clock: clock, cfg: cfg, log: logger}
 }
 
 // SignIn runs one sign-in attempt end to end.
@@ -273,7 +283,14 @@ func (s *Service) SignIn(ctx context.Context, req Request) (Result, error) {
 		smtpTrusted = false
 	}
 
-	_ = s.store.SetUserSMTP(ctx, user.ID, smtpHost, smtpEp.Port, string(smtpEp.Security), smtpTrusted)
+	if err := s.store.SetUserSMTP(
+		ctx, user.ID, smtpHost, smtpEp.Port, string(smtpEp.Security), smtpTrusted,
+	); err != nil {
+		// Not fatal, but a later restart start would send through the operator's
+		// default endpoint instead of this user's own, so the cause of that send
+		// failure must be findable (velo-5dw).
+		s.log.Warn("signin: record smtp endpoint failed", "user_hash", string(user.Key.Hash())[:12], "error", err)
+	}
 
 	// Adopt any configured old identity onto this endpoint before the session
 	// starts (SPEC.md §9.1). Best-effort: a failure is idempotent-safe (the

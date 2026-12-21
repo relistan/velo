@@ -225,8 +225,10 @@ func newWorker(cfg Config, p StartParams, cache *store.Cache) *worker {
 }
 
 // initSMTPPassword decrypts this session's separate SMTP password once at start,
-// so a send never reaches the vault (SPEC §5.6). A failure leaves same-as-IMAP,
-// which the next send surfaces as an auth refusal rather than a crash.
+// so a send never reaches the vault (SPEC §5.6). A failure keeps the "separate
+// password is set" flag with an empty password, so the next send is refused by the
+// server as an auth failure (with the Update credentials toast) rather than
+// silently sending the IMAP password to the sending server or crashing.
 func (w *worker) initSMTPPassword() {
 	if !w.params.SMTPPasswordSet || w.params.SMTPPassword == nil {
 		return

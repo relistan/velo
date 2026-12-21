@@ -16,7 +16,23 @@ export const strings = {
     openDraft: "Open draft",
     undoSendFailed: "That message was already sent.",
     openDraftFailed: "The draft couldn't be reopened. It is still in Drafts.",
-    sendBlocked: "Sending is blocked: the mail server refused your sending password. Your sign-in is unaffected.",
+    sendBlocked:
+      "Sending is blocked: the mail server refused your sending login. Check your sending username and password. Your sign-in is unaffected.",
+    // A refused send's toast text by the closed failure code the worker publishes
+    // (SPEC §12.3, §18; velo-5dw). `smtp_auth` is sendBlocked above. The text names
+    // what to check and never carries the server's own words (P2); a code this
+    // catalogue does not know falls back to the event's safe message.
+    sendFailed: {
+      mail_server_error: "The mail server couldn't send this message. It's still in Drafts.",
+      too_large: "This message is too large for the mail server. It's still in Drafts.",
+      smtp_unreachable: "Couldn't reach the sending server. Check your connection and the server settings. It's still in Drafts.",
+      smtp_tls:
+        "Couldn't make a secure connection to the sending server. Check its port and security settings. It's still in Drafts.",
+      smtp_timeout: "The sending server took too long to respond. Try again in a moment. It's still in Drafts.",
+      recipient_rejected: "The mail server rejected a recipient. Check the addresses and try again. It's still in Drafts.",
+      sender_rejected: "The mail server won't send from this address. It's still in Drafts.",
+      message_rejected: "The mail server rejected this message. It's still in Drafts.",
+    } as Readonly<Record<string, string>>,
     updateCredentials: "Update credentials",
   },
 
@@ -228,6 +244,10 @@ export const strings = {
     refreshFailed: "Couldn't refresh this conversation. Showing the last version.",
     empty: "This conversation is empty.",
     folderMarker: "In folder",
+    replyActions: "Reply actions",
+    subject: "Subject",
+    print: "Print",
+    printWaiting: "Print (available once the message has loaded)",
   },
 
   compose: {
@@ -381,6 +401,16 @@ export const strings = {
     sendingPasswordSet: "A separate sending login is set for this session.",
     sendingUsernameLabel: "Separate sending username",
     sendingPasswordLabel: "Separate sending password",
+    // A saved separate sending password (velo-bf4). The mask is a fixed eight
+    // bullets, never the real length; the server never returns the password.
+    sendingPasswordSaved: "A sending password is saved.",
+    sendingPasswordMask: "••••••••",
+    changeSendingPassword: "Change",
+    changeSendingPasswordAria: "Change sending password",
+    removeSendingPassword: "Remove",
+    removeSendingPasswordAria: "Remove sending password",
+    cancelChangeSendingPassword: "Cancel",
+    sendingPasswordRemoved: "Sending password removed; sending now uses your sign-in password.",
     setSendingPassword: "Save sending login",
     clearSendingPassword: "Clear sending login",
     sendingPasswordCleared: "Sending login cleared; sending now uses your sign-in username and password.",

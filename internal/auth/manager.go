@@ -45,6 +45,9 @@ type Store interface {
 	// UpdateSessionSMTP replaces (or clears, for "" and nil) one session's
 	// separate SMTP login and sealed SMTP password (025, SPEC §5.6).
 	UpdateSessionSMTP(ctx context.Context, idHash []byte, username string, blob []byte) error
+	// UpdateSessionSMTPUsername changes only the separate SMTP login, keeping
+	// the sealed password (velo-bf4).
+	UpdateSessionSMTPUsername(ctx context.Context, idHash []byte, username string) error
 }
 
 // maxSMTPUsernameBytes caps a separate SMTP login. It is the longest an
@@ -446,6 +449,29 @@ func (m *Manager) UpdateSMTPCredentials(
 		}
 
 		return fmt.Errorf("auth: update smtp credentials: %w", err)
+	}
+
+	return nil
+}
+
+// UpdateSMTPUsername changes only the separate SMTP login of the session behind
+// raw and keeps the separate SMTP password it already holds, if any (SPEC §5.6,
+// velo-bf4). It is the "password omitted" mode of PUT /api/smtp_credentials: the
+// server never returns the password, so a client that only edits the login
+// cannot resend it. An empty username means "same as IMAP username". The cookie
+// is unchanged. A malformed or unknown cookie is ErrSignedOut.
+func (m *Manager) UpdateSMTPUsername(ctx context.Context, raw string, username string) error {
+	vs, err := vault.ParseCookieValue(raw)
+	if err != nil {
+		return ErrSignedOut
+	}
+
+	if err := m.store.UpdateSessionSMTPUsername(ctx, vs.IDHash(), username); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrSignedOut
+		}
+
+		return fmt.Errorf("auth: update smtp username: %w", err)
 	}
 
 	return nil

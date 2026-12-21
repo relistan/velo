@@ -20,6 +20,7 @@
       "theme": "system",
       "shortcuts": true
     },
-    "smtpCredentialsSet": false
+    "smtpCredentialsSet": false,
+    "smtpPasswordSet": false
   }
 }
