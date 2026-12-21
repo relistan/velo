@@ -42,10 +42,33 @@ You need:
 Understanding a few design invariants helps when deploying and operating Velo:
 
 - **Credential vault ("database holds the lock, browser holds the key"):** Velo
-  encrypts each session's mail password (and any separate SMTP password) with
-  AES-256-GCM using a random key stored only in the user's `HttpOnly` session
-  cookie. A stolen `velo.db` without browser cookies yields no passwords, and a
-  stolen cookie without `velo.db` yields no passwords.
+  encrypts each session's mail password with AES-256-GCM using a random key
+  stored only in the user's `HttpOnly` session cookie. A stolen `velo.db`
+  without browser cookies yields no passwords, and a stolen cookie without
+  `velo.db` yields no passwords.
+- **Separate SMTP credentials ("database holds the lock, your mailbox holds the
+  key"):** a user who sends with a different login than they read with can save
+  a separate SMTP username and password in Settings, and every browser and
+  fresh sign-in then gets them. The password is sealed with AES-256-GCM under a
+  random per-user key, and the sealed blob is kept in `velo.db`. The key is never
+  in `velo.db`: it is one small message ("Velo vault key (do not delete)") in an
+  unsubscribed `Velo` folder in the user's own IMAP account, which Velo creates
+  the first time the user saves a separate password and never puts in INBOX. A
+  stolen `velo.db` yields no SMTP password without access to the user's mailbox.
+  Things to know:
+  - The separate SMTP username is not a secret and is stored unencrypted in
+    `velo.db`, like the IMAP username.
+  - If the `Velo` folder or its message is deleted, Velo cannot open the stored
+    password. Sign-in still works and the user re-enters the sending password
+    once in Settings, which makes a new key.
+  - If the account cannot create the folder or store the message (a read-only
+    account, a refused `CREATE` or `APPEND`, a server error), Velo keeps the
+    separate credentials for that session only. Settings says "These apply to
+    this browser only" and a `WARN` log line names the user hash and the failing
+    stage, never the key or a password.
+  - Values typed under **Advanced** at sign-in apply to that session only.
+    Browsers that are already signed in pick up a Settings change at their next
+    sign-in.
 - **At-rest cache:** per-user `users/<user-hash>/cache.db` files and `uploads/`
   are **not encrypted** by Velo so full-text search (FTS5) stays fast in pure
   Go. If you require encryption at rest for cached message metadata and recent

@@ -2,7 +2,8 @@
 // SMTP endpoints, applies the brute-force limits (§5.4), dials the IMAP server
 // through the network guard via internal/imapc, authenticates, enforces the
 // required capabilities (§6.4), upserts the user and starts a vault-backed
-// session (§5.2).
+// session (§5.2). A user's stored separate SMTP credentials roam to the new
+// session through a best-effort read of the mailbox-held vault key (§5.6).
 //
 // It is orchestration only: it imports no net, net/http or config (depguard),
 // reads no wall-clock time (the Clock is injected) and never logs a credential.
@@ -18,12 +19,15 @@ import (
 	"log/slog"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"velo/internal/auth"
 	"velo/internal/imapc"
+	"velo/internal/keystore"
 	"velo/internal/store"
+	"velo/internal/vault"
 )
 
 // Sentinels. Every user-facing failure is one of these (or a netguard/imapc
@@ -85,7 +89,8 @@ type Config struct {
 
 // Request is one sign-in attempt. ClientIP is the resolved client address for
 // the §5.4 request window. SMTPUsername and SMTPPassword are the optional
-// separate sending login and password: "" and nil mean the session sends with the
+// separate sending login and password. They apply to this session only and are
+// never stored; "" and nil mean the user's stored value if there is one, else the
 // IMAP username and password (§5.6). IMAP/SMTP name user endpoints and are
 // honoured only when custom servers are allowed.
 type Request struct {
@@ -129,11 +134,13 @@ type SignInEvent struct {
 	// SMTPTrusted mirrors IMAPTrusted for the submission dial: the operator's
 	// default SMTP endpoint is trusted; a user-supplied one is not (§6.3).
 	SMTPTrusted bool
-	// SMTPUsername is the separate sending login this sign-in supplied, or "" for
-	// same-as-IMAP (SPEC §5.6). It is not a secret, so String renders it.
+	// SMTPUsername is the separate sending login this sign-in resolved (the
+	// request's, else the user's stored one), or "" for same-as-IMAP (SPEC §5.6).
+	// It is not a secret, so String renders it.
 	SMTPUsername string
-	// SMTPPassword is the separate sending password this sign-in supplied, or
-	// "" for same-as-IMAP (SPEC §5.6). It is held in memory only, so a worker
+	// SMTPPassword is the separate sending password this sign-in resolved (the
+	// request's, else the one opened from the user's stored blob), or "" for
+	// same-as-IMAP (SPEC §5.6). It is held in memory only, so a worker
 	// started by the sign-in hook authenticates its first send with it rather
 	// than with the IMAP password; String redacts it (TESTING §8.2, P2).
 	SMTPPassword string
@@ -171,6 +178,13 @@ type Store interface {
 	SetUserSMTP(ctx context.Context, userID int64, host string, port int, security string, trusted bool) error
 }
 
+// KeyFetcher reads the user's vault key from the mailbox behind an authenticated
+// session (SPEC §5.6). *keystore.Store satisfies it. It never creates the key: a
+// sign-in only opens what an earlier Settings save sealed.
+type KeyFetcher interface {
+	Fetch(ctx context.Context, sess imapc.Session) (vault.Key, error)
+}
+
 // Clock is the slice of time the service needs: the current instant and a timer
 // channel, so the 15 s budget uses no wall-clock timer (TESTING.md §4.5).
 // clockwork.Clock satisfies it.
@@ -191,6 +205,11 @@ type Service struct {
 
 	// OnSignIn, when set, receives each successful sign-in (see SignInEvent).
 	OnSignIn func(ctx context.Context, ev SignInEvent)
+
+	// Keys, when set, lets a sign-in carry the user's stored separate SMTP
+	// password to the new session (SPEC §5.6). Nil leaves credentials per session
+	// only, as before roaming.
+	Keys KeyFetcher
 }
 
 // New builds a sign-in service.
@@ -245,7 +264,7 @@ func (s *Service) SignIn(ctx context.Context, req Request) (Result, error) {
 	case auth.Allow:
 	}
 
-	caps, err := s.authenticate(ctx, imapEp, req)
+	caps, conn, err := s.authenticate(ctx, imapEp, req)
 	if err != nil {
 		// Only a credential refusal is charged as an account/IP failure; a down
 		// server or a capability gap must not lock an account (plan §3).
@@ -255,6 +274,10 @@ func (s *Service) SignIn(ctx context.Context, req Request) (Result, error) {
 
 		return Result{}, err
 	}
+
+	// The authenticated connection stays open for the best-effort vault key read
+	// below, and is closed on every path out (connections belong to the worker).
+	defer func() { _ = conn.Close() }()
 
 	now := s.clock.Now()
 
@@ -297,12 +320,14 @@ func (s *Service) SignIn(ctx context.Context, req Request) (Result, error) {
 	// adoption retries on the next sign-in) and must not fail a valid sign-in.
 	s.migrate(ctx, imapEp, req.Username, toKey)
 
+	smtpUsername, smtpPassword := s.resolveSMTP(ctx, conn, user, req, smtpUsername)
+
 	cookie, err := s.mgr.Start(ctx, auth.StartParams{
 		UserID:       user.ID,
 		Remember:     req.Remember,
 		IMAPPassword: req.Password,
 		SMTPUsername: smtpUsername,
-		SMTPPassword: req.SMTPPassword,
+		SMTPPassword: smtpPassword,
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("signin: start session: %w", err)
@@ -311,7 +336,7 @@ func (s *Service) SignIn(ctx context.Context, req Request) (Result, error) {
 	s.limit.Succeeded(account, ip)
 
 	if s.OnSignIn != nil {
-		smtpPassword, smtpSet := smtpPasswordOf(req.SMTPPassword)
+		smtpPlain, smtpSet := smtpPasswordOf(smtpPassword)
 
 		s.OnSignIn(ctx, SignInEvent{
 			UserID:          user.ID,
@@ -323,7 +348,7 @@ func (s *Service) SignIn(ctx context.Context, req Request) (Result, error) {
 			IMAPTrusted:     req.IMAP == nil,
 			SMTPTrusted:     req.SMTP == nil,
 			SMTPUsername:    smtpUsername,
-			SMTPPassword:    smtpPassword,
+			SMTPPassword:    smtpPlain,
 			SMTPPasswordSet: smtpSet,
 		})
 	}
@@ -343,6 +368,74 @@ func smtpPasswordOf(p *string) (string, bool) {
 	return *p, true
 }
 
+// resolveSMTP picks the separate SMTP login and password for the new session
+// (SPEC §5.6). In order: an explicit value in the sign-in request, which is
+// session-only and never persisted; then the user's stored value; then none
+// (sends with the IMAP credentials). The login and password resolve
+// independently, so a stored login with no stored password keeps sending with the
+// IMAP password.
+//
+// The stored password is sealed under a key held in the user's mailbox, which is
+// read over conn, the connection that just authenticated. That read is
+// best-effort and bounded: any failure (no key, a refused command, a timeout, a
+// blob that will not open) logs a warning with the user hash and failing stage,
+// never the key or a password, and falls back to no stored password. It never
+// fails or delays the sign-in beyond the key store's own budget.
+func (s *Service) resolveSMTP(
+	ctx context.Context, conn imapc.Conn, user store.User, req Request, requested string,
+) (string, *string) {
+	username := requested
+	if strings.TrimSpace(req.SMTPUsername) == "" {
+		username = user.SMTPUsername
+	}
+
+	password := req.SMTPPassword
+	if _, explicit := smtpPasswordOf(password); explicit || len(user.SMTPBlob) == 0 || s.Keys == nil {
+		return username, password
+	}
+
+	if stored, ok := s.storedSMTPPassword(ctx, conn, user); ok {
+		password = &stored
+	}
+
+	return username, password
+}
+
+// storedSMTPPassword opens the user's stored separate SMTP password with the
+// mailbox-held key. It reports false, after logging, whenever it cannot.
+func (s *Service) storedSMTPPassword(ctx context.Context, conn imapc.Conn, user store.User) (string, bool) {
+	sess, ok := conn.(imapc.Session)
+	if !ok {
+		return "", false
+	}
+
+	hash := string(user.Key.Hash())[:12]
+
+	key, err := s.Keys.Fetch(ctx, sess)
+	if err != nil {
+		stage := string(keystore.StageOf(err))
+		if errors.Is(err, keystore.ErrNoKey) {
+			stage = "missing"
+		}
+
+		s.log.Warn("signin: vault key unavailable", "user_hash", hash, "stage", stage)
+
+		return "", false
+	}
+
+	plain, err := vault.OpenWithKey(key, user.SMTPBlob, vault.PurposeUserSMTP, user.ID, user.SMTPKeyID)
+	if err != nil {
+		// The key was replaced or the blob is from an old key: treat it as no
+		// stored password. The user enters it once in Settings, which seals it
+		// under the current key.
+		s.log.Warn("signin: stored smtp password did not open", "user_hash", hash)
+
+		return "", false
+	}
+
+	return string(plain), true
+}
+
 // migrate runs any configured [[user_migration]] whose To endpoint equals the
 // resolved endpoint, carrying the old identity onto toKey (SPEC.md §9.1). The
 // adoption is idempotent and retried on the next sign-in, so a failure is
@@ -359,10 +452,12 @@ func (s *Service) migrate(ctx context.Context, ep Endpoint, username string, toK
 }
 
 // authenticate dials, secures and logs in to the IMAP server inside the timeout
-// budget, then closes the connection (connections belong to the worker) and
-// applies the capability gate. It returns the advertised capabilities on
-// success.
-func (s *Service) authenticate(ctx context.Context, ep Endpoint, req Request) (imapc.Capabilities, error) {
+// budget and applies the capability gate. It returns the advertised capabilities
+// and the open authenticated connection on success, which the caller must close;
+// every failure closes it here.
+func (s *Service) authenticate(
+	ctx context.Context, ep Endpoint, req Request,
+) (imapc.Capabilities, imapc.Conn, error) {
 	dialCfg := imapc.Config{
 		Host:     ep.Host,
 		Port:     ep.Port,
@@ -377,6 +472,7 @@ func (s *Service) authenticate(ctx context.Context, ep Endpoint, req Request) (i
 
 	type outcome struct {
 		caps imapc.Capabilities
+		conn imapc.Conn
 		err  error
 	}
 
@@ -414,10 +510,7 @@ func (s *Service) authenticate(ctx context.Context, ep Endpoint, req Request) (i
 			return
 		}
 
-		caps := c.Capabilities()
-		_ = c.Close()
-
-		done <- outcome{caps: caps}
+		done <- outcome{caps: c.Capabilities(), conn: c}
 	}()
 
 	expiry := s.clock.After(s.cfg.Timeout)
@@ -425,24 +518,26 @@ func (s *Service) authenticate(ctx context.Context, ep Endpoint, req Request) (i
 	select {
 	case out := <-done:
 		if out.err != nil {
-			return imapc.Capabilities{}, out.err
+			return imapc.Capabilities{}, nil, out.err
 		}
 
 		if err := imapc.CheckRequired(out.caps); err != nil {
-			return imapc.Capabilities{}, err
+			_ = out.conn.Close()
+
+			return imapc.Capabilities{}, nil, err
 		}
 
-		return out.caps, nil
+		return out.caps, out.conn, nil
 	case <-expiry:
 		slot.close()
 		<-done // let the attempt goroutine finish (goleak-clean)
 
-		return imapc.Capabilities{}, ErrTimeout
+		return imapc.Capabilities{}, nil, ErrTimeout
 	case <-ctx.Done():
 		slot.close()
 		<-done
 
-		return imapc.Capabilities{}, ctx.Err()
+		return imapc.Capabilities{}, nil, ctx.Err()
 	}
 }
 

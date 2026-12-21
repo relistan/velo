@@ -33,8 +33,12 @@ authentication or OAuth, use an app password.
 - **Separate sending credentials:** if your mail setup uses a different
   username or password for outgoing SMTP than for incoming IMAP, you can enter
   them under **Advanced** at sign-in (when custom servers are enabled) or set
-  them afterward in **Settings → Accounts**. Sign-in checks IMAP only, so an
-  outgoing credential issue never locks you out of reading mail.
+  them afterward in **Settings → Accounts**. Credentials saved in Settings
+  follow you to every browser you sign in from. Velo keeps the key for them in a
+  `Velo` folder in your mailbox, so please don't delete it. If your account
+  can't store it, Settings tells you the credentials apply to this browser only.
+  Sign-in checks IMAP only, so an outgoing credential issue never locks you out
+  of reading mail.
 
 ### First sign-in and syncing
 

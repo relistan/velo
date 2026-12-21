@@ -20,6 +20,7 @@ import (
 	"velo/internal/imapc"
 	"velo/internal/imgfetch"
 	"velo/internal/imgproxy"
+	"velo/internal/keystore"
 	"velo/internal/netguard"
 	"velo/internal/random"
 	"velo/internal/signin"
@@ -40,6 +41,7 @@ type app struct {
 	limiter    *auth.Limiter
 	auth       *auth.Manager
 	signIn     *signin.Service
+	roaming    *keystore.Roaming
 	disc       *discover.Service
 	workers    *worker.Manager
 	imageProxy *imgproxy.Signer
@@ -146,6 +148,14 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 		Logger:             slog.Default(),
 	})
 
+	// A user's separate SMTP password is sealed under a key held in their own
+	// mailbox (SPEC §5.6). The key store reads it at sign-in and the roaming writer
+	// creates and uses it from Settings; both share the sign-in budget so a stuck
+	// mailbox cannot hold a request open.
+	keys := keystore.New(random.Reader(), clock, keystore.Config{Timeout: signInTimeout})
+	signIn.Keys = keys
+	roaming := keystore.NewRoaming(st, keys, factory, random.Reader(), slog.Default())
+
 	// The image-proxy secret signs the /api/img URLs a rendered body frame mints
 	// (016, SPEC §13.3). cmd/velo ensures it on first start (main.go); an absent
 	// secret yields a signer that declines every URL rather than a weak one.
@@ -171,6 +181,7 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 		limiter:    limiter,
 		auth:       manager,
 		signIn:     signIn,
+		roaming:    roaming,
 		disc:       discover.New(net.DefaultResolver),
 		workers:    workers,
 		imageProxy: imgProxy,
@@ -312,12 +323,20 @@ func edgePolicy(cfg *config.Config) (origin string, secure, allowCustomServers b
 func (a *app) edgeDeps(clock api.Clock, logger *slog.Logger) api.Deps {
 	origin, secure, allowCustom := edgePolicy(a.cfg)
 
+	// A nil roaming writer must stay a nil interface, not a typed nil, so the API
+	// keeps credentials per session when a test app has none.
+	var roaming api.SMTPRoaming
+	if a.roaming != nil {
+		roaming = a.roaming
+	}
+
 	return api.Deps{
 		SignIn:             api.NewSignInHandler(a.signIn, a.trusted, logger),
 		Discover:           api.NewDiscoverHandler(a.disc, a.limiter, a.trusted, logger),
 		Auth:               a.auth,
 		Accounts:           a.store,
 		Workers:            a.workers,
+		Roaming:            roaming,
 		Origin:             origin,
 		Secure:             secure,
 		Assets:             web.FS(),

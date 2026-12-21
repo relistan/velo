@@ -71,6 +71,13 @@ export interface SessionResponse {
    * username (SPEC §5.6). It is not a secret, so Settings pre-fills it.
    */
   readonly smtpUsername?: string;
+  /**
+   * Whether this session's separate SMTP credentials are also stored for the
+   * user, so other browsers and fresh sign-ins get them (SPEC §5.6). False with
+   * credentials set means they apply to this browser only, because the key in the
+   * user's mailbox was unavailable. Absent is "unknown" (an older server).
+   */
+  readonly smtpRoaming?: boolean;
 }
 
 /**

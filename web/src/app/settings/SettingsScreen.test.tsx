@@ -523,3 +523,48 @@ describe("sending address", () => {
     expect(Object.keys(api.settingsPatches()[0] ?? {})).not.toContain("senderAddress");
   });
 });
+
+// Roaming of the separate sending login (SPEC §5.6): the server stores it for the
+// account when it can, and Settings says so when it could not.
+describe("sending login roaming note", () => {
+  const withLogin: SessionResponse = { ...session, smtpCredentialsSet: true, smtpUsername: "relay-user" };
+
+  function accountsApp(answer: SessionResponse) {
+    const api = new FakeApi().onSession(answer).onFolders(folders).onThreads("inbox", { total: 0, items: [] });
+    settingsApp(api, "/settings/accounts");
+
+    return api;
+  }
+
+  it("says the login applies to this browser only when it is not stored", async () => {
+    accountsApp({ ...withLogin, smtpRoaming: false });
+
+    expect(await screen.findByText(strings.settings.sendingPasswordLocalOnly)).toBeTruthy();
+  });
+
+  it("shows no note when the login is stored or the server does not say", async () => {
+    accountsApp({ ...withLogin, smtpRoaming: true });
+    await screen.findByText(strings.settings.sendingPasswordSet);
+
+    expect(screen.queryByText(strings.settings.sendingPasswordLocalOnly)).toBeNull();
+  });
+
+  it("shows no note when there is no separate login to store", async () => {
+    accountsApp({ ...session, smtpRoaming: false });
+    await screen.findByLabelText(strings.settings.sendingUsernameLabel);
+
+    expect(screen.queryByText(strings.settings.sendingPasswordLocalOnly)).toBeNull();
+  });
+
+  it("re-reads the answer after a save", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = accountsApp({ ...session, smtpRoaming: false });
+
+    await user.type(await screen.findByLabelText(strings.settings.sendingUsernameLabel), "relay-user");
+    await user.click(screen.getByRole("button", { name: strings.settings.setSendingPassword }));
+
+    expect(await screen.findByText(strings.settings.sendingPasswordLocalOnly)).toBeTruthy();
+    // One read at load and one after the save.
+    await waitFor(() => expect(api.sessionCalls()).toBeGreaterThanOrEqual(2));
+  });
+});

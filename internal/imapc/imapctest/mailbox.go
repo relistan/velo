@@ -64,6 +64,8 @@ type fakeStore struct {
 	order        []string
 	nextValidity uint32
 	subs         []*idleSub
+	// delim is the hierarchy delimiter new folders report; zero means '/'.
+	delim rune
 
 	// omitCopyUID makes MOVE/COPY report an empty destination UID set, the
 	// server that gives no COPYUID mapping (SPEC §8.5, 021 plan §3). It is
@@ -157,9 +159,14 @@ func (s *fakeStore) createLocked(name string, attrs []string) uint32 {
 
 	s.nextValidity++
 
+	delim := s.delim
+	if delim == 0 {
+		delim = '/'
+	}
+
 	box := &fakeMailbox{
 		name:        name,
-		delim:       '/',
+		delim:       delim,
 		attrs:       append([]string(nil), attrs...),
 		uidValidity: s.nextValidity,
 		uidNext:     1,

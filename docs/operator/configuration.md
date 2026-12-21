@@ -153,8 +153,9 @@ When `allow = true`:
 ### Split SMTP logins and relays (e.g., Amazon SES)
 
 Velo does **not** put per-user SMTP usernames, passwords, or sender addresses in
-`velo.toml` — those belong to each user so accounts stay isolated and encrypted
-per session:
+`velo.toml` — those belong to each user, so accounts stay isolated. The separate
+password is sealed under a key kept in the user's own mailbox (see **Security &
+Architecture Overview** in the operator guide):
 
 - Point `[smtp]` at your submission relay (for example
   `email-smtp.us-east-1.amazonaws.com`, port `587`, `security = "starttls"`).

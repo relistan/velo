@@ -31,6 +31,14 @@ type User struct {
 	SMTPSecurity string
 	// SMTPTrusted mirrors IMAPTrusted for the submission dial (SPEC §6.3).
 	SMTPTrusted bool
+	// SMTPUsername is the user's separate SMTP login, or "" for same-as-IMAP. It
+	// is not a secret (SPEC §5.6).
+	SMTPUsername string
+	// SMTPBlob is the user's separate SMTP password sealed under the per-user
+	// vault key (nil when none is stored), and SMTPKeyID names that key. The key
+	// is in the user's mailbox, so the blob alone opens nothing. Never log either.
+	SMTPBlob  []byte
+	SMTPKeyID string
 }
 
 // defaultIMAPSecurity is the secure implicit-TLS mode a user with no recorded
@@ -77,8 +85,7 @@ func (v *Velo) upsertUser(
 		INSERT INTO users (key_hash, imap_host, imap_port, username, created_at, imap_security, imap_trusted)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(key_hash) `+conflict+`
-		RETURNING id, imap_host, imap_port, username, created_at, imap_security, imap_trusted,
-			smtp_host, smtp_port, smtp_security, smtp_trusted`,
+		RETURNING `+userColumns,
 		string(hash), key.IMAPHost, key.IMAPPort, key.Username, now.Unix(), security, boolInt(trusted))
 
 	u, err := scanUser(row)
@@ -123,6 +130,65 @@ func (v *Velo) SetUserSMTP(
 	return nil
 }
 
+// SetUserSMTPCredentials stores the user's roaming separate SMTP login and the
+// password sealed under the per-user vault key (SPEC §5.6). A nil or empty blob
+// stores a login with no separate password (and clears keyID). The blob is opaque
+// ciphertext: the key that opens it is not in this database. An unknown user
+// yields ErrNotFound.
+func (v *Velo) SetUserSMTPCredentials(
+	ctx context.Context, userID int64, username string, blob []byte, keyID string,
+) error {
+	var sealed any
+
+	if len(blob) > 0 {
+		sealed = blob
+	} else {
+		keyID = ""
+	}
+
+	return v.execUserSMTP(ctx, "set user smtp credentials", `
+		UPDATE users SET smtp_username = ?, smtp_blob = ?, smtp_key_id = ?
+		WHERE id = ?`, username, sealed, keyID, userID)
+}
+
+// SetUserSMTPUsername changes only the user's separate SMTP login and leaves the
+// sealed password and its key id as they are (the "password omitted" mode of PUT
+// /api/smtp_credentials, SPEC §5.6). An unknown user yields ErrNotFound.
+func (v *Velo) SetUserSMTPUsername(ctx context.Context, userID int64, username string) error {
+	return v.execUserSMTP(ctx, "set user smtp username", `
+		UPDATE users SET smtp_username = ? WHERE id = ?`, username, userID)
+}
+
+// ClearUserSMTPCredentials removes the user's separate SMTP login, sealed
+// password and key id, returning the user to "same as IMAP" (SPEC §5.6). The key
+// message in the user's mailbox is not touched. An unknown user yields
+// ErrNotFound.
+func (v *Velo) ClearUserSMTPCredentials(ctx context.Context, userID int64) error {
+	return v.execUserSMTP(ctx, "clear user smtp credentials", `
+		UPDATE users SET smtp_username = '', smtp_blob = NULL, smtp_key_id = ''
+		WHERE id = ?`, userID)
+}
+
+// execUserSMTP runs one UPDATE of a user's SMTP credential columns and maps a
+// zero-row result to ErrNotFound. what names the operation in the error.
+func (v *Velo) execUserSMTP(ctx context.Context, what, query string, args ...any) error {
+	res, err := v.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("store: %s: %w", what, err)
+	}
+
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: %s: %w", what, err)
+	}
+
+	if n == 0 {
+		return fmt.Errorf("store: %s: %w", what, ErrNotFound)
+	}
+
+	return nil
+}
+
 // connectSecurity normalizes a user's IMAP security mode, defaulting to tls for
 // an empty value so a caller that never set one gets the secure mode.
 func connectSecurity(mode string) string {
@@ -148,8 +214,7 @@ func (v *Velo) UserByID(ctx context.Context, id int64) (User, error) {
 // mode.
 func (v *Velo) userRow(ctx context.Context, where string, arg any) (User, error) {
 	row := v.db.QueryRowContext(ctx, `
-		SELECT id, imap_host, imap_port, username, created_at, imap_security, imap_trusted,
-			smtp_host, smtp_port, smtp_security, smtp_trusted
+		SELECT `+userColumns+`
 		FROM users WHERE `+where, arg)
 
 	u, err := scanUser(row)
@@ -163,6 +228,11 @@ func (v *Velo) userRow(ctx context.Context, where string, arg any) (User, error)
 
 	return u, nil
 }
+
+// userColumns is the column list scanUser reads, shared by the upsert's RETURNING
+// clause and the lookup so the two never disagree on order.
+const userColumns = `id, imap_host, imap_port, username, created_at, imap_security, imap_trusted,
+	smtp_host, smtp_port, smtp_security, smtp_trusted, smtp_username, smtp_blob, smtp_key_id`
 
 // scanUser reads one user row's columns into a User. It is shared by the upsert's
 // RETURNING clause and the lookup so the two can never disagree on column order.
@@ -179,10 +249,13 @@ func scanUser(row interface{ Scan(...any) error }) (User, error) {
 		smtpPort     int
 		smtpSecurity string
 		smtpTrusted  int
+		smtpUser     string
+		smtpBlob     []byte
+		smtpKeyID    string
 	)
 
 	if err := row.Scan(&id, &host, &port, &username, &created, &security, &trusted,
-		&smtpHost, &smtpPort, &smtpSecurity, &smtpTrusted); err != nil {
+		&smtpHost, &smtpPort, &smtpSecurity, &smtpTrusted, &smtpUser, &smtpBlob, &smtpKeyID); err != nil {
 		return User{}, err
 	}
 
@@ -196,6 +269,9 @@ func scanUser(row interface{ Scan(...any) error }) (User, error) {
 		SMTPPort:     smtpPort,
 		SMTPSecurity: smtpSecurity,
 		SMTPTrusted:  smtpTrusted != 0,
+		SMTPUsername: smtpUser,
+		SMTPBlob:     smtpBlob,
+		SMTPKeyID:    smtpKeyID,
 	}, nil
 }
 

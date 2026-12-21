@@ -41,6 +41,8 @@ follows (P1).
 cmd/velo/main.go         flags, config load, wiring, signal handling
 internal/config/         TOML config, defaults, validation
 internal/auth/           sign-in, sessions, credential vault, rate limits
+internal/vault/          sealing under the session key and the per-user key
+internal/keystore/       the per-user vault key, held in the user's mailbox
 internal/netguard/       dialing with TLS modes and private-network guard
 internal/imapc/          thin wrapper over go-imap: capabilities, pooling
 internal/worker/         per-user account worker, sync engine, outbox
@@ -269,6 +271,16 @@ the decrypted password in memory; Go cannot reliably wipe memory, and we
 accept that.
 
 ### 5.3 Cookie and request protection
+A user's separate SMTP password (§5.6) is the one secret that outlives a
+session, so it has a second lock: **the database holds the lock, the
+user's mailbox holds the key.** It is sealed with AES-256-GCM under a
+random 32-byte per-user vault key, with the purpose, the user id and the
+key id as additional data so a ciphertext cannot be moved to another user
+or column. The sealed blob is in `users`; the key is only ever a message
+in the user's own IMAP account. A stolen database without mailbox access
+yields no password; mailbox access alone yields a key but no ciphertext;
+a stolen cookie alone yields nothing.
+
 
 - Cookie attributes: `HttpOnly`, `Secure` (whenever `public_url` is
   HTTPS), `SameSite=Lax`, `Path=/`.
@@ -333,20 +345,62 @@ supports that without weakening the vault (§5.2):
   the separate username and password when set, and the IMAP ones
   otherwise.
 - There is no operator configuration for these: they belong to the
-  user's session, so `velo.toml` (and the startup configuration dump,
-  §4) carries no SMTP username or password.
-- A separate SMTP password is stored exactly like the IMAP password: per
-  session, encrypted under that session's `k`. The server never holds a
-  key it can use without a browser, so it cannot copy it into a new
-  session; a user with a separate password supplies it at each new
-  sign-in. That is the price of the vault, and it is paid only by the
-  users who need the feature. A separate SMTP username is not a secret
+  user, so `velo.toml` (and the startup configuration dump, §4) carries
+  no SMTP username or password.
+- **They roam with the user.** A separate SMTP username is not a secret
   (the IMAP username is stored in the clear on the user row, §9.1), so it
-  is stored in the session row unsealed. A re-minted remember session
-  (§5.3) carries both over; a new sign-in must supply them again.
+  is stored per user in `users.smtp_username`. The separate SMTP password
+  is sealed under the per-user vault key (§5.2) and stored per user in
+  `users.smtp_blob`, with the key's id in `users.smtp_key_id`, so a
+  replaced key is detected rather than mis-decrypted.
+- **The vault key lives in the user's mailbox**, as one small message in a
+  dedicated folder (default `Velo`) that Velo creates and leaves
+  unsubscribed. INBOX is never touched. The folder name honours the
+  server's hierarchy delimiter and namespace prefix as `LIST` reports
+  them (for example `INBOX.Velo` under an `INBOX.` prefix). The message is
+  flagged `\Seen` and carries `Message-ID: <velo-vault-key@velo.invalid>`,
+  `X-Velo-Vault-Key-Id: <key id>` and `Subject: Velo vault key (do not
+  delete)`; its body is a short warning followed by the base64 key. The key
+  id is the first 8 bytes of `sha256(key)`, hex. Velo finds the message
+  with a `SEARCH` on the key-id header (any value), falling back to the
+  Message-ID, and takes the lowest UID.
+- **First use.** The key is created when a user first saves a separate
+  password in Settings, never at sign-in. Two sessions may both find no
+  key and both `APPEND`; after appending, each searches again and the
+  lowest UID wins. A loser deletes its own message (`\Deleted` and
+  `UID EXPUNGE`, which leaves other mail alone) and adopts the winner's
+  key, so every racer converges on one key.
+- **At sign-in** Velo is already authenticated to IMAP. For a user whose
+  row holds a sealed password it fetches the key on that connection,
+  opens the blob and seals the password into the new session under that
+  session's `k`, exactly as a password typed at sign-in would be. Nothing
+  downstream changes: the worker, the send path and `GET /api/session`
+  see the same session credentials they always did. Each separate value
+  resolves independently, in order: an explicit value in the sign-in
+  request, which stays session-only and is never persisted; then the
+  per-user store; then none, which sends with the IMAP credentials. A
+  stored username with no stored password keeps sending with the IMAP
+  password.
+- **The key store is best-effort.** A read-only account, a refused
+  `CREATE` or `APPEND`, a deleted message, a server error or a timeout is
+  "no key": credentials fall back to per session only, the user is
+  prompted at sign-in or on a refused send as before. Sign-in never
+  fails for it, and the key read has its own 15 s budget on top of the
+  connect and login budget (§5.1), after which the connection is closed. Each
+  failure logs a `WARN` with the user hash and the failing stage, never
+  the key, the blob or a password. A message that exists but whose blob
+  will not open (the key was replaced) is treated as no stored password:
+  the user re-enters it once in Settings, which seals it under the current
+  key.
+- **Propagation.** Other browsers that are already signed in pick up a
+  change at their next sign-in, or when a send fails; Velo does not push
+  it. Credentials that were stored per session before this feature keep
+  working untouched and move to the per-user store on the next Settings
+  save; they are not promoted automatically at sign-in.
 - They are verified the first time they are used, not at sign-in.
 - **Update in Settings** replaces the separate username and password for
-  the current session only (`PUT /api/smtp_credentials`; a blank field
+  the current session and stores them per user
+  (`PUT /api/smtp_credentials`; a blank field
   reverts that field to "same as IMAP", and at least one must be set).
   `PUT` has replace semantics, not merge: a request carrying only a
   password also reverts the username to the IMAP one, and one carrying
@@ -358,7 +412,18 @@ supports that without weakening the vault (§5.2):
   password. Omitting the password when no separate password is saved and
   the username is blank is the same 400 as an empty request. Settings
   disables Save while both fields are blank, or, with a password saved,
-  while nothing has changed.
+  while nothing has changed. A save that includes a password dials IMAP
+  with the session's password, creates or reads the vault key and stores
+  the sealed blob; a save without one stores the username alone and never
+  touches the mailbox. If the key store is unavailable the save still
+  succeeds for the session, the user's stored credentials are cleared so
+  other browsers do not later pick up superseded ones, and
+  `GET /api/session` reports `smtpRoaming` false, which Settings shows as
+  "These apply to this browser only." When a login edit omits the password
+  and the session's password never reached the per-user store (credentials
+  from before this feature, or typed in sign-in's Advanced fields), only the
+  session changes, because storing the login alone would send other
+  browsers out with it and the IMAP password.
 - **A saved separate password never looks empty.** `GET /api/session`
   reports `smtpPasswordSet`, true only when a separate password is stored
   (a username alone leaves it false). When it is true, Settings renders
@@ -371,9 +436,10 @@ supports that without weakening the vault (§5.2):
   username and an empty password, or `DELETE` when there is no username).
   A blank entry after Change never replaces the saved password; it is sent
   as an omitted `password`. Sign-in has no saved password to show, so the
-  Advanced fields there stay plain inputs. Other browsers pick up the change at
-  their next sign-in, or when a send fails. Clearing them returns the
-  session to "same as IMAP".
+  Advanced fields there stay plain inputs. Clearing them (`DELETE`) removes
+  the session's and the user's stored login, blob and key id, returning
+  both to "same as IMAP"; the key message stays in the mailbox, because it
+  holds no secret on its own and a later save reuses it.
 - **Sending address.** The address mail is sent as is the IMAP username
   unless the user sets a *sending address* (`senderAddress`) in Settings,
   beside the sending login. Some relays authorize the identity a message is
@@ -634,8 +700,9 @@ none, by `UID SEARCH HEADER Message-ID` in the destination folder.
 
 ```
 data_dir/
-  velo.db                  users, sessions (incl. vault ciphertext), settings,
-                           image-sender allowlist, secrets
+  velo.db                  users (incl. the user's SMTP login and sealed SMTP
+                           password), sessions (incl. vault ciphertext),
+                           settings, image-sender allowlist, secrets
   users/<user-hash>/
     cache.db               this user's cache and search index
     uploads/               attachments for unsent drafts
@@ -1130,7 +1197,7 @@ Each message body is shown in an `iframe` loaded from
 | Method and path | Purpose |
 |---|---|
 | `POST /api/session` | Sign in (§5.1) |
-| `GET /api/session` | Current user, settings, server features (e.g. whether Archive exists), whether separate SMTP credentials are set (`smtpCredentialsSet`), whether a separate SMTP password is stored (`smtpPasswordSet`), and the separate SMTP username if any (§5.6) |
+| `GET /api/session` | Current user, settings, server features (e.g. whether Archive exists), whether separate SMTP credentials are set (`smtpCredentialsSet`), whether a separate SMTP password is stored (`smtpPasswordSet`), the separate SMTP username if any, and whether those credentials are also stored for the user so other browsers get them (`smtpRoaming`; false with credentials set means this browser only) (§5.6) |
 | `DELETE /api/session` | Sign out; `?others=1` signs out all other sessions |
 | `GET /api/discover?email=` | SRV prefill for custom servers (§5.1); callable without a session (it is used on the sign-in page) but rate-limited per IP under the sign-in limits (§5.4) and returns only resolved host/port triples, never an error that distinguishes existing domains |
 | `GET /api/folders` | Folders with role, hierarchy, total and unread counts |
@@ -1148,7 +1215,7 @@ Each message body is shown in an `iframe` loaded from
 | `POST /api/sends/{id}/undo` | Undo Send |
 | `GET /api/contacts?q=` | Autocomplete (§12.5) |
 | `GET /api/settings` · `PATCH /api/settings` | User settings, including the sender name and the sending address (`senderAddress`, §5.6); an invalid sending address is a 400 `invalid_request` |
-| `PUT /api/smtp_credentials` · `DELETE /api/smtp_credentials` | Set (`{username, password}`, either may be blank but not both; an omitted `password` keeps the saved one and changes only the username) or clear the session's separate SMTP username and password (§5.6) |
+| `PUT /api/smtp_credentials` · `DELETE /api/smtp_credentials` | Set (`{username, password}`, either may be blank but not both; an omitted `password` keeps the saved one and changes only the username) or clear the separate SMTP username and password, for the session and for the user (§5.6) |
 | `POST /api/senders/{addr}/images` | Always display images from this sender |
 | `DELETE /api/senders/{addr}/images` | Stop always displaying images from this sender |
 | `DELETE /api/cache` | Clear Velo's copy of my mail (§9.5) |
@@ -1606,7 +1673,13 @@ the same way.
   text, non-ASCII headers and filenames.
 - Vault: encryption round-trip, wrong key, moved ciphertext rejected,
   separate SMTP credentials (username and password, each alone and
-  together, and the same-as-IMAP defaults).
+  together, and the same-as-IMAP defaults); the per-user key rejects a
+  wrong key, user id, key id or purpose. Key store: key and folder
+  creation, reuse, refused `CREATE`/`APPEND`/`SELECT` falling back to
+  per-session credentials, the first-use race converging on the lowest
+  UID, hierarchy delimiter and namespace prefix. Sign-in and Settings:
+  a second browser receiving the stored credentials, explicit Advanced
+  fields overriding without persisting.
 - Network guard: every refused address class, IPv4-mapped IPv6, DNS that
   answers with mixed addresses; image proxy allowed on 80/443 only.
 
@@ -1703,7 +1776,8 @@ can be revisited.
 - **Session key in the cookie** (§5.2), so the database alone never
   yields passwords.
 - **SMTP verified lazily, at first send, with optional separate
-  credentials stored under the vault** (§5.1, §5.6).
+  credentials that roam with the user: the login in `users`, the password
+  sealed under a key held in the user's own mailbox** (§5.1, §5.6).
 - **`MOVE` or `UIDPLUS` required** (§6.4).
 - **Three IMAP lanes plus up to six on-demand part-fetch connections per
   user** (§6.5): six matches a browser's per-host limit, so a message full

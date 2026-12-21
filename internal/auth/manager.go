@@ -401,7 +401,8 @@ func (m *Manager) authenticated(vs vault.Session, row store.Session, cookie *Coo
 }
 
 // UpdateSMTPCredentials replaces the separate SMTP login and password of the
-// session behind raw, for that session only (SPEC §5.6). An empty username means
+// session behind raw, for that session only (SPEC §5.6). The API stores them per
+// user as well, through keystore.Roaming, so a later sign-in gets them. An empty username means
 // "same as IMAP username" and a nil password "same as IMAP password"; both
 // together clear the session's separate credentials. It
 // re-seals under the session's existing key — never a fresh session — so the

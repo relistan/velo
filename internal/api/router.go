@@ -44,6 +44,9 @@ type Deps struct {
 	Accounts AccountStore
 	// Workers starts, touches and drives the account workers (013).
 	Workers Workers
+	// Roaming persists a user's separate SMTP credentials per user (SPEC §5.6).
+	// nil keeps them per session only and reports smtpRoaming false.
+	Roaming SMTPRoaming
 	// Origin is the normalized public_url, compared exactly against a
 	// request's Origin header (SPEC §5.3).
 	Origin string

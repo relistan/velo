@@ -404,7 +404,10 @@ export const strings = {
     sendingPasswordHeading: "Sending login",
     sendingPasswordHint:
       "Set a separate username, password or both if your mail server uses different ones for sending than for receiving. A blank field uses your sign-in value.",
-    sendingPasswordSet: "A separate sending login is set for this session.",
+    sendingPasswordSet: "A separate sending login is set.",
+    // Shown when the separate login could not be stored for the account, so it
+    // applies to this browser only (SPEC §5.6).
+    sendingPasswordLocalOnly: "These apply to this browser only.",
     sendingUsernameLabel: "Separate sending username",
     sendingAddressLabel: "Sending address",
     sendingAddressHint:

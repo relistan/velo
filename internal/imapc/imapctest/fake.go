@@ -14,6 +14,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,6 +59,14 @@ type FakeMailServer struct {
 
 	// scripted holds injected command failures, consumed in order per command.
 	scripted []scriptedError
+
+	// refuseVerbs are command verbs ("CREATE", "APPEND", ...) the server refuses
+	// every time, not once: a standing refusal, such as a read-only account that
+	// cannot CREATE or APPEND. lastCommand is the most recent command recorded, so
+	// takeScripted can tell which verb it is answering; a test that sets a standing
+	// refusal drives one connection at a time.
+	refuseVerbs map[string]bool
+	lastCommand string
 
 	// host and port are the endpoint the fake reports and dials with.
 	host string
@@ -171,6 +180,37 @@ func (f *FakeMailServer) ScriptDisconnect() *FakeMailServer {
 	return f
 }
 
+// RefuseCommand makes every later command whose verb is verb (the first word the
+// command log records: "CREATE", "APPEND", "SELECT", "LIST", ...) fail with a
+// server NO that maps to imapc.ErrServerRefused, until it is called again with
+// refuse false. Unlike ScriptServerRefused it targets a command, not the next
+// one, so a test can model a read-only account that refuses CREATE and APPEND
+// while LIST still works.
+func (f *FakeMailServer) RefuseCommand(verb string, refuse bool) *FakeMailServer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.refuseVerbs == nil {
+		f.refuseVerbs = make(map[string]bool)
+	}
+
+	f.refuseVerbs[verb] = refuse
+
+	return f
+}
+
+// SetDelimiter sets the hierarchy delimiter later-created folders report from
+// LIST (the default is '/'), so a test can model a server such as Dovecot with an
+// "INBOX." namespace prefix.
+func (f *FakeMailServer) SetDelimiter(delim rune) *FakeMailServer {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+
+	f.store.delim = delim
+
+	return f
+}
+
 // errServerRefused is a sentinel the fake maps to imapc.ErrServerRefused.
 var errServerRefused = errors.New("imapctest: scripted NO")
 
@@ -178,6 +218,11 @@ var errServerRefused = errors.New("imapctest: scripted NO")
 func (f *FakeMailServer) takeScripted() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	verb, _, _ := strings.Cut(f.lastCommand, " ")
+	if f.refuseVerbs[verb] {
+		return imapc.ErrServerRefused
+	}
 
 	if len(f.scripted) == 0 {
 		return nil
@@ -267,7 +312,9 @@ func (f *FakeMailServer) Dial(_ context.Context, cfg imapc.Config) (imapc.Conn, 
 		return nil, imapc.ErrNoSTARTTLS
 	}
 
-	return &fakeConn{server: f, closed: make(chan struct{})}, nil
+	// The connection is a Session, as the real client's is: a sign-in that dials
+	// through the Factory can keep using it for mailbox commands once logged in.
+	return newFakeSession(&fakeConn{server: f, closed: make(chan struct{})}), nil
 }
 
 // Open implements imapc.Opener: it returns an unauthenticated Session over the
@@ -352,6 +399,7 @@ func (f *FakeMailServer) record(cmd string) {
 	defer f.mu.Unlock()
 
 	f.commands = append(f.commands, cmd)
+	f.lastCommand = cmd
 }
 
 // fakeConn is one connection the fake handed out. It carries the login state the
