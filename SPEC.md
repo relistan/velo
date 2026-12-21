@@ -937,8 +937,12 @@ using the form, as in Gmail (P5).
 4. **Undo** before the deadline removes the send from the outbox and
    reopens the draft in a compose window.
 5. At the deadline the worker submits over SMTP: `MAIL FROM`, `RCPT TO`
-   for every To, Cc and Bcc address, and `DATA` with `Bcc` removed.
-6. Then (§12.4) it files the sent copy and deletes the draft.
+   for every To, Cc and Bcc address, and `DATA` with `Bcc` removed. The
+   submission starts at the deadline on its own, even while a sync pass is
+   running: it needs no IMAP connection, so it never waits for the pass.
+6. Then (§12.4) it files the sent copy and deletes the draft. This runs on
+   the worker loop, so during a sync pass it happens at the pass's next IMAP
+   command boundary rather than after the whole pass.
 
 Failure handling:
 

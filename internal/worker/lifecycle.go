@@ -150,17 +150,22 @@ type worker struct {
 	ids compose.IDSource
 
 	// outbox is the per-user in-memory Undo Send outbox (025, SPEC §12.3),
-	// keyed by send id. It is written and read only on the loop goroutine, so it
-	// never races a sync; a crash loses it, which is the safe failure (nothing is
-	// sent and the draft survives). sendWG joins in-flight sender goroutines so
+	// keyed by send id; a crash loses it, which is the safe failure (nothing is
+	// sent and the draft survives). outboxMu guards the map, each entry's
+	// submitted flag and joiningSenders, because an entry's timer goroutine
+	// submits it at its deadline even while the loop is inside a sync pass.
+	// armWG joins those timer goroutines and sendWG the in-flight senders, so
 	// Close is goleak-clean; sendDone carries each finished submission back to the
 	// loop to file; flushCh asks the loop to submit pending sends now, carrying the
 	// caller's shutdown budget so the submit itself is bounded (review B2).
-	outbox     map[string]*outboxEntry
-	sendWG     sync.WaitGroup
-	sendDone   chan sendOutcome
-	sendNotify chan struct{}
-	flushCh    chan flushRequest
+	outboxMu       sync.Mutex
+	outbox         map[string]*outboxEntry
+	joiningSenders bool
+	armWG          sync.WaitGroup
+	sendWG         sync.WaitGroup
+	sendDone       chan sendOutcome
+	sendNotify     chan struct{}
+	flushCh        chan flushRequest
 
 	// smtpMu guards the in-memory SMTP login and password, which PUT/DELETE
 	// /api/smtp_credentials replaces from another goroutine (SPEC §5.6).
@@ -343,7 +348,10 @@ func (w *worker) run() {
 	// for the Sent append; the cache is still open for filing. The context is
 	// resolved at deferral time, not now, so Manager.Close's drain deadline set
 	// just before the cancel bounds this flush too (review B2).
-	defer func() { w.flushSendsNow(w.closeFlushContext()) }()
+	defer func() {
+		w.flushSendsNow(w.closeFlushContext())
+		w.stopArmed()
+	}()
 
 	// The §9.3 poll cadence depends on IDLE. Capabilities may be zero on a
 	// restart start (api.startParams carries none), which safely degrades to the
@@ -542,6 +550,12 @@ func (w *worker) drainJobsDuringSync() {
 			didWork = true
 		}
 
+		// A send submitted off the loop during this pass is filed here, so its
+		// Sent copy, draft delete and `sent` event do not wait for the pass.
+		if w.drainSendDone() {
+			didWork = true
+		}
+
 		if !didWork {
 			return
 		}
@@ -560,7 +574,7 @@ func (w *worker) yieldSync() {
 		return
 	}
 
-	if len(w.jobs) == 0 && (w.prefetch == nil || w.prefetch.len() == 0) {
+	if len(w.jobs) == 0 && len(w.sendDone) == 0 && (w.prefetch == nil || w.prefetch.len() == 0) {
 		return
 	}
 

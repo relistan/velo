@@ -60,8 +60,10 @@
 //     draft first (P1), builds the no-Bcc wire copy and the Bcc-bearing Sent
 //     copy sharing one Message-ID, arms the deadline now+undo_send_seconds in an
 //     in-memory outbox and replies {send_id, deadline} before any SMTP exchange.
-//     At the deadline a sender goroutine (off the loop, so a slow server cannot
-//     stall IMAP) submits over one fresh SMTP connection; the loop then files the
+//     At the deadline a sender goroutine (off the loop, so neither a slow server
+//     nor a sync pass in progress can delay it: each entry's own clock timer
+//     fires it, with the loop's dispatch as backstop) submits over one fresh SMTP
+//     connection; the loop, at its next command boundary, files the
 //     Sent copy (unless saves_sent says the server files it), flags the original
 //     \Answered or $Forwarded, deletes the verified draft and counts To+Cc. A
 //     refusal, SIZE overflow or auth refusal sends nothing, keeps the draft and
