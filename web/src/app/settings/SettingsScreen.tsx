@@ -70,6 +70,9 @@ function AccountsPanel({ store, session, api }: SettingsScreenProps): JSX.Elemen
   // (031 review B1, TESTING §4.5/§12.5).
   const { confirm } = useDeps();
   const [smtpSet, setSMTPSet] = useState(session.smtpCredentialsSet);
+  // Whether the separate login is stored for the account as well as this session
+  // (SPEC §5.6). Undefined is unknown, which shows no note.
+  const [roaming, setRoaming] = useState(session.smtpRoaming);
   // The login the server holds, as against the (possibly edited) field value.
   const [savedUsername, setSavedUsername] = useState(session.smtpUsername ?? "");
   const [smtpUsername, setSMTPUsername] = useState(session.smtpUsername ?? "");
@@ -115,14 +118,25 @@ function AccountsPanel({ store, session, api }: SettingsScreenProps): JSX.Elemen
 
   // Mirror what the server now holds into the shell's session signal, so leaving
   // and returning to this tab shows the same state rather than the load-time one.
-  const syncSession = (login: string, hasPassword: boolean): void => {
-    const { smtpUsername: _previous, ...rest } = session;
+  const syncSession = (login: string, hasPassword: boolean, stored?: boolean): void => {
+    const { smtpUsername: _previous, smtpRoaming: _roaming, ...rest } = session;
     store.setSession({
       ...rest,
       smtpCredentialsSet: login !== "" || hasPassword,
       smtpPasswordSet: hasPassword,
       ...(login !== "" && { smtpUsername: login }),
+      ...(stored !== undefined && { smtpRoaming: stored }),
     });
+  };
+
+  // After a save the server decides whether the credentials could be stored for
+  // the account, so ask it. A failed read leaves the answer unknown, never wrong.
+  const readRoaming = async (): Promise<boolean | undefined> => {
+    try {
+      return (await api.session()).smtpRoaming;
+    } catch {
+      return undefined;
+    }
   };
 
   const setPassword = (): void => {
@@ -139,7 +153,9 @@ function AccountsPanel({ store, session, api }: SettingsScreenProps): JSX.Elemen
         setPasswordSaved(hasPassword);
         setSMTPPassword("");
         setChanging(false);
-        syncSession(username, hasPassword);
+        const stored = await readRoaming();
+        setRoaming(stored);
+        syncSession(username, hasPassword, stored);
       },
       strings.settings.saved,
       strings.settings.sendingPasswordFailed,
@@ -156,6 +172,7 @@ function AccountsPanel({ store, session, api }: SettingsScreenProps): JSX.Elemen
         setPasswordSaved(false);
         setSMTPPassword("");
         setChanging(false);
+        setRoaming(undefined);
         syncSession("", false);
       },
       strings.settings.sendingPasswordCleared,
@@ -178,7 +195,9 @@ function AccountsPanel({ store, session, api }: SettingsScreenProps): JSX.Elemen
         setPasswordSaved(false);
         setSMTPPassword("");
         setChanging(false);
-        syncSession(savedUsername, false);
+        const stored = await readRoaming();
+        setRoaming(stored);
+        syncSession(savedUsername, false, stored);
       },
       strings.settings.sendingPasswordRemoved,
       strings.settings.sendingPasswordFailed,
@@ -212,6 +231,9 @@ function AccountsPanel({ store, session, api }: SettingsScreenProps): JSX.Elemen
         <p class="settings__hint">{strings.settings.sendingPasswordHint}</p>
         {smtpSet ? (
           <p class="settings__status">{strings.settings.sendingPasswordSet}</p>
+        ) : null}
+        {smtpSet && roaming === false ? (
+          <p class="settings__hint">{strings.settings.sendingPasswordLocalOnly}</p>
         ) : null}
         <label class="settings__field">
           <span class="settings__label">{strings.settings.sendingUsernameLabel}</span>

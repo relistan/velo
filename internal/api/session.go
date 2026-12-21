@@ -45,6 +45,12 @@ type currentSessionResponse struct {
 	// SMTPUsername is the session's separate SMTP login, omitted when it sends as
 	// the IMAP username. A login is not a secret, so Settings can show it.
 	SMTPUsername string `json:"smtpUsername,omitempty"`
+	// SMTPRoaming reports that the per-user store holds the same separate SMTP
+	// credentials this session carries, so other browsers and fresh sign-ins get
+	// them (SPEC §5.6). It is false when there are none to roam, and also when the
+	// mailbox-held key was unavailable, in which case Settings says the credentials
+	// apply to this browser only.
+	SMTPRoaming bool `json:"smtpRoaming"`
 }
 
 // settingsToJSON maps store.Settings onto the wire shape.
@@ -90,5 +96,20 @@ func (s *server) serveSession(w http.ResponseWriter, r *http.Request) {
 		SMTPCredentialsSet: sess.auth.SMTPCredentialsSet,
 		SMTPPasswordSet:    sess.auth.SMTPPasswordSet,
 		SMTPUsername:       sess.auth.SMTPUsername,
+		SMTPRoaming:        s.smtpRoaming(sess),
 	})
+}
+
+// smtpRoaming reports whether the per-user store mirrors this session's separate
+// SMTP credentials: there are some, the stored login matches, and a stored
+// password is present exactly when the session holds one. It is derived from the
+// two rows rather than remembered, so a key store that failed at save or sign-in
+// (leaving the session's credentials alone) shows as false.
+func (s *server) smtpRoaming(sess authResult) bool {
+	if s.deps.Roaming == nil || !sess.auth.SMTPCredentialsSet {
+		return false
+	}
+
+	return sess.user.SMTPUsername == sess.auth.SMTPUsername &&
+		(len(sess.user.SMTPBlob) > 0) == sess.auth.SMTPPasswordSet
 }

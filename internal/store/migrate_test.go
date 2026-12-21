@@ -203,7 +203,21 @@ func TestMigrationV4BackfillsSMTPUsername(t *testing.T) {
 		t.Fatalf("pre-migration version = %d (%v), want 3", version, err)
 	}
 
-	user := mustUser(t, v)
+	// Insert the user with the v3 column set: UpsertUser reads columns a later
+	// migration adds, so it cannot run on a database this old.
+	res, err := v.db.ExecContext(ctx, `
+		INSERT INTO users (key_hash, imap_host, imap_port, username, created_at)
+		VALUES (?, ?, ?, ?, ?)`, "v3-user-hash", "imap.example.com", 993, "ann", testNow().Unix())
+	if err != nil {
+		t.Fatalf("insert v3 user: %v", err)
+	}
+
+	userID, err := res.LastInsertId()
+	if err != nil {
+		t.Fatalf("v3 user id: %v", err)
+	}
+
+	user := User{ID: userID}
 
 	if _, err := v.db.ExecContext(ctx, `
 		INSERT INTO sessions
@@ -213,7 +227,7 @@ func TestMigrationV4BackfillsSMTPUsername(t *testing.T) {
 		t.Fatalf("insert v3 session: %v", err)
 	}
 
-	if err := migrate(ctx, v.db, steps); err != nil {
+	if err := migrate(ctx, v.db, steps[:4]); err != nil {
 		t.Fatalf("migrate to v4: %v", err)
 	}
 

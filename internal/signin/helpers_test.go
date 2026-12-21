@@ -12,6 +12,7 @@ import (
 	"velo/internal/auth"
 	"velo/internal/imapc"
 	"velo/internal/imapc/imapctest"
+	"velo/internal/keystore"
 	"velo/internal/store"
 	"velo/internal/testsupport"
 )
@@ -30,6 +31,7 @@ type harness struct {
 	limit   *auth.Limiter
 	mail    *imapctest.FakeMailServer
 	svc     *Service
+	keys    *keystore.Store
 	events  []SignInEvent
 	handler *testsupport.RecordingHandler
 }
@@ -92,8 +94,13 @@ func newHarnessLimits(t *testing.T, cfg Config, caps imapc.Capabilities, limits 
 
 	svc := New(v, mgr, limit, mail, clock, cfg)
 
+	// The key store reads a user's mailbox-held vault key (SPEC §5.6). It touches
+	// the mailbox only for a user whose row holds a sealed SMTP password.
+	keys := keystore.New(rand, clock, keystore.Config{Timeout: testTimeout})
+	svc.Keys = keys
+
 	h := &harness{
-		store: v, clock: clock, mgr: mgr, limit: limit, mail: mail, svc: svc, handler: handler,
+		store: v, clock: clock, mgr: mgr, limit: limit, mail: mail, svc: svc, keys: keys, handler: handler,
 	}
 	svc.OnSignIn = func(_ context.Context, ev SignInEvent) {
 		h.events = append(h.events, ev)

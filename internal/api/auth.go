@@ -75,6 +75,22 @@ type Workers interface {
 	Stop(ctx context.Context, userID int64) error
 }
 
+// SMTPRoaming persists a user's separate SMTP credentials per user, not only per
+// session, so other browsers and fresh sign-ins get them (SPEC §5.6). It is
+// satisfied by *keystore.Roaming. A nil Deps.Roaming keeps credentials per
+// session, as before roaming.
+type SMTPRoaming interface {
+	// Save stores the login and, when password is non-nil, the password sealed
+	// under the key in the user's mailbox, opened with the session's IMAP
+	// password. A key store that is unavailable is not an error: the stored
+	// credentials are cleared and the session keeps its own.
+	Save(ctx context.Context, user store.User, imapPassword, username string, password *string) error
+	// SaveUsername changes only the stored login and keeps the stored password.
+	SaveUsername(ctx context.Context, userID int64, username string) error
+	// Clear removes the stored login, password and key id.
+	Clear(ctx context.Context, userID int64) error
+}
+
 // authResult is the resolved session carried on the request for handlers that
 // need more than the user id (the worker's password hook).
 type authResult struct {

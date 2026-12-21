@@ -93,8 +93,32 @@ authenticates to SMTP with the user's IMAP username and password. A user whose
 mail server sends from a different login (a split account) can set a separate
 sending username, password or both under Advanced at sign-in, or later in
 Settings (saving there replaces both values, so a blank field goes back to the
-sign-in value). They are kept per session, so there is nothing to put in `velo.toml`,
-the environment or the startup configuration dump.
+sign-in value). Values typed under Advanced at sign-in apply to that session
+only. Values saved in Settings are kept for the user, so every browser and every
+fresh sign-in gets them, and there is nothing to put in `velo.toml`, the
+environment or the startup configuration dump.
+
+For those stored credentials the database holds the lock and the user's mailbox
+holds the key. The separate SMTP password is sealed with AES-256-GCM under a
+random per-user key, and the sealed blob is kept in `velo.db`. The key itself is
+never in `velo.db`: it is one small message in a folder named `Velo` in the
+user's own IMAP account, which Velo creates the first time the user saves a
+separate password, leaves unsubscribed and never touches INBOX for. A stolen
+`velo.db` therefore yields no SMTP password without access to the user's mailbox.
+Know what this means for your users:
+
+- The separate SMTP username is not a secret and is stored unencrypted in
+  `velo.db`, like the IMAP username.
+- The `Velo` folder (and its message, "Velo vault key (do not delete)") must not
+  be deleted. If it is, Velo cannot open the stored password; sign-in still
+  works, the user is asked for the sending password again, and saving it in
+  Settings makes a new key.
+- If the account cannot create the folder or store the message (a read-only
+  account, a refused `CREATE` or `APPEND`, a server error), Velo falls back to
+  keeping the separate credentials for that session only. Settings says so with
+  "These apply to this browser only", and a `WARN` log line names the user hash
+  and the failing stage, never the key or a password.
+- Browsers that are already signed in pick up a change at their next sign-in.
 
 Velo rejects unknown keys, so a typo fails at startup instead of being ignored.
 The default config path is `./velo.toml`; choose another with

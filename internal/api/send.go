@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -279,8 +280,8 @@ func (s *server) postSendUndo(w http.ResponseWriter, r *http.Request) {
 }
 
 // putSMTPCredentials handles PUT /api/smtp_credentials: it replaces this
-// session's separate SMTP login and (re-sealed) password and updates the live
-// worker (SPEC §5.6).
+// session's separate SMTP login and (re-sealed) password, updates the live worker
+// and persists them per user so other browsers roam to them (SPEC §5.6).
 func (s *server) putSMTPCredentials(w http.ResponseWriter, r *http.Request) {
 	sess, user, ok := s.sessionOrFail(w, r)
 	if !ok {
@@ -302,7 +303,7 @@ func (s *server) putSMTPCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if body.Password == nil {
-		s.keepSMTPPassword(w, r, sess.auth.SMTPPasswordSet, user.ID, username)
+		s.keepSMTPPassword(w, r, sess, user, username)
 
 		return
 	}
@@ -343,17 +344,50 @@ func (s *server) putSMTPCredentials(w http.ResponseWriter, r *http.Request) {
 		s.deps.Workers.SetSMTPCredentials(user.ID, username, "", false)
 	}
 
+	if err := s.saveRoamingCredentials(r.Context(), sess, user, username, password); err != nil {
+		s.writeInternal(w, r, err)
+
+		return
+	}
+
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// saveRoamingCredentials persists the credentials just applied to the session in
+// the per-user store (SPEC §5.6). The key in the user's mailbox is only needed for
+// a password, so a login alone never touches the mailbox. A key store that cannot
+// be reached is not an error here: the session keeps the credentials, and GET
+// /api/session reports smtpRoaming false.
+func (s *server) saveRoamingCredentials(
+	ctx context.Context, sess authResult, user store.User, username string, password *string,
+) error {
+	if s.deps.Roaming == nil {
+		return nil
+	}
+
+	var imapPassword string
+
+	if password != nil {
+		var err error
+
+		if imapPassword, err = sess.auth.IMAPPassword(); err != nil {
+			return fmt.Errorf("api: read imap password: %w", err)
+		}
+	}
+
+	return s.deps.Roaming.Save(ctx, user, imapPassword, username, password)
 }
 
 // keepSMTPPassword is PUT /api/smtp_credentials with the password omitted: it
 // changes only the separate login and leaves the saved password, in the session
-// row and the live worker, untouched (velo-bf4). With no saved password and a
-// blank login there is nothing to keep, which is the same 400 an empty replace
-// gets.
+// row, the live worker and the per-user store, untouched (velo-bf4). With no saved
+// password and a blank login there is nothing to keep, which is the same 400 an
+// empty replace gets.
 func (s *server) keepSMTPPassword(
-	w http.ResponseWriter, r *http.Request, passwordSet bool, userID int64, username string,
+	w http.ResponseWriter, r *http.Request, sess authResult, user store.User, username string,
 ) {
+	passwordSet := sess.auth.SMTPPasswordSet
+
 	if username == "" && !passwordSet {
 		s.writeInvalidRequest(w, "Please enter a sending username or password.")
 
@@ -377,14 +411,26 @@ func (s *server) keepSMTPPassword(
 		return
 	}
 
-	s.deps.Workers.SetSMTPUsername(userID, username)
+	s.deps.Workers.SetSMTPUsername(user.ID, username)
+
+	// A session password that never reached the per-user store (credentials from
+	// before roaming, or a sign-in's Advanced fields) stays session-only: storing
+	// the new login alone would send other browsers out with it and the IMAP
+	// password. It roams once the password is saved again.
+	if s.deps.Roaming != nil && (!passwordSet || len(user.SMTPBlob) > 0) {
+		if err := s.deps.Roaming.SaveUsername(r.Context(), user.ID, username); err != nil {
+			s.writeInternal(w, r, err)
+
+			return
+		}
+	}
 
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // deleteSMTPCredentials handles DELETE /api/smtp_credentials: it clears this
-// session's separate SMTP login and password, returning it to "same as IMAP"
-// (SPEC §5.6).
+// session's and the user's separate SMTP login and password, returning them to
+// "same as IMAP" (SPEC §5.6). The key message in the user's mailbox stays.
 func (s *server) deleteSMTPCredentials(w http.ResponseWriter, r *http.Request) {
 	_, user, ok := s.sessionOrFail(w, r)
 	if !ok {
@@ -409,6 +455,14 @@ func (s *server) deleteSMTPCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.deps.Workers.SetSMTPCredentials(user.ID, "", "", false)
+
+	if s.deps.Roaming != nil {
+		if err := s.deps.Roaming.Clear(r.Context(), user.ID); err != nil {
+			s.writeInternal(w, r, err)
+
+			return
+		}
+	}
 
 	w.WriteHeader(http.StatusNoContent)
 }

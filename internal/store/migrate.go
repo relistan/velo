@@ -8,7 +8,7 @@ import (
 
 // schemaVersion is the version the current migrations bring the database to.
 // It is the value stored in PRAGMA user_version.
-const schemaVersion = 4
+const schemaVersion = 5
 
 // migration is one forward step: the SQL to run and the version it installs.
 type migration struct {
@@ -25,8 +25,22 @@ func migrations() []migration {
 		{version: 2, sql: schemaV2},
 		{version: 3, sql: schemaV3},
 		{version: 4, sql: schemaV4},
+		{version: 5, sql: schemaV5},
 	}
 }
+
+// schemaV5 adds the user's roaming SMTP credentials (SPEC §5.6, §9.1). The login
+// is not a secret, so it sits in the clear like the IMAP one. The password is a
+// blob sealed under a per-user vault key that is held in the user's mailbox, never
+// in this database; smtp_key_id names that key, so a replaced one is detected
+// instead of mis-decrypted. Existing rows backfill to "no stored credentials"
+// (empty login, null blob, empty key id); per-session credentials keep working
+// untouched until the user's next Settings save.
+const schemaV5 = `
+ALTER TABLE users ADD COLUMN smtp_username TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN smtp_blob BLOB;
+ALTER TABLE users ADD COLUMN smtp_key_id TEXT NOT NULL DEFAULT '';
+`
 
 // schemaV4 adds the separate SMTP login to a session (SPEC §5.6). It sits beside
 // the sealed smtp_secret because a login is not a secret (the users table holds

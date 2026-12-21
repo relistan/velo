@@ -21,6 +21,7 @@
       "shortcuts": true
     },
     "smtpCredentialsSet": false,
-    "smtpPasswordSet": false
+    "smtpPasswordSet": false,
+    "smtpRoaming": false
   }
 }
