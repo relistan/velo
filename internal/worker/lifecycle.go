@@ -104,7 +104,11 @@ type worker struct {
 	// logging (velo-r7h). All are written only on the loop goroutine.
 	synced      bool
 	passChanges *passTracker
-	syncLog     syncLog
+	// folderDone is each folder's STATUS as of its last completed resync and
+	// ingest, so a pass can skip a folder whose STATUS has not moved (quiet.go).
+	// It is written only on the loop goroutine and starts empty with the worker.
+	folderDone map[int64]folderDone
+	syncLog    syncLog
 	// syncTotal and syncDone hold the first-sync message progress published on
 	// the `sync` event (velo-r7h), written only on the loop goroutine.
 	syncTotal int
@@ -215,6 +219,7 @@ func newWorker(cfg Config, p StartParams, cache *store.Cache) *worker {
 		undo:            make(map[string]*undoEntry),
 		ids:             draftIDs(cfg, string(p.UserKey.Hash())),
 		outbox:          make(map[string]*outboxEntry),
+		folderDone:      make(map[int64]folderDone),
 		sendDone:        make(chan sendOutcome, 16),
 		sendNotify:      make(chan struct{}, 1),
 		flushCh:         make(chan flushRequest),

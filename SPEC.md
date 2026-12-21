@@ -727,6 +727,20 @@ seconds; then other role folders, then the rest, then backfill (P6).
 every 2 minutes while the worker runs; an immediate sync of affected
 folders after Velo's own actions and sends; and the SPA's refresh button.
 
+**Unchanged folders are skipped.** Step 1's `STATUS` already says whether a
+folder moved. A folder whose `UIDVALIDITY`, `UIDNEXT`, `MESSAGES` and
+`UNSEEN` (and `HIGHESTMODSEQ` with CONDSTORE) are exactly what its last
+completed pass saw is not selected, so steps 3 and 4 issue no `SELECT`,
+flag `FETCH` or expunge `SEARCH` for it; backfill (step 5) is separate and
+continues as before. New mail changes `UIDNEXT` and `MESSAGES`, an
+expunge changes `MESSAGES`, and with CONDSTORE any flag change moves
+`HIGHESTMODSEQ`. Without CONDSTORE a flag change that leaves `UNSEEN`
+alone (starred, answered, a keyword) is invisible to `STATUS`, so every
+folder is resynced in full at least every 10 minutes (every hour with
+CONDSTORE, as a safety net). What a folder last synced against is kept in
+memory and written only after the folder's work succeeds, so a failed pass
+retries the folder it died in, and a restarted worker does one full pass.
+
 ### 9.4 Bodies on demand
 
 - A list page whose rows lack snippets triggers a foreground fetch of the

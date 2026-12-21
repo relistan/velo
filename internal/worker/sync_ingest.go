@@ -107,6 +107,7 @@ func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoin
 	w.logSyncStart(len(ordered))
 
 	ingested := 0
+	condstore := sess.Capabilities().Condstore
 
 	first := !w.synced
 	if first {
@@ -129,16 +130,23 @@ func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoin
 			return err
 		}
 
-		if err := w.resyncFolder(ctx, sess, f, baseline[f.ID]); err != nil {
-			w.logSyncFolderFailed(f.Name, err)
+		// A folder whose STATUS is what its last completed pass saw has nothing to
+		// resync or ingest, so it costs this pass one STATUS and no SELECT (quiet.go).
+		// Backfill below is its own step and never skipped.
+		if !w.folderQuiet(f, now, condstore) {
+			if err := w.resyncFolder(ctx, sess, f, baseline[f.ID]); err != nil {
+				w.logSyncFolderFailed(f.Name, err)
 
-			return err
-		}
+				return err
+			}
 
-		if err := w.ingestNew(ctx, sess, f, idx, now, checkpoint); err != nil {
-			w.logSyncFolderFailed(f.Name, err)
+			if err := w.ingestNew(ctx, sess, f, idx, now, checkpoint); err != nil {
+				w.logSyncFolderFailed(f.Name, err)
 
-			return err
+				return err
+			}
+
+			w.markFolderDone(f, now, condstore)
 		}
 
 		if cached, cerr := w.cache.CountFolderMessages(ctx, f.ID); cerr == nil {
