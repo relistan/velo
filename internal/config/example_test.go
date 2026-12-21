@@ -80,10 +80,12 @@ func TestExampleConfigReferencesSupportedKeys(t *testing.T) {
 		t.Errorf("example uses unsupported keys: %s", strings.Join(keys, ", "))
 	}
 
-	docs, err := os.ReadFile(filepath.Join("..", "..", "docs", "operator.md"))
+	docFiles := []string{filepath.Join("..", "..", "docs", "operator.md")}
+	subDocs, err := filepath.Glob(filepath.Join("..", "..", "docs", "operator", "*.md"))
 	if err != nil {
-		t.Fatalf("read operator docs: %v", err)
+		t.Fatalf("glob operator docs: %v", err)
 	}
+	docFiles = append(docFiles, subDocs...)
 
 	supported := make(map[string]bool)
 	for _, name := range supportedEnv() {
@@ -92,12 +94,23 @@ func TestExampleConfigReferencesSupportedKeys(t *testing.T) {
 
 	envName := regexp.MustCompile(`VELO_[A-Z0-9_]+`)
 
-	docNames := envName.FindAllString(string(docs), -1)
+	var docNames []string
+	for _, docPath := range docFiles {
+		docs, err := os.ReadFile(docPath)
+		if err != nil {
+			t.Fatalf("read operator docs %s: %v", docPath, err)
+		}
+		docNames = append(docNames, envName.FindAllString(string(docs), -1)...)
+	}
 	if len(docNames) == 0 {
 		t.Fatal("operator docs name no VELO_* overrides")
 	}
 
 	for _, name := range docNames {
+		// Decode handles VELO_DEV=1 separately before applyEnv/setEnv.
+		if name == "VELO_DEV" {
+			continue
+		}
 		if !supported[name] {
 			t.Errorf("operator docs name unsupported override %s", name)
 		}
@@ -187,6 +200,7 @@ func TestExampleConfigMatchesContainerQuickstart(t *testing.T) {
 		exampleConfigPath(t),
 		filepath.Join("..", "..", "README.md"),
 		filepath.Join("..", "..", "docs", "operator.md"),
+		filepath.Join("..", "..", "docs", "operator", "installation.md"),
 	} {
 		body, err := os.ReadFile(path)
 		if err != nil {

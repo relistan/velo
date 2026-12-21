@@ -1,5 +1,10 @@
 # Interop containers (`make test-interop`)
 
+> **Note for operators:** This directory's `docker-compose.yml`, `dovecot/`, and
+> `smtpsink/` are for **automated integration and E2E testing only** (`make
+> test-interop` and `make e2e`). To deploy Velo itself in a container using
+> `deploy/Dockerfile`, follow [docs/operator/installation.md](../docs/operator/installation.md).
+
 `deploy/docker-compose.yml` starts the interop tier's dependencies (TESTING §2.3,
 SPEC §19):
 
