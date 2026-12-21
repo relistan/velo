@@ -68,9 +68,10 @@ type Config struct {
 	// instant it finished (from the injected clock) and its error. Tests use it
 	// to synchronise on a pass without sleeping; production may log from it.
 	OnSyncResult func(userID int64, at time.Time, err error)
-	// Publisher receives the hint events a successful pass produces (020,
-	// SPEC §14.3): one `counts`, one `changed`, and coarse `sync` progress during
-	// the first sync. nil publishes nothing, so worker tests need no hub.
+	// Publisher receives the hint events a pass produces (020, SPEC §14.3): one
+	// `counts`, one `changed` (also on a failed pass that committed changes, so
+	// a retry cannot hide them), and coarse `sync` progress during the first
+	// sync. nil publishes nothing, so worker tests need no hub.
 	Publisher events.Publisher
 	// Rand is the randomness source the action executor uses to mint action ids
 	// (021, TESTING §4.5) and draft compose uses to mint Message-IDs (024). nil

@@ -47,7 +47,7 @@ func (w *worker) syncPass(ctx context.Context, sess imapc.Session) error {
 // on-open body fetch (which runs on the foreground lane) while the background
 // sync is mid-pass, without the fetch waiting for the whole pass to finish
 // (SPEC §6.5, 016 §2.7). A nil checkpoint is a no-op.
-func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoint func()) error {
+func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoint func()) (err error) {
 	// Every sync command boundary yields through this hook, so pending user jobs
 	// and prefetches preempt the background pass without a second connection
 	// (velo-39k). The loop goroutine owns the worker, so the field needs no lock.
@@ -66,6 +66,29 @@ func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoin
 		baseline[f.ID] = f.HighestModSeq
 	}
 
+	tracker := newPassTracker()
+	w.passChanges = tracker
+	// Clear the tracker on every exit path, and on a failed pass publish the
+	// changes it already committed so the retry — which sees no delta — cannot
+	// swallow them (velo-6i3).
+	defer func() {
+		w.passChanges = nil
+
+		if err == nil {
+			return
+		}
+
+		// syncFolders can commit counter updates before failing; reconcile
+		// against the pre-pass snapshot so those are announced too.
+		flushCtx := context.WithoutCancel(ctx)
+
+		if folders, ferr := w.cache.Folders(flushCtx); ferr == nil {
+			tracker.markCounterChanges(before, folders)
+		}
+
+		w.publishTrackerChanges(flushCtx, tracker)
+	}()
+
 	if err := w.syncFolders(ctx, sess); err != nil {
 		return err
 	}
@@ -75,6 +98,8 @@ func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoin
 		return err
 	}
 
+	tracker.markCounterChanges(before, folders)
+
 	ordered := orderFolders(folders)
 	idx := newStoreIndex(ctx, w.cache)
 	now := w.cfg.Clock.Now()
@@ -82,13 +107,6 @@ func (w *worker) syncPassWith(ctx context.Context, sess imapc.Session, checkpoin
 	w.logSyncStart(len(ordered))
 
 	ingested := 0
-
-	tracker := newPassTracker()
-	tracker.markCounterChanges(before, folders)
-	w.passChanges = tracker
-	// Clear the tracker on every exit path, including an early ingest error, so
-	// ingestOne never writes to an abandoned pass (020, plan §2).
-	defer func() { w.passChanges = nil }()
 
 	first := !w.synced
 	if first {

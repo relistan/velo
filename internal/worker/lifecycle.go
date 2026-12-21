@@ -99,9 +99,9 @@ type worker struct {
 	// synced reports whether this worker has completed a sync pass, so `sync`
 	// progress is published only for the first one (020, plan §2). passChanges
 	// accumulates the folders and threads the current pass touched, so the
-	// worker publishes one `changed` hint on success (plan §2). syncLog holds
-	// the pass's throttled progress logging (velo-r7h). All are written only on
-	// the loop goroutine.
+	// worker publishes one `changed` hint per pass (including a failed pass's
+	// committed changes, velo-6i3). syncLog holds the pass's throttled progress
+	// logging (velo-r7h). All are written only on the loop goroutine.
 	synced      bool
 	passChanges *passTracker
 	syncLog     syncLog
