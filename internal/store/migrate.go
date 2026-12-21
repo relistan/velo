@@ -8,7 +8,7 @@ import (
 
 // schemaVersion is the version the current migrations bring the database to.
 // It is the value stored in PRAGMA user_version.
-const schemaVersion = 4
+const schemaVersion = 5
 
 // migration is one forward step: the SQL to run and the version it installs.
 type migration struct {
@@ -25,8 +25,17 @@ func migrations() []migration {
 		{version: 2, sql: schemaV2},
 		{version: 3, sql: schemaV3},
 		{version: 4, sql: schemaV4},
+		{version: 5, sql: schemaV5},
 	}
 }
+
+// schemaV5 adds the sending address to a user's settings (SPEC §5.6, §12.2). It
+// is the address mail is sent as when that differs from the IMAP login (an SES
+// or per-user relay login, a split account). It is not a secret, so it sits with
+// the other settings. Existing rows backfill to empty (send as the IMAP login).
+const schemaV5 = `
+ALTER TABLE settings ADD COLUMN sender_address TEXT NOT NULL DEFAULT '';
+`
 
 // schemaV4 adds the separate SMTP login to a session (SPEC §5.6). It sits beside
 // the sealed smtp_secret because a login is not a secret (the users table holds

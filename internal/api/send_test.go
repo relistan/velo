@@ -74,6 +74,44 @@ func TestPostSendReturnsDeadline(t *testing.T) {
 	}
 }
 
+// TestPostSendUsesSenderAddress proves the send the worker receives carries the
+// sending address from Settings as its From, which the worker uses for both the
+// From header and the SMTP MAIL FROM.
+func TestPostSendUsesSenderAddress(t *testing.T) {
+	t.Parallel()
+
+	accounts := &fakeAccounts{
+		user: store.User{
+			ID:           42,
+			Key:          store.UserKey{IMAPHost: "imap.example.test", IMAPPort: 993, Username: "ann-login"},
+			IMAPSecurity: "tls",
+		},
+		settings: store.DefaultSettings(),
+		paths:    store.NewPaths(t.TempDir()),
+	}
+	accounts.settings.SenderAddress = addrForDraftTest("ann")
+
+	workers := &fakeWorkers{exec: func(*worker.Job) worker.JobResult {
+		return worker.JobResult{Send: &worker.SendResult{SendID: "send-1", Deadline: time.Unix(1_700_000_005, 0).UTC()}}
+	}}
+	h := newTestServer(Deps{Auth: &fakeAuth{userID: 42}, Accounts: accounts, Workers: workers})
+
+	body := `{"to":[{"addr":"` + addrForDraftTest("bob") + `"}],"subject":"Hi","body":{"html":"<p>Hi</p>"}}`
+
+	rec := authedRequest(t, h, http.MethodPost, "/api/drafts/k1/send", body, mutationHeaders())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	if len(workers.jobs) != 1 || workers.jobs[0].Draft == nil {
+		t.Fatalf("submitted jobs = %+v, want one send carrying a draft", workers.jobs)
+	}
+
+	if got := workers.jobs[0].Draft.Message.From.Addr; got != addrForDraftTest("ann") {
+		t.Errorf("send From = %q, want the sending address, not the login", got)
+	}
+}
+
 // TestPostSendBehindCSRF proves a send without the CSRF pair is refused (SPEC
 // §5.3).
 func TestPostSendBehindCSRF(t *testing.T) {

@@ -390,7 +390,9 @@ func (s *server) submitDraft(
 }
 
 // draftSender builds the From address from the account and settings, refusing an
-// address that is not a mailbox (the SPA can never set it). P4.
+// address that is not a mailbox (the SPA can never set it). P4. The address is the
+// sending address from Settings when one is set, else the IMAP login: a relay such
+// as SES authorizes the identity mail is sent as, which need not be the login.
 //
 // The address is normalized to the mailbox net/mail parses back, so the domain
 // compose derives for the Message-ID is the one a receiving client sees. A
@@ -399,7 +401,12 @@ func (s *server) submitDraft(
 // from the raw From) would then mint an id with a space in it: an id the
 // validator must refuse and no client can match (024 review B4).
 func (s *server) draftSender(w http.ResponseWriter, user store.User, settings store.Settings) (compose.Address, bool) {
-	from := compose.Address{Name: settings.SenderName, Addr: strings.TrimSpace(user.Key.Username)}
+	addr := settings.SenderAddress
+	if addr == "" {
+		addr = user.Key.Username
+	}
+
+	from := compose.Address{Name: settings.SenderName, Addr: strings.TrimSpace(addr)}
 
 	parsed, err := mail.ParseAddress((&mail.Address{Name: from.Name, Address: from.Addr}).String())
 	if err != nil {
