@@ -77,6 +77,7 @@ file.
 | `limits.cache_idle_days` | `30` | Delete a user's `cache.db` after this many unused days. |
 | `limits.body_days` | `90` | Fetch and locally cache message bodies newer than this many days for instant search. |
 | `limits.body_disk_mb` | `512` | Per-user cap (MiB) on cached bodies and raw `.eml` cache; oldest bodies are evicted first while headers and threads remain. |
+| `limits.image_redirect_hops` | `2` | Extra same-scheme redirect hops the guarded image proxy may follow; `0` refuses redirects. |
 | `tls_trust.ca_file` | `""` | Path to an extra PEM CA bundle trusted alongside system roots for IMAP/SMTP servers. |
 | `[[user_migration]]` | none | Array of `{ from = "old:port", to = "new:port" }` pairs to carry user settings across an IMAP server move. |
 
@@ -116,6 +117,7 @@ environment variable. The file and environment are merged before validation;
 | `limits.cache_idle_days` | `VELO_LIMITS_CACHE_IDLE_DAYS` |
 | `limits.body_days` | `VELO_LIMITS_BODY_DAYS` |
 | `limits.body_disk_mb` | `VELO_LIMITS_BODY_DISK_MB` |
+| `limits.image_redirect_hops` | `VELO_LIMITS_IMAGE_REDIRECT_HOPS` |
 | `tls_trust.ca_file` | `VELO_TLS_TRUST_CA_FILE` |
 
 - List values (`trusted_proxies`, `allowed_hosts`, `allowed_ports`) use

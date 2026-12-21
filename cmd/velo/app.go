@@ -152,8 +152,8 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 	imgProxy := newImageProxySigner(context.Background(), st)
 
 	// The fetcher enforces the guard's address rules, the clock-driven 10 s
-	// deadline and the 10 MiB cap for /api/img (017).
-	imgFetch := imgfetch.New(conn, clock).Fetch
+	// deadline, the configured redirect budget and the 10 MiB cap for /api/img (017).
+	imgFetch := imgfetch.WithRedirectHops(conn, clock, cfg.Limits.ImageRedirectHops).Fetch
 
 	// Sign-in is the only authenticated moment today, so it is the worker's
 	// start hook (SPEC §7; 013 adds first-request start). The plaintext password

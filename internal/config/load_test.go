@@ -79,13 +79,14 @@ func TestLoadFullFile(t *testing.T) {
 			AllowPrivateNetworks: false,
 		},
 		Limits: Limits{
-			AttachmentMB:     25,
-			DraftAutosaveMB:  1,
-			SessionDays:      30,
-			SessionIdleHours: 12,
-			CacheIdleDays:    30,
-			BodyDays:         90,
-			BodyDiskMB:       512,
+			AttachmentMB:      25,
+			DraftAutosaveMB:   1,
+			SessionDays:       30,
+			SessionIdleHours:  12,
+			CacheIdleDays:     30,
+			BodyDays:          90,
+			BodyDiskMB:        512,
+			ImageRedirectHops: 2,
 		},
 		TLSTrust: TLSTrust{CAFile: ""},
 	}
@@ -126,6 +127,20 @@ func TestDecodeRejectsUnknownKeys(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "imap.hots") {
 		t.Errorf("error = %v, want it to name imap.hots", err)
+	}
+}
+
+// TestDecodeConfiguresImageRedirectHops keeps the knob reachable from TOML.
+func TestDecodeConfiguresImageRedirectHops(t *testing.T) {
+	t.Parallel()
+
+	data := "[imap]\nhost = \"i.example.com\"\n[smtp]\nhost = \"s.example.com\"\n[limits]\nimage_redirect_hops = 1\n"
+	c, err := Decode([]byte(data), "inline", nil)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if c.Limits.ImageRedirectHops != 1 {
+		t.Errorf("limits.image_redirect_hops = %d, want 1", c.Limits.ImageRedirectHops)
 	}
 }
 
@@ -399,6 +414,12 @@ func TestEnvOverrides(t *testing.T) {
 			t.Helper()
 			if c.Limits.BodyDiskMB != 1024 {
 				t.Errorf("body_disk_mb = %d", c.Limits.BodyDiskMB)
+			}
+		}},
+		{"limits_image_redirect_hops", map[string]string{"VELO_LIMITS_IMAGE_REDIRECT_HOPS": "1"}, func(t *testing.T, c *Config) {
+			t.Helper()
+			if c.Limits.ImageRedirectHops != 1 {
+				t.Errorf("image_redirect_hops = %d", c.Limits.ImageRedirectHops)
 			}
 		}},
 		{"tls_trust_ca", map[string]string{"VELO_TLS_TRUST_CA_FILE": "/etc/ca.pem"}, func(t *testing.T, c *Config) {

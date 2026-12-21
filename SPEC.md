@@ -181,6 +181,7 @@ session_idle_hours  = 12                   # browser-session lifetime, sliding
 cache_idle_days     = 30                   # cache deleted after this long unused
 body_days           = 90                   # bodies fetched for search within this window
 body_disk_mb        = 512                  # cap on cached bodies and raw messages
+image_redirect_hops = 2                    # extra image redirects followed; 0 disables them
 
 [tls_trust]
 ca_file = ""                               # extra CA bundle for mail servers
@@ -1057,10 +1058,14 @@ breaks kept).
 - The proxy fetches with the network guard's address rules (§6.3) —
   one resolve, dial the vetted address, refuse anything non-global — but
   not its port list: it only ever fetches `http` and `https` URLs, so
-  the ports are 80 and 443 by construction. `GET` only, no cookies or
-  referrer, a 10 s timeout and a 10 MiB limit. It returns only
-  responses whose sniffed type is an image, with `Content-Security-Policy:
-  default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`.
+  the ports are 80 and 443 by construction. It follows at most
+  `limits.image_redirect_hops` extra redirects, never changes the
+  scheme, and sends every redirect hop back through the same guarded
+  dial. Zero disables redirects; the default is two extra hops.
+  `GET` only, no cookies or referrer, a 10 s timeout and a 10 MiB
+  limit. It returns only responses whose sniffed type is an image, with
+  `Content-Security-Policy: default-src 'none'; sandbox` and
+  `X-Content-Type-Options: nosniff`.
 
 ### 13.4 Isolation in the page
 

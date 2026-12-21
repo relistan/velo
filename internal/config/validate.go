@@ -8,6 +8,10 @@ import (
 	"strings"
 )
 
+// maxImageRedirectHops caps the redirect budget: enough for CDN chains, not
+// enough to turn the proxy into an open relay.
+const maxImageRedirectHops = 10
+
 // Validate reports every problem at once (never just the first). It does not
 // mutate the Config; non-fatal warnings are recomputed by Warnings().
 func (c Config) Validate() error {
@@ -19,6 +23,7 @@ func (c Config) Validate() error {
 	errs = append(errs, c.validateTLS())
 	errs = append(errs, c.validateServers())
 	errs = append(errs, c.validateLimits())
+	errs = append(errs, c.validateImageRedirectHops())
 	errs = append(errs, c.validateTrustedProxies())
 	errs = append(errs, c.validateCustomServers())
 	errs = append(errs, c.validateMigration())
@@ -202,6 +207,17 @@ func (c Config) validateLimits() error {
 	}
 
 	return joinValidationErrors(errs)
+}
+
+func (c Config) validateImageRedirectHops() error {
+	switch {
+	case c.Limits.ImageRedirectHops < 0:
+		return fmt.Errorf("limits.image_redirect_hops: must not be negative")
+	case c.Limits.ImageRedirectHops > maxImageRedirectHops:
+		return fmt.Errorf("limits.image_redirect_hops: must not exceed %d", maxImageRedirectHops)
+	}
+
+	return nil
 }
 
 func (c Config) validateTrustedProxies() error {
