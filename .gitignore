@@ -33,6 +33,9 @@ deploy/.accounts/
 /velo.toml
 /data/
 
+# Generated 100k-message fixture cached by CI (TESTING.md §6.3).
+/.perf-cache/
+
 # Temporary screenshot harness copies.
 /web/preview.html
 /web/src/preview.tsx
