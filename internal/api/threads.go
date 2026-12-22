@@ -255,13 +255,14 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 		}
 
 		resp := threadsResponse{Total: page.Total, Items: items}
+		var launchSearch func()
 		if searchQuery != nil {
-			resp.Searching = s.submitSearchPass(user, sess, searchQuery)
+			resp.Searching, launchSearch = s.submitSearchPass(user, sess, searchQuery)
 			resp.Query = searchQuery.Input()
 		}
 
 		s.schedulePrefetch(user, sess, prefetchIDs(threadRefs(page.Items)))
-		writeJSON(w, s.apiLogger(), http.StatusOK, resp)
+		s.answerThreads(w, resp, launchSearch)
 
 		return
 	}
@@ -282,13 +283,26 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := threadsResponse{Total: pageMsgs.Total, Items: items}
+	var launchSearch func()
 	if searchQuery != nil {
-		resp.Searching = s.submitSearchPass(user, sess, searchQuery)
+		resp.Searching, launchSearch = s.submitSearchPass(user, sess, searchQuery)
 		resp.Query = searchQuery.Input()
 	}
 
 	s.schedulePrefetch(user, sess, prefetchIDs(refs))
+	s.answerThreads(w, resp, launchSearch)
+}
+
+// answerThreads writes the list answer and then starts any server search pass.
+// Flushing the JSON before submitting the job matters: a fast pass can publish
+// `search_more` immediately, and the SPA must see the `searching` answer first
+// or the notice is cleared before it is ever raised (029, 030).
+func (s *server) answerThreads(w http.ResponseWriter, resp threadsResponse, launchSearch func()) {
 	writeJSON(w, s.apiLogger(), http.StatusOK, resp)
+	if launchSearch != nil {
+		_ = http.NewResponseController(w).Flush()
+		launchSearch()
+	}
 }
 
 // prefetchPageLimit is one first page worth of messages the API asks the

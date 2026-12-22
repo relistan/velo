@@ -555,6 +555,57 @@ describe("shell events", () => {
     store.dispose();
   });
 
+  it("refreshes the visible list when the first sync finishes with folders already loaded", async () => {
+    // The folder read can win while the initial thread read raced ingest and
+    // answered empty. The first-sync `done` frame must still refresh the list,
+    // or the empty state persists with no `role="grid"` ever rendered (037).
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", { total: 0, items: [] });
+    const nav = new FakeNavigation("/inbox");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    expect(store.folders.value?.folders).toHaveLength(2);
+    expect(store.listState.value.kind).toBe("ready");
+    const before = threadCalls(api);
+
+    api.onThreads("inbox", page(1, "arrived"));
+    events.last()?.push("sync", { phase: "done", done: 4, total: 4 });
+    await flush();
+
+    expect(threadCalls(api)).toBe(before + 1);
+    const state = store.listState.value;
+    expect(state.kind === "ready" && state.response.items[0]?.subject).toBe("arrived");
+    store.dispose();
+  });
+
+  it("refetches the visible list when the first sync finishes while it is still syncing", async () => {
+    const api = new FakeApi().onFolders(folders);
+    let calls = 0;
+    api.threads = async () => {
+      calls++;
+      if (calls === 1) {
+        throw { status: 503, code: "syncing", message: "Getting mail ready" };
+      }
+
+      return page(1, "ready");
+    };
+    const nav = new FakeNavigation("/inbox");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    expect(store.listState.value.kind).toBe("syncing");
+
+    events.last()?.push("sync", { phase: "done", done: 4, total: 4 });
+    await flush();
+
+    expect(calls).toBe(2);
+    const state = store.listState.value;
+    expect(state.kind === "ready" && state.response.items[0]?.subject).toBe("ready");
+    store.dispose();
+  });
+
   it("collapses to sign-in on signed_out and closes the stream", async () => {
     let signedOut = 0;
     const api = new FakeApi().onFolders(folders).onThreads("inbox", page(1, "x"));

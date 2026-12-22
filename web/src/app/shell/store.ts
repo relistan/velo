@@ -1356,11 +1356,11 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         if (payload.phase === "done") {
           syncProgress.value = null;
           // The first sign-in read can race the worker's initial sync: the
-          // folder tree comes back empty and the list answers total 0, and a
-          // later `changed` hint cannot match an empty tree. Once the first
-          // sync finishes, reload the tree and the visible page so the mail
-          // appears without a manual refresh (037, SPEC §8.1).
-          void recoverFromEmptyFirstSync();
+          // folder tree can come back empty, or populate while the list answers
+          // empty or syncing. Once the first sync finishes, reload the tree and
+          // the visible page so the mail appears without a manual refresh (037,
+          // SPEC §8.1).
+          void reconcileFirstSync();
         } else {
           syncProgress.value = {
             phase: payload.phase,
@@ -1459,21 +1459,31 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
   };
 
-  // recoverFromEmptyFirstSync repairs the sign-in/first-sync race by reloading
-  // the folder tree and refetching the visible page. It only acts while the tree
-  // is empty, so a later event on a healthy tree is handled by the normal path.
-  const recoverFromEmptyFirstSync = async (): Promise<void> => {
-    if (folders.value === null || folders.value.folders.length > 0) {
+  // reconcileFirstSync reloads the folder tree and the visible page after the
+  // first sync finishes. Either the tree or the list can have raced the worker,
+  // so re-reading both converges without waiting for another event.
+  const reconcileFirstSync = async (): Promise<void> => {
+    if (signedOutState) {
       return;
     }
 
     await reloadFolders();
 
-    if (route.value.view === "settings") {
+    if (signedOutState || route.value.view === "settings") {
       return;
     }
 
     await refresh();
+  };
+
+  // recoverFromEmptyFirstSync repairs a changed hint that arrived while the
+  // folder tree was still empty: an empty tree cannot match a folder id.
+  const recoverFromEmptyFirstSync = async (): Promise<void> => {
+    if (folders.value === null || folders.value.folders.length > 0) {
+      return;
+    }
+
+    await reconcileFirstSync();
   };
 
   // reconcileAfterStreamOpen closes the gap between the first HTTP reads and
@@ -1485,12 +1495,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       return;
     }
 
-    await reloadFolders();
-    if (signedOutState || route.value.view === "settings") {
-      return;
-    }
-
-    await refresh();
+    await reconcileFirstSync();
   };
 
   let startSettled = false;

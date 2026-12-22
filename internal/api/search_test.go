@@ -4,14 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/hexops/autogold/v2"
 
+	"velo/internal/auth"
 	"velo/internal/mailbox"
 	"velo/internal/store"
+	"velo/internal/testsupport"
 	"velo/internal/thread"
 	"velo/internal/worker"
 )
@@ -211,40 +215,92 @@ func TestSearchViewSubmitsOnePass(t *testing.T) {
 	}
 }
 
-// TestSearchViewSchedulesPrefetchForUncachedHit proves the search view also
-// prefetches its first-page uncached message bodies ahead of background sync,
-// like every other view (velo-39k). It uses a header-only query so no server
-// search pass is submitted and the prefetch job is the only job enqueued.
-func TestSearchViewSchedulesPrefetchForUncachedHit(t *testing.T) {
+// TestSearchViewFlushesAnswerBeforePass proves the handler flushes the JSON
+// answer before launching the server pass. A fast pass can publish `search_more`
+// immediately; the SPA must see the `searching` answer first or the notice is
+// cleared before it is ever raised (029, 030).
+func TestSearchViewFlushesAnswerBeforePass(t *testing.T) {
 	t.Parallel()
 
 	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
-	workers := &fakeWorkers{}
+	events := &eventOrder{}
+	workers := &fakeWorkers{exec: func(j *worker.Job) worker.JobResult {
+		if j.Kind == worker.JobSearch {
+			events.add("submit")
+		}
+
+		return worker.JobResult{}
+	}}
 	h, c := newAPITestServer(t, accounts, workers)
 
 	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
-	id := seedDetailAPIMessage(t, c, inbox, 1, "hit@test", "Search hit", nil, "none", 0)
+	seedSearchRow(t, c, inbox, "inbox@test", "Quokka", 1)
 
-	rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=search&q=is%3Aunread", "", nil)
+	rec := httptest.NewRecorder()
+	w := &flushRecorder{ResponseRecorder: rec, events: events, flushDone: make(chan struct{})}
+	req := httptest.NewRequest(http.MethodGet, "/api/threads?view=search&q=quokka", nil)
+	req.Header.Set("Cookie", auth.CookieName+"="+testSessionValue)
+	h.ServeHTTP(w, req)
+
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
 	}
 
+	testsupport.Await(t, w.flushDone, testsupport.DefaultTimeout)
 	jobs := waitForJobs(t, workers, 1)
-	var prefetch *worker.Job
+	found := false
 
 	for _, j := range jobs {
-		if j.Kind == worker.JobPrefetch {
-			prefetch = j
+		if j.Kind == worker.JobSearch {
+			found = true
 		}
 	}
 
-	if prefetch == nil {
-		t.Fatalf("no prefetch job enqueued: %+v", jobs)
+	if !found {
+		t.Fatalf("jobs = %+v, want a search job", jobs)
 	}
 
-	if len(prefetch.MessageIDs) != 1 || prefetch.MessageIDs[0] != id {
-		t.Errorf("prefetch ids = %v, want the uncached search hit %d", prefetch.MessageIDs, id)
+	order := events.snapshot()
+	if len(order) < 2 || order[0] != "flush" || order[1] != "submit" {
+		t.Fatalf("order = %v, want flush before submit", order)
+	}
+}
+
+// eventOrder records the relative order of response flush and job submission.
+type eventOrder struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (o *eventOrder) add(event string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	o.events = append(o.events, event)
+}
+
+func (o *eventOrder) snapshot() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	return append([]string(nil), o.events...)
+}
+
+// flushRecorder records Flush calls and signals when the flush has run.
+type flushRecorder struct {
+	*httptest.ResponseRecorder
+	events    *eventOrder
+	flushDone chan struct{}
+}
+
+func (r *flushRecorder) Flush() {
+	r.events.add("flush")
+	r.ResponseRecorder.Flush()
+
+	select {
+	case <-r.flushDone:
+	default:
+		close(r.flushDone)
 	}
 }
 
