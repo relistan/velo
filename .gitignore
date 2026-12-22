@@ -1,11 +1,3 @@
-# Roadmap pipeline transient state (run-maintained)
-.roadmap/state.json
-.roadmap/STATUS.md
-.roadmap/items/
-.silkroad/runs/
-.silkroad-fork-*/
-.silkroad-fork-*.*
-
 # Build output
 /bin/
 *.test
@@ -41,27 +33,11 @@ deploy/.accounts/
 /velo.toml
 /data/
 
-# Meadow pipeline run state and screenshots.
-/.meadow/state.json
-/.meadow/STATUS.md
-/.meadow/items/
-/.meadow/shots/
-# The pipeline graph and config are local tooling; product commits stage
-# web/, docs/, agent/ and .meadow/ only (see .meadow/commit.sh).
-/implement-meadow.dot
-/implement-meadow.config.md
 # Temporary screenshot harness copies.
 /web/preview.html
 /web/src/preview.tsx
 /web/vite.preview.config.ts
 /.meadow/base
 
-# Backlog pipeline run state. The graph and config are local tooling; product
-# commits stage the product paths and .backlog/ only (see .backlog/commit.sh).
-/.backlog/state.json
-/.backlog/STATUS.md
-/.backlog/items/
-/.backlog/base
-/.backlog/FINAL_REVIEW.md
-/fix-backlog.dot
-/fix-backlog.config.md
+# Agent plans and docs
+/agent
