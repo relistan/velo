@@ -64,8 +64,6 @@ jobs:
     name: Integration tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      VELO_ALLOW_TEST_EXIT_2: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -79,8 +77,6 @@ jobs:
     name: Interop tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      VELO_ALLOW_TEST_EXIT_2: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -94,8 +90,6 @@ jobs:
     name: End-to-end tests
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      VELO_ALLOW_TEST_EXIT_2: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

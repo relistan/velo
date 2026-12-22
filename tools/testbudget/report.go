@@ -39,6 +39,7 @@ type testResult struct {
 type aggregate struct {
 	results     []testResult
 	failures    []string
+	pkgFailures []string
 	pkgElapsed  map[string]time.Duration
 	buildFails  []string
 	buildOutput strings.Builder
@@ -86,10 +87,22 @@ func (a *aggregate) add(ev testEvent) {
 			if ev.Action == "fail" {
 				a.failures = append(a.failures, ev.Package+"/"+ev.Test)
 			}
-		} else if ev.Elapsed > 0 {
-			a.pkgElapsed[ev.Package] += time.Duration(ev.Elapsed * float64(time.Second))
+		} else {
+			if ev.Action == "fail" && ev.Package != "" {
+				a.pkgFailures = append(a.pkgFailures, ev.Package)
+			}
+			if ev.Elapsed > 0 {
+				a.pkgElapsed[ev.Package] += time.Duration(ev.Elapsed * float64(time.Second))
+			}
 		}
 	}
+}
+
+// failed reports whether any test or package failed. Package-level failures
+// arrive without a per-test fail event for timeouts, panics outside a test,
+// and TestMain errors, so both signals must be considered.
+func (a *aggregate) failed() bool {
+	return len(a.failures) > 0 || len(a.pkgFailures) > 0
 }
 
 // tierTotal is the wall span of the run (last event time minus first), or the

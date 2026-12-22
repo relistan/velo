@@ -7,12 +7,19 @@ import (
 	"strings"
 )
 
+// Exit codes are an explicit outcome contract with the Makefile: a real
+// failure must never be confused with a performance failure, so CI can allow
+// only the latter. Exit code 2 means a speed budget was exceeded; it never
+// means a test or build failed.
+const (
+	exitGreen     = 0
+	exitTestFail  = 1 // failed test or build failure
+	exitBudget    = 2 // per-test or whole-tier speed budget exceeded
+	exitNoResults = 3 // no test events at all (wrong command, empty stream, timeout)
+)
+
 // run reads the `go test -json` stream from stdin line by line, writes its
 // report to out and diagnostics to errOut, and returns the process exit code.
-//
-// Exit codes: 0 green; 1 a slow test, over-budget tier, failed test or build
-// failure; 2 no test events at all (wrong command, empty stream, or go test
-// killed by its own -timeout).
 func run(stdin io.Reader, out, errOut io.Writer, opts Options) int {
 	if opts.Top <= 0 {
 		opts.Top = 10
@@ -49,13 +56,19 @@ func run(stdin io.Reader, out, errOut io.Writer, opts Options) int {
 			printf(out, "build failed in %s\n", pkg)
 		}
 
-		return 1
+		return exitTestFail
 	}
 
 	if !agg.sawEvent || len(agg.results) == 0 {
+		if agg.failed() {
+			reportFailures(out, agg)
+
+			return exitTestFail
+		}
+
 		println(out, "testbudget: no test events seen (wrong command, empty stream, or go test timed out)")
 
-		return 2
+		return exitNoResults
 	}
 
 	total := agg.tierTotal()
@@ -74,15 +87,23 @@ func run(stdin io.Reader, out, errOut io.Writer, opts Options) int {
 		}
 	}
 
+	reportFailures(out, agg)
+
+	switch {
+	case agg.failed():
+		return exitTestFail
+	case overBudget || overFail:
+		return exitBudget
+	default:
+		return exitGreen
+	}
+}
+
+func reportFailures(out io.Writer, agg *aggregate) {
 	if len(agg.failures) > 0 {
 		printf(out, "failing tests: %s\n", strings.Join(agg.failures, ", "))
-
-		return 1
 	}
-
-	if overBudget || overFail {
-		return 1
+	if len(agg.pkgFailures) > 0 {
+		printf(out, "failing packages: %s\n", strings.Join(agg.pkgFailures, ", "))
 	}
-
-	return 0
 }

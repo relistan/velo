@@ -10,10 +10,14 @@ SHELL := /bin/bash
 GO ?= go
 NPM ?= npm
 
-# CI opts in to tolerating exit code 2 from test commands. Normalize only the
-# captured test status, never make's own failure status, so real test, build,
-# and setup failures still fail CI.
-allow_exit_2_in_ci = if [ "$$rc" -eq 2 ] && [ "$${VELO_ALLOW_TEST_EXIT_2:-}" = "1" ]; then echo "$(1): allowing test command exit code 2 in CI" >&2; rc=0; fi
+# Test commands follow one outcome contract: exit 0 means green, exit 1 a real
+# test, build, or setup failure, and exit 2 a performance-budget-only breach.
+# CI may allow only a classified budget exit 2. Only targets with a budget
+# classifier call this helper; in the other tiers an unexpected exit 2 is a
+# real failure. `make` itself exits 2 for every failed recipe, so normalize the
+# captured test status inside each recipe rather than wrapping `make` in the
+# workflow.
+allow_budget_exit_in_ci = if [ "$$rc" -eq 2 ] && [ "$${VELO_ALLOW_TEST_EXIT_2:-}" = "1" ]; then echo "$(1): allowing performance budget failure (exit 2) in CI" >&2; rc=0; fi
 
 .PHONY: help test test-go test-web test-integration test-interop test-perf \
 	test-all lint fmt web build dev docker e2e clean
@@ -46,9 +50,11 @@ test-go:
 	$(GO) build -o bin/testbudget ./tools/testbudget
 	@$(GO) test -race -shuffle=on -timeout 90s -json ./... | ./bin/testbudget -budget 60s; \
 		statuses=("$${PIPESTATUS[@]}"); \
-		rc=$${statuses[0]}; \
-		if [ "$$rc" -eq 0 ]; then rc=$${statuses[1]}; fi; \
-		$(call allow_exit_2_in_ci,test-go); \
+		go_rc=$${statuses[0]}; \
+		budget_rc=$${statuses[1]}; \
+		if [ "$$go_rc" -ne 0 ]; then exit $$go_rc; fi; \
+		rc=$$budget_rc; \
+		$(call allow_budget_exit_in_ci,test-go); \
 		exit $$rc
 
 ## test-web runs the web unit tests, or skips cleanly until they exist.
@@ -60,9 +66,17 @@ test-web:
 		if [ ! -d web/node_modules ]; then \
 			( cd web && $(NPM) ci ); \
 		fi; \
+		marker=$$(mktemp "$${TMPDIR:-/tmp}/velo-web-budget.XXXXXX") || exit 1; \
+		trap 'rm -f "$$marker"' EXIT; \
 		rc=0; \
-		( cd web && $(NPM) test ) || rc=$$?; \
-		$(call allow_exit_2_in_ci,test-web); \
+		( cd web && VELO_WEB_BUDGET_FILE="$$marker" $(NPM) test ) || rc=$$?; \
+		if [ "$$rc" -ne 0 ] && { [ "$$rc" -ne 2 ] || [ ! -s "$$marker" ]; }; then exit $$rc; fi; \
+		if [ -s "$$marker" ]; then \
+			echo "make test-web: performance budget exceeded:" >&2; \
+			cat "$$marker" >&2; \
+			rc=2; \
+		fi; \
+		$(call allow_budget_exit_in_ci,test-web); \
 		exit $$rc; \
 	else \
 		echo "make test-web: skipped, web/package.json does not exist yet" >&2; \
@@ -73,7 +87,6 @@ test-integration:
 	@if compgen -G "test/integration/*.go" > /dev/null; then \
 		rc=0; \
 		$(GO) test -race -shuffle=on -tags integration ./test/integration/... || rc=$$?; \
-		$(call allow_exit_2_in_ci,test-integration); \
 		exit $$rc; \
 	else \
 		echo "make test-integration: skipped, test/integration/ has no Go files yet" >&2; \
@@ -112,18 +125,26 @@ test-interop:
 	@set -o pipefail; rc=0; \
 		$(INTEROP_ENV) $(GO) test -race -shuffle=on -tags interop ./test/interop/... || rc=$$?; \
 		$(COMPOSE) -f $(COMPOSE_FILE) down -v; \
-		$(call allow_exit_2_in_ci,test-interop); \
 		exit $$rc
 
 ## test-perf measures the SPEC §15.10 budgets against the generated 100k
 ## mailbox (TESTING §2.5, §6.3). VELO_PERF_DIR caches the fixture across runs;
-## VELO_PERF_ENFORCE=1 (the dedicated runner) turns budget breaches into
-## failures, while a developer run records the figures and passes.
+## VELO_PERF_ENFORCE=1 (the dedicated runner) turns budget breaches into exit 2,
+## while a developer run records the figures and passes. Real test and build
+## failures still exit 1.
 test-perf:
 	@if compgen -G "test/perf/*.go" > /dev/null; then \
+		marker=$$(mktemp "$${TMPDIR:-/tmp}/velo-perf-budget.XXXXXX") || exit 1; \
+		trap 'rm -f "$$marker"' EXIT; \
 		rc=0; \
-		$(GO) test -tags perf -timeout 15m ./test/perf/... || rc=$$?; \
-		$(call allow_exit_2_in_ci,test-perf); \
+		VELO_PERF_BUDGET_FILE="$$marker" $(GO) test -tags perf -timeout 15m ./test/perf/... || rc=$$?; \
+		if [ "$$rc" -ne 0 ]; then exit $$rc; fi; \
+		if [ -s "$$marker" ]; then \
+			echo "make test-perf: performance budget exceeded:" >&2; \
+			cat "$$marker" >&2; \
+			rc=2; \
+		fi; \
+		$(call allow_budget_exit_in_ci,test-perf); \
 		exit $$rc; \
 	else \
 		echo "make test-perf: skipped, test/perf/ has no Go files yet" >&2; \
@@ -220,7 +241,6 @@ e2e:
 	echo "==> running Playwright"; \
 	rc=0; \
 	timeout $(E2E_CLAMP) sh -c 'cd e2e && npx playwright test' || rc=$$?; \
-	$(call allow_exit_2_in_ci,e2e); \
 	exit $$rc
 
 ## clean removes build output (the web/dist/* glob spares the committed .gitkeep).

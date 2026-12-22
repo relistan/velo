@@ -1,8 +1,9 @@
 // Command testbudget reads a `go test -json` stream on stdin and enforces the
 // unit-tier speed budgets from TESTING.md §11.3: it reports the tier total, the
-// slowest tests, flags tests over the slow threshold, and fails the run when a
-// test exceeds the per-test failure threshold, the tier exceeds its budget, a
-// test failed, or the build failed.
+// slowest tests, and flags tests over the slow threshold.
+//
+// Exit codes: 0 green; 1 a failed test, package failure, or build failure; 2 a
+// per-test or whole-tier speed-budget breach; 3 no test events seen.
 package main
 
 import (
