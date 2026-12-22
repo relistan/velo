@@ -118,6 +118,7 @@ const defaultSession: SessionResponse = {
   },
   smtpCredentialsSet: false,
   smtpPasswordSet: false,
+  smtpRoaming: false,
 };
 
 /** FakeApi is a scriptable, call-recording ApiClient. */
