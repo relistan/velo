@@ -39,15 +39,15 @@ func scriptedBodyServer(t *testing.T, bodystructure string) net.Conn {
 
 			switch {
 			case strings.Contains(up, "LOGIN"):
-				fmt.Fprintf(serverConn, "%s OK\r\n", tag)
+				_, _ = fmt.Fprintf(serverConn, "%s OK\r\n", tag)
 			case strings.Contains(up, "CAPABILITY"):
-				fmt.Fprintf(serverConn, "* CAPABILITY IMAP4rev1\r\n%s OK\r\n", tag)
+				_, _ = fmt.Fprintf(serverConn, "* CAPABILITY IMAP4rev1\r\n%s OK\r\n", tag)
 			case strings.Contains(up, "SELECT"):
-				fmt.Fprintf(serverConn, "* 1 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n%s OK\r\n", tag)
+				_, _ = fmt.Fprintf(serverConn, "* 1 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n%s OK\r\n", tag)
 			case strings.Contains(up, "FETCH"):
-				fmt.Fprintf(serverConn, "* 1 FETCH (UID 1 BODYSTRUCTURE %s)\r\n%s OK\r\n", bodystructure, tag)
+				_, _ = fmt.Fprintf(serverConn, "* 1 FETCH (UID 1 BODYSTRUCTURE %s)\r\n%s OK\r\n", bodystructure, tag)
 			default:
-				fmt.Fprintf(serverConn, "%s OK\r\n", tag)
+				_, _ = fmt.Fprintf(serverConn, "%s OK\r\n", tag)
 			}
 		}
 	}()

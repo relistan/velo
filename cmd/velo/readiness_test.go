@@ -7,13 +7,15 @@ import (
 )
 
 func TestClaimReadinessIgnoresClosedDescriptor(t *testing.T) {
+	t.Parallel()
+
 	// A descriptor number nothing has open: no pipe was passed.
 	if got := claimReadiness(900); got != nil {
 		t.Fatalf("claimReadiness(900) = %v, want nil", got)
 	}
 }
 
-func TestClaimReadinessDoesNotCloseARejectedDescriptor(t *testing.T) {
+func TestClaimReadinessDoesNotCloseARejectedDescriptor(t *testing.T) { //nolint:paralleltest // descriptor number must stay unused until claimed
 	// Claim a number that is closed, then let that number become a real file.
 	// The rejected claim must not close it when the claim is collected.
 	r, w, err := os.Pipe()
@@ -43,6 +45,8 @@ func TestClaimReadinessDoesNotCloseARejectedDescriptor(t *testing.T) {
 }
 
 func TestAnnounceToWritesTheListenAddress(t *testing.T) {
+	t.Parallel()
+
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -63,5 +67,7 @@ func TestAnnounceToWritesTheListenAddress(t *testing.T) {
 }
 
 func TestAnnounceToWithoutAPipeIsANoOp(t *testing.T) {
+	t.Parallel()
+
 	announceTo(nil, "127.0.0.1:8080", false)
 }

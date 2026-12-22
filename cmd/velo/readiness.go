@@ -21,12 +21,12 @@ const readinessFD = 3
 // opens any file of its own: descriptor 3 is the next free number, so asking
 // later would find the database or a socket there instead of a pipe, and writing
 // to or closing it would corrupt that file (the bug this guards against).
-var readinessPipe = claimReadiness(readinessFD)
+var readinessPipe = claimReadiness(readinessFD) //nolint:gochecknoglobals // claimed once during package initialisation before any file opens
 
 // notReadiness keeps every file claimReadiness rejected reachable. os.NewFile
 // closes its descriptor when the *os.File is collected, and a rejected number
 // can by then belong to something else.
-var notReadiness []*os.File
+var notReadiness []*os.File //nolint:gochecknoglobals // prevents rejected descriptors from being closed by os.File finalizers
 
 // claimReadiness returns fd as a file when it is open, and nil when nobody
 // passed one.
