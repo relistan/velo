@@ -1,0 +1,46 @@
+name: Performance
+
+# TESTING.md §2.6: the perf tier runs nightly and on demand before a release,
+# against the cached generated 100k-message mailbox (TESTING §6.3).
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  perf:
+    name: Performance tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VELO_PERF_ENFORCE: "1"
+      VELO_PERF_DIR: ${{ github.workspace }}/.perf-cache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Cache generated mailbox
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.perf-cache
+          key: velo-perf-${{ runner.os }}-${{ hashFiles('test/perf/generator_test.go') }}
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+      - name: Run perf tier
+        run: make test-perf
