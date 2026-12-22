@@ -44,7 +44,12 @@ type roamingChain struct {
 func newRoamingChain(t *testing.T) *roamingChain {
 	t.Helper()
 
-	st, err := store.Open(context.Background(), t.TempDir(), nil)
+	dataDir := t.TempDir()
+	if err := store.SeedVelo(context.Background(), dataDir); err != nil {
+		t.Fatalf("SeedVelo: %v", err)
+	}
+
+	st, err := store.Open(context.Background(), dataDir, nil)
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}

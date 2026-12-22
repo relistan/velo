@@ -30,7 +30,12 @@ func newRoamingHarness(t *testing.T) *roamingHarness {
 	h := newHarness(t)
 	handler := testsupport.NewRecordingHandler()
 
-	st, err := store.Open(context.Background(), t.TempDir(), slog.New(handler))
+	dataDir := t.TempDir()
+	if err := store.SeedVelo(context.Background(), dataDir); err != nil {
+		t.Fatalf("SeedVelo: %v", err)
+	}
+
+	st, err := store.Open(context.Background(), dataDir, slog.New(handler))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}

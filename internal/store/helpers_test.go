@@ -14,7 +14,12 @@ import (
 func openTestStore(t *testing.T) *Velo {
 	t.Helper()
 
-	v, err := Open(context.Background(), t.TempDir(), nil)
+	dataDir := t.TempDir()
+	if err := SeedVelo(context.Background(), dataDir); err != nil {
+		t.Fatalf("SeedVelo: %v", err)
+	}
+
+	v, err := Open(context.Background(), dataDir, nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

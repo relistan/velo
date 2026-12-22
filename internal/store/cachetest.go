@@ -22,6 +22,8 @@ type cacheTemplate struct {
 	err  error
 }
 
+var veloTemplate cacheTemplate //nolint:gochecknoglobals // one migrated velo.db per test process, built once by sync.Once
+
 var seedTemplate cacheTemplate //nolint:gochecknoglobals // one prepared schema per test process, built once by sync.Once
 
 // SeedCache copies the prepared, current-schema cache.db into paths for h, so a
@@ -94,4 +96,64 @@ func buildCacheTemplate(ctx context.Context) (string, error) {
 	}
 
 	return paths.UserDir(h), nil
+}
+
+// SeedVelo copies a prepared, fully migrated velo.db into dataDir, so the test's
+// following Open finds the schema current and skips every migration step. Like
+// SeedCache it is a test-facing helper; no production path calls it, and each
+// caller seeds its own directory.
+func SeedVelo(ctx context.Context, dataDir string) error {
+	veloTemplate.once.Do(func() {
+		veloTemplate.dir, veloTemplate.err = buildVeloTemplate(ctx)
+	})
+
+	if veloTemplate.err != nil {
+		return veloTemplate.err
+	}
+
+	paths := NewPaths(dataDir)
+
+	if err := paths.ensureBase(); err != nil {
+		return err
+	}
+
+	src, err := os.Open(NewPaths(veloTemplate.dir).VeloDB())
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = src.Close() }()
+
+	dst, err := os.OpenFile(paths.VeloDB(), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+
+		return err
+	}
+
+	return dst.Close()
+}
+
+// buildVeloTemplate runs the real Open against a temporary data directory, then
+// closes it so the WAL is checkpointed into velo.db, and returns the directory.
+func buildVeloTemplate(ctx context.Context) (string, error) {
+	dir, err := os.MkdirTemp("", "velo-db-template-")
+	if err != nil {
+		return "", err
+	}
+
+	v, err := Open(ctx, dir, nil)
+	if err != nil {
+		return "", err
+	}
+
+	if err := v.Close(); err != nil {
+		return "", err
+	}
+
+	return dir, nil
 }

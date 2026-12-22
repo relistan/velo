@@ -15,7 +15,12 @@ func TestOperationsOnClosedStore(t *testing.T) {
 
 	ctx := context.Background()
 
-	v, err := Open(ctx, t.TempDir(), nil)
+	dataDir := t.TempDir()
+	if err := SeedVelo(ctx, dataDir); err != nil {
+		t.Fatalf("SeedVelo: %v", err)
+	}
+
+	v, err := Open(ctx, dataDir, nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

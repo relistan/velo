@@ -220,7 +220,12 @@ func TestAuthFailureEndsSessionsOnce(t *testing.T) {
 
 	ctx := context.Background()
 
-	st, err := store.Open(ctx, t.TempDir(), nil)
+	dataDir := t.TempDir()
+	if err := store.SeedVelo(ctx, dataDir); err != nil {
+		t.Fatalf("SeedVelo: %v", err)
+	}
+
+	st, err := store.Open(ctx, dataDir, nil)
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}

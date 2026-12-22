@@ -68,7 +68,12 @@ func newHarnessLimits(t *testing.T, cfg Config, caps imapc.Capabilities, limits 
 	handler := testsupport.NewRecordingHandler()
 	logger := slog.New(handler)
 
-	v, err := store.Open(context.Background(), t.TempDir(), logger)
+	dataDir := t.TempDir()
+	if err := store.SeedVelo(context.Background(), dataDir); err != nil {
+		t.Fatalf("SeedVelo: %v", err)
+	}
+
+	v, err := store.Open(context.Background(), dataDir, logger)
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
