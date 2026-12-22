@@ -3,16 +3,16 @@ Contributing
 
 *First: Your contributions are welcome!*
 
-I may, or may not accept your contribution. It's not personal. This project is
-primarily for my own use and if your desired direction departs too far from
-what I can maintain, or interferes with how I'd like to use it, I may not
-accept the contribution. But it _is_ appreciated. Thank you!
+I may, or may not, however, accept your contribution. It's not personal. This
+project is primarily for my own use and if your desired direction departs too
+far from what I can maintain, or interferes with how I'd like to use it, I may
+not accept the contribution. But it _is_ appreciated. Thank you!
 
 But there are some rules
 ------------------------
 
 This software has been built entirely by myself up to the time of release. This
-bas been done through an automated software delivery platform. That platform is
+has been done through an automated software delivery platform. That platform is
 well tuned and able to operate cleanly on this software. As a result, the vast
 preference of this maintainer is for you NOT to open pull requests. Instead,
 please file GitHub Issues with well-researched and clearly written explanations
