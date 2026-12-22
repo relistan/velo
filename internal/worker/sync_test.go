@@ -2,6 +2,8 @@ package worker
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -283,6 +285,65 @@ func (s *flakyStatusSession) Status(ctx context.Context, name string) (imapc.Sta
 	}
 
 	return s.Session.Status(ctx, name)
+}
+
+// TestSyncFlushesPendingUpdatesBeforeStatus proves the pass issues a NOOP before
+// the first STATUS, so a connection holding a selected folder cannot read the
+// stale STATUS Dovecot serves until pending updates are flushed.
+func TestSyncFlushesPendingUpdatesBeforeStatus(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX")
+	h.mail.SeedFolder("Archive")
+
+	sess := openSession(t, h)
+	h.mail.ResetCommands()
+
+	w := mustWorker(t, h)
+	if err := w.syncFolders(t.Context(), sess); err != nil {
+		t.Fatalf("syncFolders: %v", err)
+	}
+
+	cmds := h.mail.Commands()
+	noop, status := -1, -1
+	for i, cmd := range cmds {
+		if cmd == "NOOP" && noop < 0 {
+			noop = i
+		}
+
+		if strings.HasPrefix(cmd, "STATUS ") && status < 0 {
+			status = i
+		}
+	}
+
+	if noop < 0 {
+		t.Fatalf("no NOOP issued before STATUS; commands = %q", cmds)
+	}
+
+	if status < 0 || noop > status {
+		t.Fatalf("NOOP at %d, first STATUS at %d; commands = %q", noop, status, cmds)
+	}
+}
+
+// TestSyncAbortsWhenNoopFails proves a refused flush aborts the pass before any
+// folder is listed or written, so the caller retries against fresh state.
+func TestSyncAbortsWhenNoopFails(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("INBOX")
+
+	w := mustWorker(t, h)
+	h.mail.RefuseCommand("NOOP", true)
+
+	if err := w.syncFolders(t.Context(), openSession(t, h)); !errors.Is(err, imapc.ErrServerRefused) {
+		t.Fatalf("syncFolders = %v, want ErrServerRefused from NOOP", err)
+	}
+
+	if folders := h.cacheFolders(); len(folders) != 0 {
+		t.Fatalf("folders = %+v, want none cached after a failed NOOP", folders)
+	}
 }
 
 // TestSyncNoSpecialUseCapabilityStillAssignsByNames proves a server without

@@ -204,11 +204,11 @@ func (s *fakeSession) Idle(ctx context.Context, handler imapc.UpdateHandler) (im
 	return &fakeIdleHandle{store: s.server.store, sub: sub, done: make(chan struct{})}, nil
 }
 
-// Noop records and succeeds.
+// Noop records and consumes any scripted failure.
 func (s *fakeSession) Noop(ctx context.Context) error {
 	s.server.record("NOOP")
 
-	return nil
+	return s.takeScripted()
 }
 
 // takeScripted forwards a scripted failure (or nil).

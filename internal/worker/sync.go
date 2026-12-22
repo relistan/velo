@@ -23,6 +23,14 @@ func (w *worker) syncFolders(ctx context.Context, sess imapc.Session) error {
 
 	w.yieldSync()
 
+	// Flush pending server updates before reading STATUS. A connection that
+	// still holds a folder selected can otherwise be served a stale STATUS for
+	// that folder after another client appends to it (Dovecot does this), and
+	// the quiet-folder check would skip the change for the whole pass.
+	if err := sess.Noop(ctx); err != nil {
+		return err
+	}
+
 	list, err := sess.List(ctx, &imapc.ListOptions{SpecialUse: caps.SpecialUse})
 	if err != nil {
 		return err

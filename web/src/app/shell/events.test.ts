@@ -139,6 +139,64 @@ describe("shell events", () => {
     store.dispose();
   });
 
+  it("reconciles folders and the visible page when the stream opens after an empty first read", async () => {
+    // The first HTTP reads can finish before the SSE subscription exists, so
+    // the worker's first-sync `done` frame is published with no listener. The
+    // stream's open event must re-read the state once the subscription is live.
+    const api = new FakeApi().onThreads("inbox", page(1, "x"));
+    const nav = new FakeNavigation("/inbox");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    expect(store.folders.value?.folders).toHaveLength(0);
+    const foldersBefore = api.calls.filter((c) => c.kind === "folders").length;
+    const threadsBefore = threadCalls(api);
+
+    api.onFolders(folders);
+    events.last()?.open();
+    await flush();
+
+    expect(api.calls.filter((c) => c.kind === "folders").length).toBe(foldersBefore + 1);
+    expect(threadCalls(api)).toBe(threadsBefore + 1);
+    expect(store.folders.value?.folders).toHaveLength(2);
+    expect(store.connection.value).toBe("connected");
+    store.dispose();
+  });
+
+  it("reconciles once if the stream opens while start is still loading", async () => {
+    let releaseThreads: () => void = () => undefined;
+    const threadGate = new Promise<ThreadsResponse>((resolve) => {
+      releaseThreads = () => resolve(page(1, "x"));
+    });
+    const api = new FakeApi().onFolders(folders);
+    let threadRequests = 0;
+    api.threads = async () => {
+      threadRequests++;
+      return threadGate;
+    };
+    const nav = new FakeNavigation("/inbox");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    const starting = store.start();
+    for (let i = 0; i < 10 && threadRequests === 0; i++) {
+      await Promise.resolve();
+    }
+    expect(threadRequests).toBe(1);
+    events.last()?.open();
+    const before = api.calls.filter((c) => c.kind === "folders").length;
+
+    releaseThreads();
+    await starting;
+    await flush();
+
+    // One load for start and one reconciliation after the open arrived.
+    expect(api.calls.filter((c) => c.kind === "folders").length).toBe(before + 1);
+    expect(threadRequests).toBe(2);
+    store.dispose();
+  });
+
   it("updates navigation counts and the title from a counts event", async () => {
     const api = new FakeApi().onFolders(folders).onThreads("inbox", page(1, "x"));
     const nav = new FakeNavigation("/inbox");
@@ -173,6 +231,35 @@ describe("shell events", () => {
     // A change to the inbox's own folder refetches.
     events.last()?.push("changed", { threads: [], folders: [1] });
     expect(threadCalls(api)).toBe(before + 1);
+    store.dispose();
+  });
+
+  it("keeps the ready list mounted while the same page refreshes", async () => {
+    const api = new FakeApi().onFolders(folders).onThreads("inbox", page(1, "x"));
+    const nav = new FakeNavigation("/inbox");
+    const events = new FakeEventSourceFactory();
+    const store = newStore(api, nav, events);
+
+    await store.start();
+    expect(store.listState.value.kind).toBe("ready");
+
+    let release: () => void = () => undefined;
+    const gate = new Promise<ThreadsResponse>((resolve) => {
+      release = () => resolve(page(1, "updated"));
+    });
+    api.threads = async () => gate;
+
+    const kinds: string[] = [];
+    const stop = store.listState.subscribe((state) => kinds.push(state.kind));
+    events.last()?.push("changed", { threads: [], folders: [1] });
+    expect(store.listState.value.kind).toBe("ready");
+    release();
+    await flush();
+    stop();
+
+    expect(kinds.every((kind) => kind === "ready")).toBe(true);
+    const state = store.listState.value;
+    expect(state.kind === "ready" && state.response.items[0]?.subject).toBe("updated");
     store.dispose();
   });
 
