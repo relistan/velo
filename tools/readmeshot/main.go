@@ -116,7 +116,9 @@ func inboxMail() []example {
 	return []example{
 		{
 			From: "Maya Okafor <maya@example.org>", Subject: "Draft agenda for Thursday's planning call", Age: 14 * time.Minute,
-			Body: "Hi,\r\n\r\nI put together a first pass at the agenda. Could you look it over before Thursday and add anything I missed?\r\n\r\nThanks,\r\nMaya\r\n",
+			Body: "Hi,\r\n\r\nI put together a first pass at the agenda for Thursday. Could you look it over and add anything I missed?\r\n\r\n" +
+				"  1. Review of last quarter's goals\r\n  2. Hosting costs for the new year\r\n  3. Launch timing\r\n  4. Open questions\r\n\r\n" +
+				"If we keep each item to ten minutes we should finish well inside the hour.\r\n\r\nThanks,\r\nMaya\r\n",
 		},
 		{
 			From: "Jonas Lindqvist <jonas@example.net>", Subject: "Re: Hosting costs for the new year", Age: 52 * time.Minute,

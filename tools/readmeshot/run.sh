@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerates docs/images/inbox.png from invented example mail, so the README
+# Regenerates docs/images/inbox.png and message.png from invented example mail, so the README
 # screenshot never shows a real mailbox. It needs the deploy/ containers and
 # harness certs and accounts that `make e2e` mints:
 #
@@ -12,7 +12,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
 
-out="${1:-docs/images/inbox.png}"
+outdir="${1:-docs/images}"
 port=18080
 work="$(mktemp -d)"
 pids=()
@@ -68,6 +68,6 @@ mkdir -p "$work/data"
 pids+=("$!")
 until curl -fsS "http://127.0.0.1:$port/healthz" >/dev/null 2>&1; do sleep 0.2; done
 
-mkdir -p "$(dirname "$out")"
-node tools/readmeshot/shoot.mjs "http://127.0.0.1:$port" "$username" canary-password "$out"
-echo "wrote $out"
+mkdir -p "$outdir"
+node tools/readmeshot/shoot.mjs "http://127.0.0.1:$port" "$username" canary-password "$outdir/inbox.png" "$outdir/message.png"
+echo "wrote $outdir/inbox.png and $outdir/message.png"

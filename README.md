@@ -10,6 +10,8 @@ sent mail stay in sync with every other mail client you use.
 
 ![Velo inbox](docs/images/inbox.png)
 
+![Reading a message in Velo](docs/images/message.png)
+
 ## Quickstart
 
 ### Container (recommended)
