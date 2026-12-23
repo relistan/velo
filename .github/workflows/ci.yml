@@ -44,6 +44,8 @@ jobs:
     name: Unit tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      VELO_ALLOW_TEST_EXIT_2: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

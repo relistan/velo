@@ -137,8 +137,8 @@ func TestFailsOverOneSecond(t *testing.T) {
 	})
 
 	code, out, _ := runStream(t, stream, defaultOpts())
-	if code != 1 {
-		t.Fatalf("exit = %d, want 1", code)
+	if code != exitBudget {
+		t.Fatalf("exit = %d, want %d", code, exitBudget)
 	}
 	if !strings.Contains(out, "VerySlow") {
 		t.Errorf("failure does not name the test:\n%s", out)
@@ -158,8 +158,8 @@ func TestFailsOverTierBudget(t *testing.T) {
 	opts.Fail = time.Hour // isolate the tier-budget rule
 
 	code, out, _ := runStream(t, stream, opts)
-	if code != 1 {
-		t.Fatalf("exit = %d, want 1", code)
+	if code != exitBudget {
+		t.Fatalf("exit = %d, want %d", code, exitBudget)
 	}
 	if !strings.Contains(out, "tier exceeded budget") {
 		t.Errorf("expected a budget message:\n%s", out)
@@ -174,11 +174,63 @@ func TestFailsOnFailedTest(t *testing.T) {
 	})
 
 	code, out, _ := runStream(t, stream, defaultOpts())
-	if code != 1 {
-		t.Fatalf("exit = %d, want 1", code)
+	if code != exitTestFail {
+		t.Fatalf("exit = %d, want %d", code, exitTestFail)
 	}
 	if !strings.Contains(out, "failing tests") || !strings.Contains(out, "Broken") {
 		t.Errorf("failure does not name the failing test:\n%s", out)
+	}
+}
+
+func TestRealFailureTakesPrecedenceOverBudget(t *testing.T) {
+	t.Parallel()
+
+	stream := events(testStart(), []event{
+		{name: "BrokenAndSlow", elapsed: 2 * time.Second, action: "fail"},
+	})
+
+	opts := defaultOpts()
+	opts.Budget = 1 * time.Second
+
+	code, out, _ := runStream(t, stream, opts)
+	if code != exitTestFail {
+		t.Fatalf("exit = %d, want %d", code, exitTestFail)
+	}
+	if !strings.Contains(out, "failing tests") || !strings.Contains(out, "BrokenAndSlow") {
+		t.Errorf("failure does not name the failing test:\n%s", out)
+	}
+}
+
+func TestPackageFailureIsRealFailure(t *testing.T) {
+	t.Parallel()
+
+	stream := `{"Action":"fail","Package":"pkg","Elapsed":1.0}` + "\n"
+
+	code, out, _ := runStream(t, stream, defaultOpts())
+	if code != exitTestFail {
+		t.Fatalf("exit = %d, want %d", code, exitTestFail)
+	}
+	if !strings.Contains(out, "failing packages") || !strings.Contains(out, "pkg") {
+		t.Errorf("failure does not name the failing package:\n%s", out)
+	}
+}
+
+func TestPackageFailureTakesPrecedenceOverBudget(t *testing.T) {
+	t.Parallel()
+
+	stream := events(testStart(), []event{
+		{name: "Slow", elapsed: 2 * time.Second},
+	}) + `{"Action":"fail","Package":"pkg","Elapsed":2.0}` + "\n"
+
+	opts := defaultOpts()
+	opts.Budget = 1 * time.Second
+
+	code, out, _ := runStream(t, stream, opts)
+	if code != exitTestFail {
+		t.Fatalf("exit = %d, want %d", code, exitTestFail)
+	}
+	if !strings.Contains(out, "failing packages") || !strings.Contains(out, "pkg") {
+		t.Errorf("failure does not name the failing package:\n%s", out)
 	}
 }
 
@@ -204,8 +256,8 @@ func TestBuildFailure(t *testing.T) {
 		`{"Action":"build-fail","ImportPath":"velo/broken"}` + "\n"
 
 	code, out, _ := runStream(t, stream, defaultOpts())
-	if code != 1 {
-		t.Fatalf("exit = %d, want 1", code)
+	if code != exitTestFail {
+		t.Fatalf("exit = %d, want %d", code, exitTestFail)
 	}
 	if !strings.Contains(out, "build failed in velo/broken") {
 		t.Errorf("build-fail line does not name the package:\n%s", out)
@@ -222,8 +274,8 @@ func TestEmptyInput(t *testing.T) {
 	t.Parallel()
 
 	code, out, _ := runStream(t, "", defaultOpts())
-	if code != 2 {
-		t.Fatalf("exit = %d, want 2", code)
+	if code != exitNoResults {
+		t.Fatalf("exit = %d, want %d", code, exitNoResults)
 	}
 	if !strings.Contains(out, "no test events") {
 		t.Errorf("expected a no-test-events message:\n%s", out)

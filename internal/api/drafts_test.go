@@ -1203,7 +1203,9 @@ func TestDraftMessageIDValidatorAgreesWithBuild(t *testing.T) {
 		"ann@" + "mailhost",
 		"ann@" + "bücher.example",
 		"ann@" + "[127.0.0.1]",
-		"ann@" + "[IPv6:::1]",
+		// Go 1.26 and 1.27 disagree on whether an RFC 5322 IPv6 literal keeps
+		// the "IPv6:" prefix; the IPv4-mapped form is accepted by both.
+		"ann@" + "[::ffff:127.0.0.1]",
 		`"a b"@` + "example.test",
 		`"a@b c"@` + "example.test",
 		"ann@" + "localhost",

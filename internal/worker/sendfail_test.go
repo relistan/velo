@@ -429,10 +429,10 @@ func TestDroppedSendOutcomeIsLogged(t *testing.T) {
 	var submitted, failed *testsupport.Entry
 
 	for _, e := range h.handler.Entries() {
-		switch {
-		case e.Message == "worker: send finished after the worker stopped":
+		switch e.Message {
+		case "worker: send finished after the worker stopped":
 			submitted = &e
-		case e.Message == "worker: send failed":
+		case "worker: send failed":
 			failed = &e
 		}
 	}

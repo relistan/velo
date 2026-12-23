@@ -69,17 +69,18 @@ func (s *server) applyLabelLift(ctx context.Context, c *store.Cache, view *store
 	return nil
 }
 
-// submitSearchPass submits the worker's server pass for q without holding the
-// response open (029 plan §2.2), and reports whether one was submitted. A pass
-// runs whenever the plan is sound and the query carries a text-ish term: backfill
-// completeness is not locally provable, so a wrong "nothing to do" would break
-// §11.2's completeness promise. A submit failure is logged and answered with
-// searching=false, which is the safe stale result (the cached rows are still
-// correct, just not complete for scope).
-func (s *server) submitSearchPass(user store.User, sess authResult, q *search.Query) bool {
+// submitSearchPass prepares the worker's server pass for q without holding the
+// response open (029 plan §2.2), and reports whether one will be submitted. A
+// pass runs whenever the plan is sound and the query carries a text-ish term:
+// backfill completeness is not locally provable, so a wrong "nothing to do"
+// would break §11.2's completeness promise. The returned launch function submits
+// the job; the caller invokes it after writing the HTTP answer so a fast pass
+// cannot publish `search_more` before the SPA receives the `searching` answer.
+// A submit failure is logged and the cached rows remain the safe stale result.
+func (s *server) submitSearchPass(user store.User, sess authResult, q *search.Query) (bool, func()) {
 	plan := q.IMAP()
 	if !plan.ServerPass || !q.HasTextTerm() {
-		return false
+		return false, nil
 	}
 
 	j := worker.NewSearchJob(q.Input())
@@ -88,11 +89,13 @@ func (s *server) submitSearchPass(user store.User, sess authResult, q *search.Qu
 		return s.deps.Workers.Ensure(ctx, s.startParams(user, sess.auth))
 	}
 
-	go func() {
-		if _, err := s.deps.Workers.Submit(context.Background(), user.ID, j, ensure); err != nil {
-			s.apiLogger().Warn("api: search pass submit failed", "error", err)
-		}
-	}()
+	launch := func() {
+		go func() {
+			if _, err := s.deps.Workers.Submit(context.Background(), user.ID, j, ensure); err != nil {
+				s.apiLogger().Warn("api: search pass submit failed", "error", err)
+			}
+		}()
+	}
 
-	return true
+	return true, launch
 }

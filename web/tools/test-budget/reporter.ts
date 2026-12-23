@@ -1,5 +1,5 @@
-import type { Reporter, TestModule } from "vitest/node";
-import { defaultBudget, formatReport, summarize, type TestTiming } from "./budget";
+import type { Reporter, SerializedError, TestModule, TestRunEndReason } from "vitest/node";
+import { defaultBudget, exitCodeForRun, formatReport, summarize, writeBudgetMarker, type TestTiming } from "./budget";
 
 // The Vitest half of the speed budget (TESTING.md §7, §12.3). It collects each
 // test's duration, prints the totals and the 10 slowest tests, and fails the run
@@ -15,18 +15,25 @@ export class TestBudgetReporter implements Reporter {
     }
   }
 
-  onTestRunEnd(): void {
+  onTestRunEnd(
+    testModules: ReadonlyArray<TestModule>,
+    unhandledErrors: ReadonlyArray<SerializedError>,
+    reason: TestRunEndReason,
+  ): void {
     const report = summarize(this.timings, defaultBudget);
-    process.stdout.write(formatReport(report) + "\n");
+    const text = formatReport(report);
+    process.stdout.write(text + "\n");
 
-    // Throwing from a reporter aborts the run with a non-zero exit, which is
-    // what makes the budget a gate rather than a report (TESTING.md §7).
-    if (report.overFail.length > 0) {
-      throw new Error(`web unit tier: ${report.overFail.length} test(s) over 1 s`);
-    }
-
-    if (report.overBudget) {
-      throw new Error(`web unit tier: exceeded ${defaultBudget.budgetMs} ms budget`);
+    // Tests that actually failed always keep Vitest's own failure exit. A
+    // budget-only failure is reported with the distinct exit code 2 and, when
+    // make test-web supplies a marker path, recorded so CI can classify it
+    // without hiding a failing assertion (TESTING.md §7).
+    const failed =
+      reason !== "passed" || unhandledErrors.length > 0 || testModules.some((module) => !module.ok());
+    const code = exitCodeForRun(report, failed);
+    if (code !== undefined) {
+      writeBudgetMarker(process.env.VELO_WEB_BUDGET_FILE, text);
+      process.exitCode = code;
     }
   }
 }

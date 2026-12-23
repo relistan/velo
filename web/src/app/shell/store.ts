@@ -812,6 +812,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // A per-key request sequence: a response is applied only if it is the latest
   // for its key, so two quick refreshes cannot apply out of order (§3).
   const sequences = new Map<string, number>();
+  // readyListKey names the page the current ready list represents, so a
+  // background refresh of that same page can swap rows without unmounting the
+  // grid (and losing a focused row or a dialog's focus restore target).
+  let readyListKey: string | null = null;
   // A per-navigation generation: a response is applied only if the route it was
   // requested for is still the current route. This is what stops a stale page
   // for route A from overwriting route B after two quick navigations (§3).
@@ -1352,11 +1356,11 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         if (payload.phase === "done") {
           syncProgress.value = null;
           // The first sign-in read can race the worker's initial sync: the
-          // folder tree comes back empty and the list answers total 0, and a
-          // later `changed` hint cannot match an empty tree. Once the first
-          // sync finishes, reload the tree and the visible page so the mail
-          // appears without a manual refresh (037, SPEC §8.1).
-          void recoverFromEmptyFirstSync();
+          // folder tree can come back empty, or populate while the list answers
+          // empty or syncing. Once the first sync finishes, reload the tree and
+          // the visible page so the mail appears without a manual refresh (037,
+          // SPEC §8.1).
+          void reconcileFirstSync();
         } else {
           syncProgress.value = {
             phase: payload.phase,
@@ -1455,22 +1459,47 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
   };
 
-  // recoverFromEmptyFirstSync repairs the sign-in/first-sync race by reloading
-  // the folder tree and refetching the visible page. It only acts while the tree
-  // is empty, so a later event on a healthy tree is handled by the normal path.
-  const recoverFromEmptyFirstSync = async (): Promise<void> => {
-    if (folders.value === null || folders.value.folders.length > 0) {
+  // reconcileFirstSync reloads the folder tree and the visible page after the
+  // first sync finishes. Either the tree or the list can have raced the worker,
+  // so re-reading both converges without waiting for another event.
+  const reconcileFirstSync = async (): Promise<void> => {
+    if (signedOutState) {
       return;
     }
 
     await reloadFolders();
 
-    if (route.value.view === "settings") {
+    if (signedOutState || route.value.view === "settings") {
       return;
     }
 
     await refresh();
   };
+
+  // recoverFromEmptyFirstSync repairs a changed hint that arrived while the
+  // folder tree was still empty: an empty tree cannot match a folder id.
+  const recoverFromEmptyFirstSync = async (): Promise<void> => {
+    if (folders.value === null || folders.value.folders.length > 0) {
+      return;
+    }
+
+    await reconcileFirstSync();
+  };
+
+  // reconcileAfterStreamOpen closes the gap between the first HTTP reads and
+  // the event stream: a sync that finished in that window published its `done`
+  // frame before the subscription existed. Re-reading the tree and the visible
+  // page on open makes that state converge without waiting for another event.
+  const reconcileAfterStreamOpen = async (): Promise<void> => {
+    if (signedOutState || eventSource === undefined) {
+      return;
+    }
+
+    await reconcileFirstSync();
+  };
+
+  let startSettled = false;
+  let streamOpenedBeforeStart = false;
 
   // connectEvents opens the stream once (020, plan §3): subscribe in start,
   // dispose on unmount, never per render.
@@ -1491,6 +1520,11 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     // no timer or extra health probe is needed.
     source.addEventListener("open", () => {
       connection.value = "connected";
+      if (startSettled) {
+        void reconcileAfterStreamOpen();
+      } else {
+        streamOpenedBeforeStart = true;
+      }
     });
     source.addEventListener("error", () => {
       connection.value = "disconnected";
@@ -1522,10 +1556,12 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
     const apiErr = err as Partial<ApiError>;
     if (apiErr.status === 503 && apiErr.code === "syncing") {
+      readyListKey = null;
       listState.value = { kind: "syncing", message: apiErr.message ?? "" };
       return;
     }
 
+    readyListKey = null;
     listState.value = { kind: "error", message: apiErr.message ?? "" };
   };
 
@@ -1780,6 +1816,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     // show the empty state rather than sending an invalid `view=folder` request
     // the server would reject (plan §2.3).
     if (current.view === "folder" && resolveFolderId(current.folderName, folders.value) === undefined) {
+      readyListKey = key;
       listState.value = { kind: "ready", response: { total: 0, items: [] } };
       return;
     }
@@ -1789,6 +1826,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       if (hit !== undefined) {
         // Touch for LRU, then render without a request (Back is instant).
         setCache(key, hit);
+        readyListKey = key;
         listState.value = { kind: "ready", response: hit };
         if (current.view === "search") {
           setSearchNotice(hit.searching === true);
@@ -1801,7 +1839,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     const gen = generation;
     const seq = (sequences.get(key) ?? 0) + 1;
     sequences.set(key, seq);
-    listState.value = { kind: "loading" };
+    if (!(listState.value.kind === "ready" && readyListKey === key)) {
+      readyListKey = null;
+      listState.value = { kind: "loading" };
+    }
 
     try {
       const response = await deps.api.threads(queryFor(current));
@@ -1814,6 +1855,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
       const shown = withoutPendingDiscards(key, response);
       setCache(key, shown);
+      readyListKey = key;
       listState.value = { kind: "ready", response: shown };
       if (current.view === "search") {
         // The notice follows the answer: `searching` raises it, a later answer
@@ -1870,6 +1912,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
     // Settings is a shell screen, not a list: it loads no threads (031).
     if (next.view === "settings") {
+      readyListKey = null;
       listState.value = { kind: "ready", response: { total: 0, items: [] } };
       return;
     }
@@ -1960,6 +2003,11 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
     syncTitle();
     await applyRoute(route.value, true);
+    startSettled = true;
+    if (streamOpenedBeforeStart) {
+      streamOpenedBeforeStart = false;
+      void reconcileAfterStreamOpen();
+    }
   };
 
   const refresh = async (): Promise<void> => {
@@ -2332,6 +2380,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       }
 
       setCache(key, response);
+      readyListKey = key;
       listState.value = { kind: "ready", response };
     } catch (err) {
       if (isSignedOut(err)) {

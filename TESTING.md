@@ -133,6 +133,8 @@ half of the `unit` tier is `vitest run` in `web/` (Section 12).
   test, never wait on it. Each budget is asserted with a stated margin, on a dedicated
   runner, and results are recorded per run so that trends are visible before a budget is
   breached.
+- A budget-only breach exits `2`; a real assertion, setup, or build failure exits `1`. CI
+  may allow exit `2`, but never exit `1` or an invalid run (Section 11.3).
 - The bundle-size budget is cheap and deterministic, so it is also checked by `make lint`
   (Section 10).
 
@@ -590,6 +592,10 @@ tests, flags unit tests over 100ms, and fails the run if any unit test takes ove
 the tier exceeds its budget. The whole tier also runs with `-timeout 90s` as a backstop
 against hangs. The checker is itself unit-tested.
 
+The checker exits `1` for a real test or build failure, `2` only for a performance-budget
+breach, and `3` when it saw no test results. CI may allow exit `2`; real failures and
+invalid runs always fail.
+
 ### 11.4 Synchronization in Go
 
 - In-process waits use channels, `sync.WaitGroup`, or the event hub. The helper
@@ -668,9 +674,11 @@ This section maps the rules above onto its toolchain.
 ### 12.3 Speed budgets
 
 A small Vitest reporter in `web/tools/test-budget` reports the total time and the 10 slowest
-tests, flags tests over 100ms, and fails the run if the web half of the unit tier exceeds its
-share of the budget. Heavy modules (TipTap) are loaded only by the tests that need them,
-mirroring their lazy loading in the application (spec §15.1).
+tests, flags tests over 100ms, and sets exit code `2` when the web half of the unit tier
+exceeds its share of the budget. A failing test, unhandled error, or interrupted run leaves
+Vitest's own failure exit (`1`), so CI can allow `2` without hiding a real failure. Heavy
+modules (TipTap) are loaded only by the tests that need them, mirroring their lazy loading
+in the application (spec §15.1).
 
 ### 12.4 Synchronization in the browser code
 

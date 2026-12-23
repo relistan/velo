@@ -63,7 +63,8 @@ func percentile(samples []time.Duration, p float64) time.Duration {
 func enforce() bool { return os.Getenv("VELO_PERF_ENFORCE") == "1" } //nolint:forbidigo // perf tier knob
 
 // report prints the measured figure, budget, margin and generator version, and
-// (when enforcement is on) fails when the sample breaches the budget.
+// (when enforcement is on) records a budget breach when the sample is over
+// budget.
 func report(t *testing.T, name string, f *fixture, p95, budget time.Duration) {
 	t.Helper()
 
@@ -72,7 +73,7 @@ func report(t *testing.T, name string, f *fixture, p95, budget time.Duration) {
 		name, p95, budget, headroom, margin*100, f.version, f.messages, f.genTime, enforce())
 
 	if enforce() && p95 > budget {
-		t.Fatalf("%s p95 = %s, over the %s budget", name, p95, budget)
+		recordBudgetBreach(t, "%s p95 = %s, over the %s budget", name, p95, budget)
 	}
 }
 

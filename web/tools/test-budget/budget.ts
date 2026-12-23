@@ -1,7 +1,10 @@
-// The pure half of the test-budget reporter (TESTING.md §7, §12.3): given the
-// per-test timings, report the total, the slowest tests, the ones over the slow
-// threshold, the ones that must fail the run, and whether the tier overran its
-// budget. Kept free of Vitest types so it is unit-tested directly.
+import { writeFileSync } from "node:fs";
+
+// The aggregation, exit-policy, and marker half of the test-budget reporter
+// (TESTING.md §7, §12.3): given the per-test timings, report the total, the
+// slowest tests, the ones over the slow threshold, the ones that must fail the
+// run, and whether the tier overran its budget. Kept free of Vitest types so it
+// is unit-tested directly.
 
 /** One finished test's timing. */
 export interface TestTiming {
@@ -40,6 +43,9 @@ export interface BudgetReport {
   readonly ok: boolean;
 }
 
+/** The process exit code that tells CI a run only exceeded its speed budget. */
+export const budgetExitCode = 2;
+
 /**
  * summarize turns timings into a report. The slowest list is ordered
  * slowest-first and truncated; flagged lists include every entry over its
@@ -61,6 +67,25 @@ export function summarize(timings: readonly TestTiming[], opts: BudgetOptions = 
     overBudget,
     ok: overFail.length === 0 && !overBudget,
   };
+}
+
+/** exitCodeForRun returns the budget-only exit code when every test passed but
+ * the run exceeded a speed budget. A real test failure returns undefined so
+ * Vitest keeps its own failure exit code. */
+export function exitCodeForRun(report: BudgetReport, failed: boolean): number | undefined {
+  if (failed) {
+    return undefined;
+  }
+
+  return report.overFail.length > 0 || report.overBudget ? budgetExitCode : undefined;
+}
+
+/** writeBudgetMarker records the report in the marker file make test-web uses
+ * to distinguish a classified budget exit from an unrelated exit 2. */
+export function writeBudgetMarker(path: string | undefined, text: string): void {
+  if (path !== undefined && path !== "") {
+    writeFileSync(path, text + "\n");
+  }
 }
 
 /** formatReport renders a human summary; it never decides pass/fail. */
