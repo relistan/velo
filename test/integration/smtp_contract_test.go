@@ -25,6 +25,7 @@ import (
 	"velo/internal/netguard"
 	"velo/internal/smtpc"
 	"velo/internal/smtpc/smtpctest"
+	"velo/internal/testsupport"
 	"velo/internal/testsupport/testca"
 )
 
@@ -156,6 +157,27 @@ func (s *wireSMTP) Dialer() smtpc.Dialer { return s.dialer }
 // Accepted implements smtpctest.ContractServer.
 func (s *wireSMTP) Accepted() [][]byte { return s.backend.Accepted() }
 
+// serveSMTP serves ln until the test ends. go-smtp's Close misses a listener
+// that Serve has not registered yet, so cleanup also closes ln itself and waits
+// for the accept loop to return.
+func serveSMTP(t *testing.T, server *gosmtp.Server, ln net.Listener) {
+	t.Helper()
+
+	served := make(chan struct{})
+
+	go func() {
+		defer close(served)
+
+		_ = server.Serve(ln)
+	}()
+
+	t.Cleanup(func() {
+		_ = server.Close()
+		_ = ln.Close()
+		testsupport.Await(t, served, testsupport.DefaultTimeout)
+	})
+}
+
 // newWireSMTP starts a go-smtp server behind the guard and returns it.
 func newWireSMTP(t *testing.T, security smtpc.Security, advertiseSTARTTLS bool) *wireSMTP {
 	t.Helper()
@@ -189,9 +211,7 @@ func newWireSMTP(t *testing.T, security smtpc.Security, advertiseSTARTTLS bool) 
 		serveLn = tls.NewListener(ln, ca.ServerConfig(t, host))
 	}
 
-	go func() { _ = server.Serve(serveLn) }()
-
-	t.Cleanup(func() { _ = server.Close() })
+	serveSMTP(t, server, serveLn)
 
 	_, port := splitHostPort(t, ln.Addr().String())
 
@@ -252,9 +272,7 @@ func TestSMTPNoAuthBeforeSTARTTLS(t *testing.T) {
 
 	rec := newRecordingListener(ln)
 
-	go func() { _ = server.Serve(rec) }()
-
-	t.Cleanup(func() { _ = server.Close() })
+	serveSMTP(t, server, rec)
 
 	_, port := splitHostPort(t, ln.Addr().String())
 

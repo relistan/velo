@@ -14,6 +14,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -123,7 +124,10 @@ func run(req seedRequest) error {
 	result := seedResult{Username: req.Username}
 
 	inbox := []string{"Welcome to Velo", "Project kickoff", "Lunch on Friday"}
-	for i, subject := range inbox {
+	// Appended oldest first, so UIDs ascend with date as delivered mail does. Sync
+	// ingests the highest UID first, which keeps the newest message on the first
+	// row even when the SPA reads the list mid-sync.
+	for i, subject := range slices.Backward(inbox) {
 		// The first welcome message carries quoted history and a PDF, so the e2e
 		// browser tier can exercise quote folding and the PDF preview (038).
 		var raw []byte

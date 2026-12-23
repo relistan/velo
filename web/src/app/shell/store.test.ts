@@ -1021,6 +1021,76 @@ describe("createShellStore search (030)", () => {
     store.dispose();
   });
 
+  it("refetches when a list read overlaps a star, so a stale answer cannot unstar the row", async () => {
+    const api = new FakeApi().onFolders({ folders: [], delim: "/" });
+    const answers: ((response: ThreadsResponse) => void)[] = [];
+    api.threads = () => new Promise<ThreadsResponse>((resolve) => answers.push(resolve));
+    const events = new FakeEventSourceFactory();
+    const store = createShellStore({
+      api,
+      navigation: new FakeNavigation("/search/quokka"),
+      clock: new FakeClock(),
+      locale: "en-US",
+      timeZone: "UTC",
+      onSignedOut: () => undefined,
+      eventSource: events.open,
+    });
+    store.setSession(session);
+    const row = searchPage("quokka", false).items[0]!;
+    const unstarred = { ...searchPage("quokka", false), items: [{ ...row, starred: false }] };
+    const starredRow = () => {
+      const state = store.listState.value;
+      return state.kind === "ready" && state.response.items[0]?.starred;
+    };
+
+    const started = store.start();
+    await flush();
+    answers[0]!(unstarred);
+    await started;
+
+    events.last()?.push("changed", { threads: [], folders: [] });
+    await flush();
+    expect(answers).toHaveLength(2);
+    await store.actOnCurrentOrSelection("star");
+    answers[1]!(unstarred);
+    await flush();
+
+    expect(answers).toHaveLength(3);
+    answers[2]!({ ...unstarred, items: [{ ...row, starred: true }] });
+    await flush();
+    expect(starredRow()).toBe(true);
+    store.dispose();
+  });
+
+  it("does not raise the notice when search_more overtakes the searching answer", async () => {
+    const api = new FakeApi().onFolders({ folders: [], delim: "/" });
+    const events = new FakeEventSourceFactory();
+    let calls = 0;
+    api.threads = async (query) => {
+      calls++;
+      events.last()?.push("search_more", { query: "quokka", merged: false });
+
+      return searchPage(query.q ?? "", true);
+    };
+    const nav = new FakeNavigation("/search/quokka");
+    const store = createShellStore({
+      api,
+      navigation: nav,
+      clock: new FakeClock(),
+      locale: "en-US",
+      timeZone: "UTC",
+      onSignedOut: () => undefined,
+      eventSource: events.open,
+    });
+    store.setSession(session);
+
+    await store.start();
+
+    expect(store.searching.value).toBe(false);
+    expect(calls).toBe(1);
+    store.dispose();
+  });
+
   it("ignores a search_more for another query", async () => {
     const api = new FakeApi().onFolders({ folders: [], delim: "/" }).onThreads("search:quokka", searchPage("quokka", true));
     const nav = new FakeNavigation("/search/quokka");
