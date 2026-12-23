@@ -1811,6 +1811,11 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // no-op pass publishes only once, so a late `searching` must not be believed.
   let searchPassesFinished = 0;
 
+  // A list read that overlaps an action may have been answered from before the
+  // action applied, so these counts tell performAction to read the page again.
+  let listReadsStarted = 0;
+  let listReadsPending = 0;
+
   // loadList fetches the current page. `merged` marks the one refetch that shows
   // a finished server pass: the server answers every search request with
   // `searching` while it submits another pass, but this answer is the merged
@@ -1851,6 +1856,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
 
     const passesBefore = searchPassesFinished;
+    listReadsStarted++;
+    listReadsPending++;
 
     try {
       const response = await deps.api.threads(queryFor(current));
@@ -1879,6 +1886,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       }
 
       handleError(err);
+    } finally {
+      listReadsPending--;
     }
   };
 
@@ -2480,6 +2489,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
 
     inFlight++;
+    const readsStartedBefore = listReadsStarted;
+    const readsWerePending = listReadsPending > 0;
 
     try {
       const reply = await deps.api.performAction(req);
@@ -2492,6 +2503,12 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         showToast(failed, { tone: "error" });
       } else if (reply.undoable) {
         showToast(actionDoneLabel(req.op), { undo: () => void undoAction(reply.action_id) });
+      }
+
+      // A delete replies before the worker has applied it, so reading again
+      // here could bring the row back.
+      if (!isDeleteAction(req.op) && (readsWerePending || listReadsStarted !== readsStartedBefore)) {
+        void refresh();
       }
     } catch (err) {
       const apiErr = err as Partial<ApiError>;
