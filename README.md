@@ -1,6 +1,6 @@
-# Velo
+# Vélo
 
-Velo is a small, self-hosted webmail client for one to five people. A single Go
+Vélo is a small, self-hosted webmail client for one to five people. A single Go
 binary keeps a disposable local cache and full-text search index, serves a
 Preact web app embedded in the binary, and talks to your existing IMAP and SMTP
 servers.
