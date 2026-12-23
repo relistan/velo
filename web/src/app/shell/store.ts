@@ -1426,6 +1426,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
           return;
         }
 
+        searchPassesFinished++;
         clearSearchNotice();
         if (payload.merged === false) {
           // Cached answers for this query still say `searching`; drop that so a
@@ -1805,6 +1806,11 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }, searchNoticeDeadlineMs);
   };
 
+  // searchPassesFinished counts `search_more` events for the current query. The
+  // event stream can overtake the HTTP answer that started the pass, and a
+  // no-op pass publishes only once, so a late `searching` must not be believed.
+  let searchPassesFinished = 0;
+
   // loadList fetches the current page. `merged` marks the one refetch that shows
   // a finished server pass: the server answers every search request with
   // `searching` while it submits another pass, but this answer is the merged
@@ -1844,6 +1850,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       listState.value = { kind: "loading" };
     }
 
+    const passesBefore = searchPassesFinished;
+
     try {
       const response = await deps.api.threads(queryFor(current));
       // Drop a response for a route we have since left (a fast Inbox→Starred
@@ -1853,7 +1861,9 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         return;
       }
 
-      const shown = withoutPendingDiscards(key, response);
+      const passFinished = merged || searchPassesFinished !== passesBefore;
+      const answer = passFinished && response.searching === true ? { ...response, searching: false } : response;
+      const shown = withoutPendingDiscards(key, answer);
       setCache(key, shown);
       readyListKey = key;
       listState.value = { kind: "ready", response: shown };
@@ -1861,7 +1871,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         // The notice follows the answer: `searching` raises it, a later answer
         // without it (the merge is done) drops it (030 plan §3). The refetch after
         // `search_more` is the merge itself, so it never raises the notice.
-        setSearchNotice(!merged && response.searching === true);
+        setSearchNotice(shown.searching === true);
       }
     } catch (err) {
       if (generation !== gen || sequences.get(key) !== seq) {

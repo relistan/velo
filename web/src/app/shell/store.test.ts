@@ -1021,6 +1021,35 @@ describe("createShellStore search (030)", () => {
     store.dispose();
   });
 
+  it("does not raise the notice when search_more overtakes the searching answer", async () => {
+    const api = new FakeApi().onFolders({ folders: [], delim: "/" });
+    const events = new FakeEventSourceFactory();
+    let calls = 0;
+    api.threads = async (query) => {
+      calls++;
+      events.last()?.push("search_more", { query: "quokka", merged: false });
+
+      return searchPage(query.q ?? "", true);
+    };
+    const nav = new FakeNavigation("/search/quokka");
+    const store = createShellStore({
+      api,
+      navigation: nav,
+      clock: new FakeClock(),
+      locale: "en-US",
+      timeZone: "UTC",
+      onSignedOut: () => undefined,
+      eventSource: events.open,
+    });
+    store.setSession(session);
+
+    await store.start();
+
+    expect(store.searching.value).toBe(false);
+    expect(calls).toBe(1);
+    store.dispose();
+  });
+
   it("ignores a search_more for another query", async () => {
     const api = new FakeApi().onFolders({ folders: [], delim: "/" }).onThreads("search:quokka", searchPage("quokka", true));
     const nav = new FakeNavigation("/search/quokka");
