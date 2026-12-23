@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 import { claimAccount } from "../accounts";
+import { startServer } from "../fixtures";
 
 // Harness invariants (TESTING §4.2, §12.6): parallel workers claim accounts
 // atomically from a run-scoped directory, never reuse a slot and never wrap.
@@ -41,5 +43,30 @@ test.describe("account allocation", () => {
     expect(claims).toHaveLength(pool.length);
     expect(new Set(claims).size).toBe(pool.length);
     expect(claims.sort()).toEqual([...pool].sort());
+  });
+});
+
+test.describe("server start", () => {
+  test("picks a new port when another process has taken the first", async () => {
+    const holder = createServer();
+    await new Promise<void>((done) => holder.listen(0, "127.0.0.1", done));
+    const address = holder.address();
+    const taken = typeof address === "object" && address !== null ? address.port : 0;
+
+    let picks = 0;
+    const spare = createServer();
+    await new Promise<void>((done) => spare.listen(0, "127.0.0.1", done));
+    const spareAddress = spare.address();
+    const free = typeof spareAddress === "object" && spareAddress !== null ? spareAddress.port : 0;
+    await new Promise((done) => spare.close(done));
+
+    const server = await startServer(async () => (picks++ === 0 ? taken : free));
+    try {
+      expect(picks).toBe(2);
+      expect(server.addr).toBe(`127.0.0.1:${free}`);
+    } finally {
+      server.child.kill("SIGKILL");
+      await new Promise((done) => holder.close(done));
+    }
   });
 });
