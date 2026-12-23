@@ -8,6 +8,8 @@ servers.
 Your mail server remains the source of truth: actions, folders, drafts, and
 sent mail stay in sync with every other mail client you use.
 
+![Velo inbox](docs/images/inbox.png)
+
 ## Quickstart
 
 ### Container (recommended)
