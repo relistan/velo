@@ -35,8 +35,9 @@ test.describe("keyboard", () => {
 
     const dialog = page.getByRole("dialog", { name: strings.keyboard.helpTitle });
     await expect(dialog).toBeVisible();
-    // Focus starts inside the dialog and Tab keeps it there.
-    expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    // Focus starts inside the dialog and Tab keeps it there. It moves in an
+    // effect that runs after the dialog has painted, so wait for it.
+    await expect(dialog.getByRole("button", { name: strings.keyboard.helpClose })).toBeFocused();
     await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
     expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
