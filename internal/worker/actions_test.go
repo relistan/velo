@@ -442,9 +442,11 @@ func TestEnqueueReturnsWhileForegroundIsHeld(t *testing.T) {
 		t.Fatalf("Acquire(foreground): %v", err)
 	}
 
+	job := NewActionJobWithID(h.actionRequest(mailbox.ActionDelete, "INBOX"), "enq-id")
+
 	done := make(chan error, 1)
 	go func() {
-		done <- h.mgr.Enqueue(context.Background(), h.userID, NewActionJobWithID(h.actionRequest(mailbox.ActionDelete, "INBOX"), "enq-id"), func(ctx context.Context) error {
+		done <- h.mgr.Enqueue(context.Background(), h.userID, job, func(ctx context.Context) error {
 			return h.mgr.Ensure(ctx, h.params())
 		})
 	}()
@@ -459,7 +461,12 @@ func TestEnqueueReturnsWhileForegroundIsHeld(t *testing.T) {
 	}
 
 	lease.Release()
-	h.settle()
+
+	// The loop can still look parked here, before it wakes for the queued job, so
+	// only the job's own result says the delete ran.
+	if res := testsupport.Await(t, job.result, testsupport.DefaultTimeout); res.Err != nil {
+		t.Fatalf("enqueued delete: %v", res.Err)
+	}
 
 	if got := serverUIDs(t, h.mail, "INBOX"); len(got) != 0 {
 		t.Errorf("INBOX still has %v after the enqueued delete ran", got)
