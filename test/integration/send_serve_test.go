@@ -107,9 +107,7 @@ func newSendServer(t *testing.T) *sendServer {
 		t.Fatalf("smtp listen: %v", err)
 	}
 
-	go func() { _ = smtpServer.Serve(smtpLn) }()
-
-	t.Cleanup(func() { _ = smtpServer.Close() })
+	serveSMTP(t, smtpServer, smtpLn)
 
 	_, imapPort := splitHostPort(t, imapLn.Addr().String())
 	_, smtpPort := splitHostPort(t, smtpLn.Addr().String())
