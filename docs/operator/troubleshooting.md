@@ -48,6 +48,9 @@ stdout separately or ignore the single startup config block.
   - `reason=sender_rejected`: the relay refuses the `From` address (for example
     Amazon SES requiring a verified sender in **Settings → Accounts → Sending
     address**).
+  - `reason=identity_rejected`: Amazon SES refused at `DATA` because the sending
+    login is not authorized for the `From` identity; check the sending address
+    and the IAM policy's identity resources.
 
 ---
 
@@ -89,8 +92,8 @@ or message bodies. HTTP request logs also omit query strings.
   | `outcome` | `failed` (browser notified) or `dropped` (worker stopped before notifying). |
   | `stage` | SMTP stage: `credentials`, `dial`, `tls`, `greeting`, `starttls`, `ehlo`, `auth`, `mail_from`, `rcpt_to`, `data`, or `submit`. |
   | `host`, `port`, `security` | Outgoing server dialed and security mode (`tls`, `starttls`, or `none`). |
-  | `reason` | Classified cause: `auth_rejected`, `auth_unavailable`, `credentials_unavailable`, `no_starttls`, `certificate`, `tls_handshake`, `blocked_by_policy`, `unreachable`, `timeout`, `recipient_rejected`, `sender_rejected`, `policy_denied`, `message_rejected`, `too_large`, `protocol`, `server_error`, `canceled`, `not_configured`, or `unknown`. |
-  | `code` | Closed toast error code sent to the browser (`smtp_auth`, `smtp_unreachable`, `smtp_tls`, `smtp_timeout`, `recipient_rejected`, `sender_rejected`, `message_rejected`, `too_large`, or `mail_server_error`). |
+  | `reason` | Classified cause: `auth_rejected`, `auth_unavailable`, `credentials_unavailable`, `no_starttls`, `certificate`, `tls_handshake`, `blocked_by_policy`, `unreachable`, `timeout`, `recipient_rejected`, `sender_rejected`, `policy_denied`, `message_rejected`, `identity_rejected`, `too_large`, `protocol`, `server_error`, `canceled`, `not_configured`, or `unknown`. |
+  | `code` | Closed toast error code sent to the browser (`smtp_auth`, `smtp_unreachable`, `smtp_tls`, `smtp_timeout`, `recipient_rejected`, `sender_rejected`, `message_rejected`, `identity_rejected`, `too_large`, or `mail_server_error`). |
   | `smtp_code`, `enhanced_code` | Server reply codes when available (e.g. `535` and `5.7.8`). |
   | `error` | Structural error chain without raw server text. |
   | `detail` | Sanitized server/network text (credentials, addresses, and base64-like runs redacted; omitted on `MAIL FROM` / `RCPT TO` refusals so addresses never leak). |

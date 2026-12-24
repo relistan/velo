@@ -32,6 +32,8 @@ export const strings = {
       recipient_rejected: "The mail server rejected a recipient. Check the addresses and try again. It's still in Drafts.",
       sender_rejected: "The mail server won't send from this address. It's still in Drafts.",
       message_rejected: "The mail server rejected this message. It's still in Drafts.",
+      identity_rejected:
+        "Sending is blocked: the mail server refused your sending identity. Check your sending address in Settings. It's still in Drafts.",
     } as Readonly<Record<string, string>>,
     updateCredentials: "Update credentials",
   },

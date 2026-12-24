@@ -36,6 +36,7 @@ const (
 	sendFailedRecipient   = "The mail server rejected a recipient. Check the addresses and try again. It's still in Drafts."
 	sendFailedSender      = "The mail server won't send from this address. It's still in Drafts."
 	sendFailedRejected    = "The mail server rejected this message. It's still in Drafts."
+	sendFailedIdentity    = "Sending is blocked: the mail server refused your sending identity. Check your sending address in Settings. It's still in Drafts."
 )
 
 // The fine-grained reasons a send failed. They are logged, never published: the
@@ -55,6 +56,7 @@ const (
 	reasonSenderRejected         = "sender_rejected"
 	reasonPolicyDenied           = "policy_denied"
 	reasonMessageRejected        = "message_rejected"
+	reasonIdentityRejected       = "identity_rejected"
 	reasonProtocol               = "protocol"
 	reasonServerError            = "server_error"
 	reasonCanceled               = "canceled"
@@ -170,6 +172,8 @@ func classifySendFailure(err error, secrets []string) *sendFailure {
 		f.set(events.SendFailureRecipient, refusalReason(f, reasonRecipientRejected), sendFailedRecipient)
 	case errors.Is(err, smtpc.ErrSenderRefused):
 		f.set(events.SendFailureSender, refusalReason(f, reasonSenderRejected), sendFailedSender)
+	case errors.Is(err, smtpc.ErrMessageRefused) && isIdentityRefusal(serr):
+		f.set(events.SendFailureIdentity, reasonIdentityRejected, sendFailedIdentity)
 	case errors.Is(err, smtpc.ErrMessageRefused):
 		f.set(events.SendFailureRejected, reasonMessageRejected, sendFailedRejected)
 	case errors.Is(err, smtpc.ErrProtocol):
@@ -216,6 +220,18 @@ func refusalReason(f *sendFailure, reason string) string {
 	}
 
 	return reason
+}
+
+// identityRefusalPattern is Amazon SES refusing the From identity at DATA. It is
+// deliberately narrow: "not authorized" or "not verified" alone also appear in
+// spam, DMARC, relay and unverified-recipient refusals, which the sending address
+// cannot fix.
+var identityRefusalPattern = regexp.MustCompile(
+	`(?i)not authorized to perform\W+ses:Send(?:Raw)?Email\W+on resource\W+(?:arn:\S*:)?identity/`)
+
+// isIdentityRefusal matches the raw reply, which never leaves this check.
+func isIdentityRefusal(e *smtpc.Error) bool {
+	return e != nil && identityRefusalPattern.MatchString(e.Detail())
 }
 
 // sanitizeSendDetail returns the cause text of an smtpc failure, safe to log. A

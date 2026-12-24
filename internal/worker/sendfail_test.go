@@ -93,6 +93,54 @@ func reply(stage smtpc.Stage, kind error, code int, enhanced string) error {
 	}
 }
 
+const sesIdentityRefusal = "Access denied: User `arn:aws:iam::123456789012:user/velo' is not authorized " +
+	"to perform `ses:SendRawEmail' on resource `arn:aws:ses:us-east-1:123456789012:identity/example.test'"
+
+func dataRefusal(text string) error {
+	return &smtpc.Error{Stage: smtpc.StageData, Kind: smtpc.ErrMessageRefused, Code: 554, Err: errors.New(text)}
+}
+
+// Only an identity refusal may send the user to their sending address: every
+// other 554 keeps the message wording.
+func TestIdentityRefusalIsToldApartFromOtherDataRefusals(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, text, code string }{
+		{"ses with arns", sesIdentityRefusal, events.SendFailureIdentity},
+		{
+			"ses short form",
+			"not authorized to perform ses:SendRawEmail on resource identity/example.test",
+			events.SendFailureIdentity,
+		},
+		{
+			"ses send email across lines",
+			"is not authorized to perform ses:SendEmail\non resource identity/example.test",
+			events.SendFailureIdentity,
+		},
+		{"spam", "Message rejected as spam", events.SendFailureRejected},
+		{"dmarc", "Unauthenticated email is not accepted due to the domain's DMARC policy", events.SendFailureRejected},
+		{"policy", "You are not authorized to send this content; identity checks failed", events.SendFailureRejected},
+		{
+			"ses unverified address, possibly a recipient",
+			"Message rejected: Email address is not verified. The following identities failed the check: bob@example.test",
+			events.SendFailureRejected,
+		},
+		{
+			"ses configuration set",
+			"not authorized to perform ses:SendRawEmail on resource arn:aws:ses:us-east-1:1:configuration-set/x",
+			events.SendFailureRejected,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := classifySendFailure(dataRefusal(tc.text), nil).Code; got != tc.code {
+				t.Errorf("code = %q, want %q", got, tc.code)
+			}
+		})
+	}
+}
+
 // TestSendFailureIsClassifiedLoggedAndPublished drives a failure at every stage of
 // the dialogue through the worker with a fake SMTP server and asserts the event
 // code and text the SPA gets and the slog record the operator gets.
@@ -218,6 +266,16 @@ func TestSendFailureIsClassifiedLoggedAndPublished(t *testing.T) {
 			security: smtpc.SecurityTLS,
 			code:     events.SendFailureRejected, message: sendFailedRejected,
 			reason: reasonMessageRejected, stage: "data", level: slog.LevelWarn,
+		},
+		{
+			name: "sending identity refused at data",
+			setup: func(_ *harness, f *smtpctest.FakeSMTP) {
+				f.FailAt(smtpc.StageData, dataRefusal(sesIdentityRefusal))
+			},
+			security: smtpc.SecurityTLS,
+			code:     events.SendFailureIdentity, message: sendFailedIdentity,
+			reason: reasonIdentityRejected, stage: "data", level: slog.LevelWarn,
+			attrs: map[string]string{"smtp_code": "554"},
 		},
 		{
 			name:     "message over the advertised size",

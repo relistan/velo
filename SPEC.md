@@ -1635,7 +1635,7 @@ action is **Update credentials** (§5.6).
 | `recipient_rejected` | A permanent refusal of `RCPT TO` | The mail server rejected a recipient. Check the addresses and try again. It's still in Drafts. |
 | `sender_rejected` | A permanent refusal of `MAIL FROM` (the login may not send as this address) | The mail server won't send from this address. It's still in Drafts. |
 | `message_rejected` | A permanent refusal of `DATA` or of the body, not for size (spam or policy) | The mail server rejected this message. It's still in Drafts. |
-| `identity_rejected` | The server refused the sending identity (e.g. SES 554 identity-authorization refusal) | Sending is blocked: the mail server refused your sending identity. Check your sending address in Settings. It's still in Drafts. |
+| `identity_rejected` | A permanent refusal of `DATA` or of the body saying the login is not authorized to send as the identity. Only the Amazon SES reply (`not authorized to perform ses:SendRawEmail` or `ses:SendEmail` on an `identity/` resource) is recognized; any other refusal, including an unverified-address one that may name a recipient, stays `message_rejected` | Sending is blocked: the mail server refused your sending identity. Check your sending address in Settings. It's still in Drafts. |
 | `too_large` | The message is over the advertised `SIZE`, or the server answered 552 to `MAIL FROM` or the body | This message is too large for the mail server. It's still in Drafts. |
 | `mail_server_error` | Everything else: a temporary (4xx) refusal, a server that offers no `AUTH`, a reply that is not SMTP (a port or mode mismatch), a dropped connection, a cancelled send | The mail server couldn't send this message. It's still in Drafts. |
 

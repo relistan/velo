@@ -47,7 +47,7 @@ export interface SendEvent {
   /**
    * code is the closed failure reason (027, velo-5dw): `smtp_auth`, `too_large`,
    * `smtp_unreachable`, `smtp_tls`, `smtp_timeout`, `recipient_rejected`,
-   * `sender_rejected`, `message_rejected` or `mail_server_error`.
+   * `sender_rejected`, `message_rejected`, `identity_rejected` or `mail_server_error`.
    */
   readonly code?: string;
   /** draft is the copy a refused send left behind, so a reopen can adopt it (027). */
