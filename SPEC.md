@@ -1007,7 +1007,9 @@ using the form, as in Gmail (P5).
   (`text/plain`, `text/html`) and the attachments. Plain-text mode sends
   only `text/plain`.
 - The `text/plain` part is generated from the editor's HTML, with links
-  shown as `text <url>` and quotes prefixed with `> `.
+  shown as `text <url>` and quotes prefixed with `> `. Every line break
+  the editor shows is one line of the text, including runs of blank
+  lines.
 - Headers: `From` (the sender name and the sending address from Settings,
   which is the IMAP username when none is set, §5.6), `To`, `Cc`,
   `Subject` (RFC 2047 encoded), `Date`, `Message-ID`
@@ -1431,6 +1433,12 @@ expanded, only the one whose button was pressed prints.
   release.
 - Fields: To (with Cc and Bcc links), Subject, body. Recipients become
   chips; invalid addresses are marked before sending.
+- **Enter starts the next line, not a new paragraph**, as in Gmail. Each
+  line of the body is a `<div>` with no spacing around it, and an empty
+  line is `<div><br></div>`. In a list, Enter makes the next item, and
+  Enter on an empty item leaves the list. Paragraphs in quoted or pasted
+  HTML keep their spacing. Pasting and copying plain text keep one
+  newline per line.
 - Bottom bar: **Send** (`⌘/Ctrl+Enter`), formatting options toggle
   (bold, italic, underline, font size, colour, lists, indent, quote,
   link, remove formatting), attach, insert link, more (plain-text mode),

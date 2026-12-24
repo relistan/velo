@@ -396,7 +396,7 @@ describe("ComposeWindow", () => {
     });
     await togglePlain();
 
-    expect(editor.getText()).toBe('  a    "b" <c>\nd\n');
+    expect(editor.getText({ blockSeparator: "\n" })).toBe('  a    "b" <c>\nd\n');
 
     act(() => void editor.commands.insertContent("!"));
     await act(async () => void (await store.save(true)));
@@ -448,7 +448,7 @@ describe("ComposeWindow", () => {
     act(() => void editor.commands.undo());
     expect(store.html.value).toBe(typed);
     act(() => void editor.commands.redo());
-    expect(store.html.value).toBe("<p>rewritten</p>");
+    expect(store.html.value).toBe("<div>rewritten</div>");
   });
 
   it("shows a quote seeded while in plain mode (velo-ayf)", async () => {
@@ -502,7 +502,7 @@ describe("ComposeWindow", () => {
     await togglePlain();
     const again = screen.getByRole("textbox", { name: strings.compose.body }) as HTMLTextAreaElement;
     fireEvent.input(again, { target: { value: `${again.value}!` } });
-    expect(store.html.value).toBe("<p>a<br><br>b<br><br>- c!</p>");
+    expect(store.html.value).toBe("<div>a</div><div><br></div><div>b</div><div><br></div><div>- c!</div>");
   });
 
   it("renders the size-gate badge and the one-time attachment notice", async () => {

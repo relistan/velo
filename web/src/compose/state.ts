@@ -273,13 +273,13 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
   // The signature block sits below the typed body and above any quote (§15.5).
   // It is seeded once so a new message opens with it in place.
   const signatureBlock = deps.signature !== undefined && deps.signature.trim() !== ""
-    ? `<p>-- <br>${escapeSignature(deps.signature)}</p>`
+    ? `<div><br></div><div>-- <br>${escapeSignature(deps.signature)}</div>`
     : "";
 
   if (seed.body === undefined) {
     // A new message (or an empty seed) starts with a typed line and its
     // signature below it.
-    html.value = `<p></p>${signatureBlock}`;
+    html.value = `<div><br></div>${signatureBlock}`;
   }
 
   const syncTitle = (): void => {
@@ -354,7 +354,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       scheduleAutosave();
     },
     seedQuote: (quoteHtml) => {
-      html.value = `<p></p>${signatureBlock}${quoteHtml}`;
+      html.value = `<div><br></div>${signatureBlock}${quoteHtml}`;
     },
     addRecipient: (field, raw) => {
       const parsed = parseAddress(raw);

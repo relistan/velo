@@ -1,6 +1,6 @@
 // Plain-text compose helpers (037 B3'). The plain editor loads and writes the
-// same escaped paragraph carriage, so a reopened draft displays verbatim and
-// its next full save derives the same text/plain through HTMLToText.
+// same line carriage as the rich editor, so a reopened draft displays verbatim
+// and its next full save derives the same text/plain through HTMLToText.
 
 /** escapeHTML escapes the five HTML-significant characters. */
 export function escapeHTML(s: string): string {
@@ -12,16 +12,22 @@ export function escapeHTML(s: string): string {
     .replace(/'/g, "&#39;");
 }
 
-/** plainCarriage wraps plain text in the shape the plain editor writes. */
+/** plainCarriage wraps plain text in one <div> per line. */
 export function plainCarriage(text: string): string {
-  const lf = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (text === "") {
+    return "";
+  }
 
-  return lf === "" ? "" : `<p>${escapeHTML(lf).replace(/\n/g, "<br>")}</p>`;
+  return text
+    .split(/\r\n|\r|\n/)
+    .map((line) => `<div>${line === "" ? "<br>" : escapeHTML(line)}</div>`)
+    .join("");
 }
 
-// One bare paragraph of text and breaks: what the plain editor writes, and how
-// the rich editor serialises it again. Its whitespace is the user's own.
-const carriage = /^<p>(?:[^<\r\n]|<br>)*<\/p>$/;
+// Bare lines of text and breaks: what the plain editor writes, and how the rich
+// editor serialises unformatted text. Their whitespace is the user's own. The
+// single <p> is the form drafts saved before lines became <div>s.
+const carriage = /^(?:<p>(?:[^<\r\n]|<br>)*<\/p>|(?:<div>(?:[^<\r\n]|<br>)*<\/div>)+)$/;
 
 /**
  * plainText renders the body HTML as the textarea's text. The carriage is read
@@ -32,7 +38,7 @@ export function plainText(value: string): string {
   const body = new DOMParser().parseFromString(`<body>${value}`, "text/html").body;
 
   if (carriage.test(value)) {
-    return Array.from(body.firstChild?.childNodes ?? [], (n) => (n.nodeName === "BR" ? "\n" : n.textContent)).join("");
+    return Array.from(body.children, lineText).join("\n");
   }
 
   if (tooDeep(body)) {
@@ -45,9 +51,21 @@ export function plainText(value: string): string {
   return joinLines(lines);
 }
 
+/** lineText reads one carriage block; a <br> that ends it draws no line (lines.ts). */
+function lineText(block: Element): string {
+  const nodes = Array.from(block.childNodes);
+  if (nodes[nodes.length - 1]?.nodeName === "BR") {
+    nodes.pop();
+  }
+
+  return nodes.map((n) => (n.nodeName === "BR" ? "\n" : n.textContent)).join("");
+}
+
 interface Line {
   readonly text: string;
   readonly depth: number;
+  /** hard marks a blank line a <br> drew, which is never collapsed. */
+  hard?: boolean;
 }
 
 // The tag, class and link-scheme sets mirror internal/compose/plaintext.go and
@@ -122,10 +140,19 @@ function flatText(root: Node): string {
 function layOut(parent: Node, depth: number, lines: Line[]): void {
   let run = "";
 
+  // A break ends the line before it, or draws a blank line when there is none;
+  // a run's last break adds nothing.
   const flush = (): void => {
-    for (const text of runLines(run)) {
-      lines.push({ text, depth });
-    }
+    const segments = run.split("\n");
+
+    segments.forEach((segment, i) => {
+      const text = segment.replace(/\s+/g, " ").trim();
+      if (text !== "") {
+        lines.push({ text, depth });
+      } else if (i + 1 < segments.length) {
+        lines.push({ text: "", depth, hard: true });
+      }
+    });
 
     run = "";
   };
@@ -198,9 +225,6 @@ function layOutBlock(el: Element, depth: number, lines: Line[]): void {
     layOut(el, depth, lines);
 
     if (/^(p|h[1-6])$/.test(tag)) {
-      lines.push({ text: "", depth });
-    } else if (tag === "div" && lines.length === start && el.querySelector("br") !== null) {
-      // <div><br></div> is how Gmail writes an empty line.
       lines.push({ text: "", depth });
     }
   }
@@ -293,18 +317,6 @@ function linkSuffix(el: Element): string {
   return ` <${href}>`;
 }
 
-/** runLines splits one inline run into trimmed lines without edge blanks. */
-function runLines(run: string): string[] {
-  const text = run
-    .split("\n")
-    .map((line) => line.replace(/\s+/g, " ").trim())
-    .join("\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .replace(/^\n+|\n+$/g, "");
-
-  return text === "" ? [] : text.split("\n");
-}
-
 /** trimBlank drops the blank lines at both edges of lines[start:]. */
 function trimBlank(lines: Line[], start: number): void {
   while (lines.length > start && lines[lines.length - 1]?.text === "") {
@@ -316,13 +328,20 @@ function trimBlank(lines: Line[], start: number): void {
   }
 }
 
-/** joinLines collapses blank runs and applies the `> ` quote markers. */
+/** joinLines collapses undrawn blank runs and applies the `> ` quote markers. */
 function joinLines(lines: Line[]): string {
-  const out = lines.filter((line, i) => {
-    const prev = lines[i - 1];
+  const out: Line[] = [];
 
-    return line.text !== "" || prev === undefined || prev.text !== "" || prev.depth !== line.depth;
-  });
+  for (const line of lines) {
+    const prev = out[out.length - 1];
+    // A paragraph's own gap absorbs the first drawn blank line.
+    if (line.text === "" && prev?.text === "" && prev.depth === line.depth && !(line.hard && prev.hard)) {
+      prev.hard ||= line.hard === true;
+      continue;
+    }
+
+    out.push({ ...line });
+  }
 
   const first = out.findIndex((line) => line.text !== "");
   if (first < 0) {

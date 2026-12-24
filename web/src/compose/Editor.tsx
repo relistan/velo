@@ -2,6 +2,7 @@ import type { JSX } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Editor } from "./tiptap";
 import { strings } from "../app/strings";
+import { fromWire, toWire } from "./lines";
 import { carriageParseOptions, plainCarriage, plainText } from "./plain";
 import "./compose.css";
 
@@ -83,13 +84,14 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
       const editor = new mod.Editor({
         element: hostRef.current,
         extensions: mod.editorExtensions() as never,
-        content: lastApplied.current,
+        content: fromWire(lastApplied.current),
         parseOptions: carriageParseOptions(lastApplied.current),
         editorProps: {
+          ...mod.editorOptions.editorProps,
           attributes: { "aria-label": strings.compose.body },
         },
         onUpdate: ({ editor: e }) => {
-          const html = e.getHTML();
+          const html = toWire(e.getHTML());
           lastApplied.current = html;
           onChangeRef.current(html);
         },
@@ -128,7 +130,7 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
     }
 
     lastApplied.current = initialHtml;
-    mod.replaceContent(editor, initialHtml, carriageParseOptions(initialHtml));
+    mod.replaceContent(editor, fromWire(initialHtml), carriageParseOptions(initialHtml));
   }, [initialHtml, ready, plain]);
 
   return (
