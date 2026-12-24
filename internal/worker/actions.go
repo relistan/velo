@@ -138,7 +138,19 @@ func (w *worker) runAction(
 	finalized := make(map[int64]bool)
 	forwardDest := make(map[int][]uint32)
 
+	stars := isStarOps(plan.Ops)
+	if stars {
+		if err := w.startStars(ctx, plan.Ops, byID); err != nil {
+			return err
+		}
+	}
+
 	if err := w.execOps(ctx, sess, plan.Ops, byID, byName, finalized, forwardDest, false); err != nil {
+		if stars {
+			w.revertStars(ctx, plan.Ops, byID, finalized)
+			defer w.publishStars(context.WithoutCancel(ctx), plan.Ops, byID)
+		}
+
 		// Reconcile the rows we did not already finalise from the server, clear
 		// every pending marker, then surface the failure (P1).
 		w.reconcileAfterFailure(ctx, sess, req, finalized)
@@ -189,7 +201,21 @@ func (w *worker) undoAction(ctx context.Context, actionID string) JobResult {
 		}
 
 		finalized := make(map[int64]bool)
-		return w.execOps(ctx, sess, entry.inverse, byID, byName, finalized, entry.forwardDest, true)
+
+		stars := isStarOps(entry.inverse)
+		if stars {
+			if werr := w.startStars(ctx, entry.inverse, byID); werr != nil {
+				return werr
+			}
+		}
+
+		uerr := w.execOps(ctx, sess, entry.inverse, byID, byName, finalized, entry.forwardDest, true)
+		if uerr != nil && stars {
+			w.revertStars(ctx, entry.inverse, byID, finalized)
+			w.publishStars(context.WithoutCancel(ctx), entry.inverse, byID)
+		}
+
+		return uerr
 	})
 	if err != nil {
 		w.log.Warn("worker: undo failed", "user_hash", w.hash, "action_id", actionID, "error", err)
@@ -205,6 +231,111 @@ func (w *worker) undoAction(ctx context.Context, actionID string) JobResult {
 	w.requestSync()
 
 	return result
+}
+
+// isStarOps reports a star or unstar plan: nothing but \Flagged stores.
+func isStarOps(ops []mailbox.Op) bool {
+	for _, op := range ops {
+		if op.Kind != mailbox.OpStoreFlags || len(op.Flags) != 1 || op.Flags[0] != string(imapc.FlagFlagged) {
+			return false
+		}
+	}
+
+	return len(ops) > 0
+}
+
+// startStars shows a star change in the cache and announces it ahead of the
+// STORE. A partial write is taken back.
+func (w *worker) startStars(ctx context.Context, ops []mailbox.Op, byID map[int64]store.CachedFolder) error {
+	if err := w.writeStars(ctx, ops, byID, nil, false); err != nil {
+		w.revertStars(ctx, ops, byID, nil)
+
+		return err
+	}
+
+	w.publishStars(ctx, ops, byID)
+
+	return nil
+}
+
+// writeStars applies the ops to the cache ahead of the server, so Starred is
+// right while the STORE is still in flight. revert flips each op; rows in skip
+// are left alone.
+func (w *worker) writeStars(
+	ctx context.Context, ops []mailbox.Op, byID map[int64]store.CachedFolder, skip map[int64]bool, revert bool,
+) error {
+	for _, op := range ops {
+		folder, ok := folderInMap(byID, op.Folder)
+		if !ok {
+			return ErrMailServer
+		}
+
+		rows, err := w.cache.RowIDsByUIDs(ctx, folder.ID, op.UIDs)
+		if err != nil {
+			return err
+		}
+
+		ids := make([]int64, 0, len(rows))
+		for _, id := range rows {
+			if !skip[id] {
+				ids = append(ids, id)
+			}
+		}
+
+		if err := w.cache.UpdateFlags(ctx, ids, (op.FlagOp == mailbox.FlagAdd) != revert, op.Flags); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// revertStars undoes writeStars for the stores the server never confirmed.
+func (w *worker) revertStars(
+	ctx context.Context, ops []mailbox.Op, byID map[int64]store.CachedFolder, confirmed map[int64]bool,
+) {
+	if err := w.writeStars(context.WithoutCancel(ctx), ops, byID, confirmed, true); err != nil {
+		w.log.Warn("worker: revert star", "user_hash", w.hash, "error", err)
+	}
+}
+
+// publishStars announces the conversations and folders a star change touched.
+// The sync that follows cannot: the cache already matches the server.
+func (w *worker) publishStars(ctx context.Context, ops []mailbox.Op, byID map[int64]store.CachedFolder) {
+	tracker := newPassTracker()
+
+	var ids []int64
+
+	for _, op := range ops {
+		folder, ok := folderInMap(byID, op.Folder)
+		if !ok {
+			continue
+		}
+
+		tracker.markFolder(folder.ID)
+
+		rows, err := w.cache.RowIDsByUIDs(ctx, folder.ID, op.UIDs)
+		if err != nil {
+			w.log.Warn("worker: publish star", "user_hash", w.hash, "error", err)
+
+			continue
+		}
+
+		for _, id := range rows {
+			ids = append(ids, id)
+		}
+	}
+
+	keys, err := w.cache.ThreadKeys(ctx, ids)
+	if err != nil {
+		w.log.Warn("worker: publish star", "user_hash", w.hash, "error", err)
+	}
+
+	for _, key := range keys {
+		tracker.markThread(key)
+	}
+
+	w.publish(events.Event{Name: events.NameChanged, Data: tracker.changedEvent()})
 }
 
 // execOps runs the logical ops in order, applying each op's cache effect on

@@ -414,6 +414,20 @@ function cacheKey(route: Route, size: number, conversationView: boolean): string
   return `${view}|p${route.page}|s${size}|c${conversationView ? 1 : 0}`;
 }
 
+/** routeOfCacheKey recovers the view a cacheKey names. */
+function routeOfCacheKey(key: string): Route {
+  const view = key.slice(0, key.lastIndexOf("|p"));
+  if (view.startsWith("folder:")) {
+    return { view: "folder", folderName: view.slice("folder:".length), page: 1 };
+  }
+
+  if (view.startsWith("search:")) {
+    return { view: "search", query: view.slice("search:".length), page: 1 };
+  }
+
+  return { view: view as Route["view"], page: 1 };
+}
+
 /**
  * searchNoticeDeadlineMs bounds the "Searching older mail…" notice on the
  * injected clock. The deadline ends the notice without refetching, so a silent
@@ -1239,6 +1253,23 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   };
   const unsubscribeReadState = readState.subscribe(applyReadState);
 
+  // dropStaleCopies forgets the cached pages and conversations a changed hint
+  // makes out of date, so the next visit reads them again.
+  const dropStaleCopies = (folderIDs: ReadonlySet<number>, threadKeys: ReadonlySet<string>): void => {
+    const broad = folderIDs.size === 0 && threadKeys.size === 0;
+    for (const key of [...cache.keys()]) {
+      if (broad || listMatchesFolder(routeOfCacheKey(key), folders.value, folderIDs)) {
+        cache.delete(key);
+      }
+    }
+
+    for (const [key, detail] of [...detailCache]) {
+      if (broad || threadKeys.has(detail.key)) {
+        detailCache.delete(key);
+      }
+    }
+  };
+
   // refetchIfAffected refreshes the visible page or conversation only when the
   // changed hint names it (SPEC §14.3). Folders are compared by id, threads by
   // key, and an empty affected set means "everything" (a broad pass).
@@ -1247,6 +1278,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     const folderIDs = new Set(changed.folders);
     const threadKeys = new Set(changed.threads);
     const broad = folderIDs.size === 0 && threadKeys.size === 0;
+    dropStaleCopies(folderIDs, threadKeys);
 
     if (current.threadKey !== undefined) {
       const affected =
@@ -2074,53 +2106,161 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       req.op === "not_spam" ||
       req.op === "empty_trash" ||
       req.op === "empty_junk";
-    const starred = req.op === "star" ? true : req.op === "unstar" ? false : undefined;
     const empties = req.op === "empty_trash" || req.op === "empty_junk";
 
     const matchesThread = (key: string): boolean => empties || keys.has(key);
     const matchesMessage = (id: number, threadKey: string): boolean => empties || ids.has(id) || keys.has(threadKey);
 
     const list = listState.value;
-    if (list.kind === "ready") {
-      const items = list.response.items.flatMap((item) => {
-        const hit = "key" in item ? matchesThread(item.key) : matchesMessage(item.id, item.threadKey);
-        if (!hit) {
-          return [item];
-        }
+    if (list.kind !== "ready" || !removes) {
+      return;
+    }
 
-        if (removes) {
-          return [];
-        }
+    const items = list.response.items.filter(
+      (item) => !("key" in item ? matchesThread(item.key) : matchesMessage(item.id, item.threadKey)),
+    );
+    const removed = list.response.items.length - items.length;
+    listState.value = {
+      kind: "ready",
+      response: { total: Math.max(0, list.response.total - removed), items },
+    };
+    // After an optimistic removal, drop gone keys so the toolbar count never
+    // names mail that has left the page (034 plan §5).
+    const present = new Set(items.map(rowKey));
+    const kept = [...selection.value].filter((key) => present.has(key));
+    if (kept.length !== selection.value.size) {
+      selection.value = new Set(kept);
+    }
+  };
 
-        return [{ ...item, starred: starred ?? item.starred }];
-      });
-      const removed = list.response.items.length - items.length;
-      listState.value = {
-        kind: "ready",
-        response: { total: Math.max(0, list.response.total - (removes ? removed : 0)), items },
-      };
-      if (removes) {
-        // After an optimistic removal, drop gone keys so the toolbar count never
-        // names mail that has left the page (034 plan §5).
-        const present = new Set(items.map(rowKey));
-        const kept = [...selection.value].filter((key) => present.has(key));
-        if (kept.length !== selection.value.size) {
-          selection.value = new Set(kept);
-        }
+  // applyStar shows a star or unstar in every view this tab holds, not only the
+  // visible one, and returns how to take it back.
+  const applyStar = (req: ActionRequest): (() => void) => {
+    const starred = req.op === "star";
+    const keys = new Set(req.threads ?? []);
+    const ids = new Set(req.messages ?? []);
+    // The keys of conversations named by message id, and whether each still has
+    // a star, as far as the loaded conversations say.
+    const stillStarred = new Map<string, boolean>();
+    const undos: (() => void)[] = [];
+
+    const patchDetail = (detail: ThreadDetail): ThreadDetail => {
+      const whole = keys.has(detail.key);
+      if (!whole && !detail.messages.some((m) => ids.has(m.id))) {
+        return detail;
+      }
+
+      // Star marks the newest message only; unstar clears them all (SPEC §8.4).
+      const newest = detail.messages.length - 1;
+      const messages = detail.messages.map((m, i) =>
+        ids.has(m.id) || (whole && (!starred || i === newest)) ? { ...m, starred } : m,
+      );
+      const any = starred || messages.some((m) => m.starred);
+      stillStarred.set(detail.key, any);
+      return { ...detail, messages, starred: any };
+    };
+
+    for (const [key, cached] of [...detailCache]) {
+      const next = patchDetail(cached);
+      if (next !== cached) {
+        detailCache.set(key, next);
+        undos.push(() => {
+          if (detailCache.get(key) === next) {
+            detailCache.set(key, cached);
+          } else {
+            detailCache.delete(key);
+          }
+        });
       }
     }
 
     const detail = detailState.value;
-    if (detail.kind === "ready" && route.value.threadKey !== undefined && starred !== undefined) {
-      const messages = detail.detail.messages.map((m) => ({ ...m, starred: starred ?? m.starred }));
-      const next: ThreadDetail = { ...detail.detail, messages };
-      detailState.value = { kind: "ready", detail: next };
-      for (const [key, cached] of detailCache) {
-        if (cached.key === detail.detail.key) {
-          detailCache.set(key, next);
-        }
+    if (detail.kind === "ready") {
+      const patched = patchDetail(detail.detail);
+      if (patched !== detail.detail) {
+        const next: DetailState = { kind: "ready", detail: patched };
+        detailState.value = next;
+        undos.push(() => {
+          if (detailState.value === next) {
+            detailState.value = detail;
+          }
+        });
       }
     }
+
+    // Unstarring whole conversations takes them out of the Starred view. Any
+    // other change to its membership is the server's to answer.
+    const patchPage = (response: ThreadsResponse, inStarred: boolean): ThreadsResponse => {
+      let touched = false;
+      const items = response.items.flatMap((item) => {
+        const thread = "key" in item;
+        const threadKey = thread ? item.key : item.threadKey;
+        const hit = keys.has(threadKey) || (thread ? stillStarred.has(item.key) : ids.has(item.id));
+        if (!hit) {
+          return [item];
+        }
+
+        touched = true;
+        if (inStarred && !starred && keys.has(threadKey)) {
+          return [];
+        }
+
+        return [{ ...item, starred: thread ? (stillStarred.get(item.key) ?? starred) : starred }];
+      });
+      if (!touched) {
+        return response;
+      }
+
+      return { ...response, total: Math.max(0, response.total - (response.items.length - items.length)), items };
+    };
+
+    for (const [key, cached] of [...cache]) {
+      const inStarred = key.startsWith("starred|");
+      // A cached Starred page cannot be given a row it never had, so it is read
+      // again on the next visit.
+      const next = inStarred && (starred || ids.size > 0) ? undefined : patchPage(cached, inStarred);
+      if (next === cached) {
+        continue;
+      }
+
+      if (next === undefined) {
+        cache.delete(key);
+      } else {
+        cache.set(key, next);
+      }
+
+      undos.push(() => {
+        if (cache.get(key) === next) {
+          cache.set(key, cached);
+        } else {
+          cache.delete(key);
+        }
+      });
+    }
+
+    const list = listState.value;
+    if (list.kind === "ready") {
+      const response = patchPage(list.response, route.value.view === "starred");
+      if (response !== list.response) {
+        const next: ListState = { kind: "ready", response };
+        const selected = selection.value;
+        listState.value = next;
+        const present = new Set(response.items.map(rowKey));
+        selection.value = new Set([...selected].filter((key) => present.has(key)));
+        undos.push(() => {
+          if (listState.value === next) {
+            listState.value = list;
+            selection.value = selected;
+          }
+        });
+      }
+    }
+
+    return () => {
+      for (const undo of undos) {
+        undo();
+      }
+    };
   };
 
   const isDeleteAction = (op: ActionKind): boolean =>
@@ -2479,7 +2619,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
           }
         : undefined;
     const deleteSnapshot = isDeleteAction(req.op) ? applyOptimisticDelete(req) : undefined;
-    if (deleteSnapshot === undefined && readUpdate === undefined) {
+    const revertStar = req.op === "star" || req.op === "unstar" ? applyStar(req) : undefined;
+    if (deleteSnapshot === undefined && revertStar === undefined && readUpdate === undefined) {
       applyOptimistic(req);
     }
     const readEffect = readUpdate === undefined ? null : readState.emit(readUpdate);
@@ -2512,8 +2653,9 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       if (failed !== null) {
         // A worker failure settled before the reply (an async delete answers
         // 200), so the event is this action's outcome, not a second report.
-        // Revert any optimistic read-state change before showing the failure.
+        // Revert any optimistic read or star change before showing the failure.
         readEffect?.revert();
+        revertStar?.();
         showToast(failed, { tone: "error" });
       } else if (reply.undoable) {
         showToast(actionDoneLabel(req.op), { undo: () => void undoAction(reply.action_id) });
@@ -2539,6 +2681,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         // state before refreshing the server's truth.
         readEffect.revert();
       }
+
+      revertStar?.();
 
       if (deleteSnapshot !== undefined) {
         // A delete failure restores the rows and any open conversation at once,

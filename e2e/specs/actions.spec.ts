@@ -33,6 +33,29 @@ test.describe("actions", () => {
     await expect(page.getByRole("grid", { name: strings.shell.listLabel })).toContainText("Lunch on Friday");
   });
 
+  test("shows a star and unstar in Starred at once, in this tab and another", async ({ page, velo }) => {
+    await signIn(page, velo);
+    const grid = page.getByRole("grid", { name: strings.shell.listLabel });
+    // Visit Starred first, so this tab holds a cached, empty copy of it.
+    await page.locator('a[href="/starred"]').click();
+    await expect(page.getByText(strings.shell.empty)).toBeVisible();
+
+    const other = await page.context().newPage();
+    await other.goto(`${velo.url}/starred`);
+    await expect(other.getByText(strings.shell.empty)).toBeVisible();
+
+    await page.locator('a[href="/inbox"]').click();
+    const row = grid.getByRole("row").filter({ hasText: "Lunch on Friday" });
+    await row.getByRole("button", { name: strings.shell.starRow }).click();
+    await page.locator('a[href="/starred"]').click();
+    await expect(grid).toContainText("Lunch on Friday");
+    await expect(other.getByRole("grid", { name: strings.shell.listLabel })).toContainText("Lunch on Friday");
+
+    await row.getByRole("button", { name: strings.shell.unstarRow }).click();
+    await expect(page.getByText(strings.shell.empty)).toBeVisible();
+    await expect(other.getByText(strings.shell.empty)).toBeVisible();
+  });
+
   test("select-all then delete moves the selection to Trash", async ({ page, velo }) => {
     await signIn(page, velo);
     const grid = page.getByRole("grid", { name: strings.shell.listLabel });

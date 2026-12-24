@@ -18,6 +18,8 @@ type fakePublisher struct {
 	// notify, when set, receives a signal on every published event, so a test
 	// can synchronise on a send's terminal event instead of polling (025).
 	notify chan struct{}
+	// onPublish, when set, runs on the publishing goroutine for every event.
+	onPublish func(events.Event)
 }
 
 // published is one recorded (userID, event) pair.
@@ -30,6 +32,10 @@ func (f *fakePublisher) Publish(userID int64, ev events.Event) {
 	f.mu.Lock()
 	f.events = append(f.events, published{userID: userID, event: ev})
 	f.mu.Unlock()
+
+	if f.onPublish != nil {
+		f.onPublish(ev)
+	}
 
 	if f.notify != nil {
 		select {
