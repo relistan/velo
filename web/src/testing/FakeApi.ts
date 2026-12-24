@@ -62,7 +62,7 @@ export type RecordedCall =
   | { readonly kind: "sendDraft"; readonly key: string; readonly request: DraftSaveRequest }
   | { readonly kind: "undoSend"; readonly id: string }
   | { readonly kind: "deleteDraft"; readonly key: string; readonly identity: DraftIdentity }
-  | { readonly kind: "readDraft"; readonly id: number }
+  | { readonly kind: "readDraft"; readonly id: number; readonly messageId?: string }
   | { readonly kind: "upload"; readonly name: string }
   | { readonly kind: "settings" }
   | { readonly kind: "patchSettings"; readonly patch: SettingsPatch }
@@ -797,8 +797,8 @@ export class FakeApi implements ApiClient {
     }
   }
 
-  async readDraft(id: number): Promise<ParsedDraft> {
-    this.calls.push({ kind: "readDraft", id });
+  async readDraft(id: number, messageId?: string): Promise<ParsedDraft> {
+    this.calls.push({ kind: "readDraft", id, ...(messageId === undefined ? {} : { messageId }) });
 
     const parsed = this.parsedDraftData.get(id);
     if (parsed === undefined) {

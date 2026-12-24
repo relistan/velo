@@ -323,7 +323,7 @@ func (s *server) serveDraftParse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, ok := s.submitDraft(w, r, sess, user, worker.NewDraftReadJob(id))
+	res, ok := s.submitDraft(w, r, sess, user, worker.NewDraftReadJob(id, strings.Trim(r.URL.Query().Get("messageId"), "<> ")))
 	if !ok {
 		return
 	}

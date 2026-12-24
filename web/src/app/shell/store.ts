@@ -339,7 +339,7 @@ export interface ShellStore {
   /** closeInline closes the inline draft, full-saving it first. */
   closeInline(): void;
   /** openDraft parses a stored draft back into compose state (SPEC §12.1). */
-  openDraft(id: number): Promise<void>;
+  openDraft(id: number, messageId?: string): Promise<void>;
   /** closeCompose removes one window (its draft key) or the active one. */
   closeCompose(key?: string): void;
   /** showToast adds a toast; the caller may attach Undo. */
@@ -767,10 +767,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // openDraft reopens a stored draft (SPEC §12.1): the parse-back carries both
   // the compose content and the server copy, so the reopened window adopts the
   // identity its next save must supersede instead of appending a duplicate.
-  const openDraft = async (id: number): Promise<void> => {
+  const openDraft = async (id: number, messageId?: string): Promise<void> => {
     let parsed: ParsedDraft;
     try {
-      parsed = await deps.api.readDraft(id);
+      parsed = await deps.api.readDraft(id, messageId);
     } catch (err) {
       const message = (err as Partial<ApiError>).message;
       showToast(message !== undefined && message !== "" ? message : strings.actions.failed, { tone: "error" });
@@ -2941,7 +2941,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     // A draft row reopens compose instead of a read-only conversation; the
     // message id is the parse-back key (SPEC §12.1).
     if (route.value.view === "drafts" && !isThreadRow(item)) {
-      void openDraft(item.id);
+      void openDraft(item.id, item.messageId);
       return;
     }
 

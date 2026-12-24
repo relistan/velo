@@ -979,6 +979,11 @@ using the form, as in Gmail (P5).
 - Opening an existing draft from Drafts parses it back into compose
   state; its attachments are referenced in place on the server. Uploads
   not used by any draft are deleted after 24 hours.
+  A list row can outlive the copy it names (a later save, possibly from
+  another tab or client), so the SPA opens a draft with the row's
+  `messageId` as well as its id, and the server finds the live copy in
+  Drafts by `Message-ID`, keeping the row's own copy when it is still
+  there. A draft with no live copy is a 404.
 - **Discard.** The compose window closes at once and the delete runs in
   the background (`DELETE /api/drafts/{key}` answers 204 when the delete
   is queued, not done). The SPA hides the draft's row, and takes it off

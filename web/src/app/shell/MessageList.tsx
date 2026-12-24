@@ -415,7 +415,7 @@ function RowShell(props: {
         // A Drafts row reopens compose instead of a read-only conversation
         // (SPEC §12.1): the message id is the parse-back key.
         if (store.route.value.view === "drafts" && isMessage(item)) {
-          void store.openDraft(item.id);
+          void store.openDraft(item.id, item.messageId);
           return;
         }
 

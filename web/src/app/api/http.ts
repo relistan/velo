@@ -242,8 +242,9 @@ export class HttpApiClient implements ApiClient {
     await this.readBody(response);
   }
 
-  async readDraft(id: number): Promise<ParsedDraft> {
-    const response = await this.request(`/api/drafts/${encodeURIComponent(String(id))}`, { method: "GET" });
+  async readDraft(id: number, messageId?: string): Promise<ParsedDraft> {
+    const query = messageId === undefined ? "" : `?messageId=${encodeURIComponent(messageId)}`;
+    const response = await this.request(`/api/drafts/${encodeURIComponent(String(id))}${query}`, { method: "GET" });
 
     return (await this.readBody(response)) as ParsedDraft;
   }

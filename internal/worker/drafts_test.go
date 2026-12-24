@@ -737,7 +737,7 @@ func TestDraftParseBack(t *testing.T) {
 		t.Fatalf("cached drafts = %d, want 1", len(msgs))
 	}
 
-	res := h.submitDraft(NewDraftReadJob(msgs[0].ID))
+	res := h.submitDraft(NewDraftReadJob(msgs[0].ID, ""))
 	if res.Err != nil {
 		t.Fatalf("read-draft error = %v", res.Err)
 	}
@@ -810,7 +810,7 @@ func TestDraftParseBackPlainText(t *testing.T) {
 		t.Fatalf("cached drafts = %d, want 1", len(msgs))
 	}
 
-	res := h.submitDraft(NewDraftReadJob(msgs[0].ID))
+	res := h.submitDraft(NewDraftReadJob(msgs[0].ID, ""))
 	if res.Err != nil {
 		t.Fatalf("read-draft error = %v", res.Err)
 	}
@@ -862,7 +862,7 @@ func TestDraftParseBackPendingAttachments(t *testing.T) {
 		t.Fatalf("cached drafts = %d, want 1", len(msgs))
 	}
 
-	res := h.submitDraft(NewDraftReadJob(msgs[0].ID))
+	res := h.submitDraft(NewDraftReadJob(msgs[0].ID, ""))
 	if res.Err != nil {
 		t.Fatalf("read-draft error = %v", res.Err)
 	}
@@ -887,7 +887,7 @@ func TestDraftReadForeignIsNotFound(t *testing.T) {
 		t.Fatalf("cached inbox messages = %d, want 1", len(msgs))
 	}
 
-	res := h.submitDraft(NewDraftReadJob(msgs[0].ID))
+	res := h.submitDraft(NewDraftReadJob(msgs[0].ID, ""))
 	if !errors.Is(res.Err, ErrDraftNotFound) {
 		t.Fatalf("read-draft(inbox message) = %v, want ErrDraftNotFound", res.Err)
 	}
@@ -985,7 +985,7 @@ func TestDraftSaveKeepsReplyThreading(t *testing.T) {
 		t.Fatalf("cached drafts = %d, want 1", len(msgs))
 	}
 
-	res := h.submitDraft(NewDraftReadJob(msgs[0].ID))
+	res := h.submitDraft(NewDraftReadJob(msgs[0].ID, ""))
 	if res.Err != nil || res.Draft == nil || res.Draft.Parsed == nil {
 		t.Fatalf("read-draft = %+v / %v", res.Draft, res.Err)
 	}
@@ -1188,5 +1188,116 @@ func TestDraftSaveAcceptedMessageIDsReplaceEndToEnd(t *testing.T) {
 				t.Errorf("server drafts = %d, want 1 (one message that changes)", len(drafts))
 			}
 		})
+	}
+}
+
+// openDraftRow ingests the single saved draft and opens it by row id, so its
+// body is cached, and returns that row id.
+func (h *harness) openDraftRow(messageID string) int64 {
+	h.t.Helper()
+
+	var msgs []store.CachedMessage
+	for attempt := 0; attempt < 4; attempt++ {
+		h.nextSync()
+
+		msgs = h.cacheMessages("Drafts")
+		if len(msgs) == 1 {
+			break
+		}
+	}
+
+	if len(msgs) != 1 {
+		h.t.Fatalf("cached drafts = %d, want 1", len(msgs))
+	}
+
+	if res := h.submitDraft(NewDraftReadJob(msgs[0].ID, messageID)); res.Err != nil {
+		h.t.Fatalf("read-draft error = %v", res.Err)
+	}
+
+	return msgs[0].ID
+}
+
+// TestDraftReadStaleRowOpensLiveCopy proves a row left over from before a later
+// save (another tab, another client, or a sync not yet run) still opens the
+// draft, with the live copy's content and identity.
+func TestDraftReadStaleRowOpensLiveCopy(t *testing.T) {
+	t.Parallel()
+
+	h := draftSaveHarness(t)
+
+	first := h.saveOne(&DraftSave{Key: "k1", Message: draftMessage(), Full: true})
+	row := h.openDraftRow(first.MessageID)
+
+	m := draftMessage()
+	m.Subject = "Second subject"
+	second := h.saveOne(&DraftSave{
+		Key: "k1", Message: m, Full: true, MessageID: first.MessageID,
+		Replace: DraftIdentity{UID: first.UID, UIDValidity: first.UIDValidity, MessageID: first.MessageID},
+	})
+
+	// The stale row id, and one the cache no longer holds.
+	for _, id := range []int64{row, row + 1000} {
+		res := h.submitDraft(NewDraftReadJob(id, first.MessageID))
+		if res.Err != nil {
+			t.Fatalf("read-draft(row %d) error = %v", id, res.Err)
+		}
+
+		if got := res.Draft.Parsed.Message.Subject; got != "Second subject" {
+			t.Errorf("row %d Subject = %q, want the live copy's", id, got)
+		}
+
+		if res.Draft.UID != second.UID || res.Draft.UIDValidity != second.UIDValidity {
+			t.Errorf("row %d identity = %d / %d, want %d / %d",
+				id, res.Draft.UID, res.Draft.UIDValidity, second.UID, second.UIDValidity)
+		}
+	}
+}
+
+// TestDraftReadKeepsClickedCopy proves that of two copies under one Message-ID
+// (the two-clients conflict) the row's own copy opens, not the newest.
+func TestDraftReadKeepsClickedCopy(t *testing.T) {
+	t.Parallel()
+
+	h := draftSaveHarness(t)
+
+	first := h.saveOne(&DraftSave{Key: "k1", Message: draftMessage(), Full: true})
+	row := h.openDraftRow(first.MessageID)
+
+	m := draftMessage()
+	m.Subject = "Second subject"
+	h.saveOne(&DraftSave{Key: "k2", Message: m, Full: true, MessageID: first.MessageID})
+
+	res := h.submitDraft(NewDraftReadJob(row, first.MessageID))
+	if res.Err != nil {
+		t.Fatalf("read-draft error = %v", res.Err)
+	}
+
+	if res.Draft.UID != first.UID {
+		t.Errorf("UID = %d, want the clicked copy %d", res.Draft.UID, first.UID)
+	}
+}
+
+// TestDraftReadGoneDraftIsNotFound proves a draft deleted from the server is
+// ErrDraftNotFound even while the cache still holds its row and body, and that a
+// Message-ID matching only part of a draft's finds nothing.
+func TestDraftReadGoneDraftIsNotFound(t *testing.T) {
+	t.Parallel()
+
+	h := draftSaveHarness(t)
+
+	saved := h.saveOne(&DraftSave{Key: "k1", Message: draftMessage(), Full: true})
+	row := h.openDraftRow(saved.MessageID)
+
+	if res := h.submitDraft(NewDraftReadJob(row, saved.MessageID[1:])); !errors.Is(res.Err, ErrDraftNotFound) {
+		t.Errorf("read-draft(partial id) = %v, want ErrDraftNotFound", res.Err)
+	}
+
+	claim := DraftIdentity{UID: saved.UID, UIDValidity: saved.UIDValidity, MessageID: saved.MessageID}
+	if res := h.submitDraft(NewDraftDiscardJob(claim)); res.Err != nil {
+		t.Fatalf("discard error = %v", res.Err)
+	}
+
+	if res := h.submitDraft(NewDraftReadJob(row, saved.MessageID)); !errors.Is(res.Err, ErrDraftNotFound) {
+		t.Fatalf("read-draft(deleted) = %v, want ErrDraftNotFound", res.Err)
 	}
 }
