@@ -1,6 +1,6 @@
-import { screen, waitFor } from "@testing-library/preact";
+import { act, screen, waitFor } from "@testing-library/preact";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SessionResponse, ThreadDetail, ThreadsResponse } from "../api/types";
 import { FakeApi } from "../../testing/FakeApi";
 import { renderApp } from "../../testing/renderApp";
@@ -116,5 +116,191 @@ describe("Compose launcher and reply seeding", () => {
       expect(html).toContain("Original body");
       expect(html).toContain("wrote:");
     });
+  });
+});
+
+describe("Focus on starting a reply (SPEC §15.4)", () => {
+  function conversationApi(): FakeApi {
+    return new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", inbox())
+      .onThreadDetail("keythread", detail("keythread"))
+      .onMessageHTML(1, "<p>Original body</p>");
+  }
+
+  // Opening focuses the heading; act only once that has happened.
+  async function openConversation(api: FakeApi = conversationApi()): Promise<ReturnType<typeof signedIn>> {
+    const app = signedIn(api, "/inbox/keythread");
+    const heading = await screen.findByRole("heading", { level: 1, name: "Hello there" });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+
+    return app;
+  }
+
+  const body = (): Element | null => document.querySelector(".ProseMirror");
+
+  // The caret sits in the empty typed line at the top, above the quote.
+  async function expectCaretAtStartOfBody(): Promise<void> {
+    await waitFor(() => {
+      expect(body()).not.toBeNull();
+      expect(document.activeElement).toBe(body());
+      expect(document.getSelection()?.anchorNode).toBe(body()?.firstElementChild);
+    });
+  }
+
+  it.each([strings.compose.reply, strings.compose.replyAll])("puts the caret in the body after %s", async (name) => {
+    const user = userEvent.setup({ delay: null });
+    await openConversation();
+
+    await user.click(await screen.findByRole("button", { name }));
+
+    await expectCaretAtStartOfBody();
+    expect(body()?.innerHTML).toContain("Original body");
+  });
+
+  it.each(["r", "a"])("puts the caret in the body after the %s shortcut", async (key) => {
+    const user = userEvent.setup({ delay: null });
+    await openConversation();
+
+    await user.keyboard(key);
+
+    await expectCaretAtStartOfBody();
+  });
+
+  it.each(["button", "shortcut"])("puts focus in To after Forward by %s", async (how) => {
+    const user = userEvent.setup({ delay: null });
+    await openConversation();
+    const button = await screen.findByRole("button", { name: strings.compose.forward });
+
+    if (how === "button") {
+      await user.click(button);
+    } else {
+      await user.keyboard("f");
+    }
+
+    await waitFor(() => expect(body()?.innerHTML).toContain("Original body"));
+    const to = screen.getByRole("combobox", { name: strings.compose.to });
+    expect(document.activeElement).toBe(to);
+    expect((to as HTMLInputElement).value).toBe("");
+  });
+
+  it("waits on the window for the quote, then moves to the body", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = conversationApi().holdMessageHTML();
+    await openConversation(api);
+
+    await user.click(await screen.findByRole("button", { name: strings.compose.reply }));
+
+    const window = await screen.findByRole("region", { name: "Re: Hello there" });
+    await waitFor(() => expect(body()).not.toBeNull());
+    expect(document.activeElement).toBe(window);
+
+    api.releaseMessageHTML();
+
+    await expectCaretAtStartOfBody();
+  });
+
+  it("leaves focus where the user moved it while the quote was loading", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = conversationApi().holdMessageHTML();
+    await openConversation(api);
+
+    await user.click(await screen.findByRole("button", { name: strings.compose.reply }));
+    const subject = await screen.findByRole("textbox", { name: strings.compose.subject });
+    await user.click(subject);
+    api.releaseMessageHTML();
+
+    await waitFor(() => expect(body()?.innerHTML).toContain("Original body"));
+    expect(document.activeElement).toBe(subject);
+  });
+
+  it("still reaches the body when the quote cannot be fetched", async () => {
+    const user = userEvent.setup({ delay: null });
+    await openConversation(conversationApi().onMessageHTMLError({ status: 500, code: "internal", message: "no" }));
+
+    await user.click(await screen.findByRole("button", { name: strings.compose.reply }));
+
+    await expectCaretAtStartOfBody();
+  });
+
+  it("still reaches the body when the quote cannot be built", async () => {
+    const user = userEvent.setup({ delay: null });
+    vi.doMock("../../compose/quote", () => ({
+      replyQuote: () => {
+        throw new Error("unbuildable");
+      },
+    }));
+    try {
+      await openConversation(conversationApi());
+
+      await user.click(await screen.findByRole("button", { name: strings.compose.reply }));
+
+      await expectCaretAtStartOfBody();
+    } finally {
+      vi.doUnmock("../../compose/quote");
+    }
+  });
+
+  it("keeps the reply focused when a cached open's fetch lands afterwards", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = conversationApi().onThreads("inbox", {
+      total: 1,
+      items: [{
+        key: "keythread",
+        subject: "Hello there",
+        participants: [{ name: "Ann", addr: address("ann") }],
+        messageCount: 1,
+        snippet: "hi",
+        date: "2024-03-04T13:00:00Z",
+        folders: [{ id: 1, name: "INBOX", role: "inbox" }],
+        unread: false,
+        starred: false,
+        hasAttachment: false,
+      }],
+    });
+    const { clock } = signedIn(api);
+
+    const row = (await screen.findByText("Hello there", { selector: ".row__subject-text" })).closest("tr")!;
+    await user.hover(row);
+    clock.advance(150);
+    await waitFor(() => expect(api.threadCalls()).toHaveLength(1));
+
+    api.holdThreadDetail();
+    await user.click(row);
+    const heading = await screen.findByRole("heading", { level: 1, name: "Hello there" });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    await user.click(screen.getByRole("button", { name: strings.compose.reply }));
+    await expectCaretAtStartOfBody();
+
+    // A changed subject shows that the held answer has been handled.
+    api.onThreadDetail("keythread", { ...detail("keythread"), subject: "Hello again" });
+    // act flushes the effects the answer schedules, after the frame it lands in.
+    await act(async () => {
+      api.releaseThreadDetail();
+      await new Promise((frame) => window.requestAnimationFrame(frame));
+    });
+    expect(screen.getByRole("heading", { level: 1, name: "Hello again" })).toBeTruthy();
+
+    expect(document.activeElement).toBe(body());
+  });
+
+  it("does not take focus when an open draft is shown again", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { navigation } = await openConversation();
+
+    await user.click(await screen.findByRole("button", { name: strings.compose.reply }));
+    await expectCaretAtStartOfBody();
+
+    await user.click(screen.getByRole("button", { name: strings.conversation.back }));
+    await waitFor(() => expect(body()).toBeNull());
+    navigation.backTo("/inbox/keythread");
+
+    const heading = await screen.findByRole("heading", { level: 1, name: "Hello there" });
+    await waitFor(() => {
+      expect(body()?.innerHTML).toContain("Original body");
+      expect(document.activeElement).toBe(heading);
+    });
+    expect(screen.getByRole("region", { name: "Re: Hello there" }).contains(document.activeElement)).toBe(false);
   });
 });

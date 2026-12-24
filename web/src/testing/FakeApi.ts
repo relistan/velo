@@ -196,6 +196,9 @@ export class FakeApi implements ApiClient {
   private sendCopies = new Map<string, SendUndoResponse>();
   /** Scripted body fragments keyed by message id (026 quoting). */
   private messageHTMLData = new Map<number, string>();
+  private messageHTMLGate: Promise<void> | null = null;
+  private releaseMessageHTMLGate: (() => void) | null = null;
+  private messageHTMLError: ApiError | null = null;
 
   /** A promise a test can await to know a request has been made and is held. */
   private holdGate: Promise<void> | null = null;
@@ -472,8 +475,30 @@ export class FakeApi implements ApiClient {
     return this;
   }
 
+  /** holdMessageHTML keeps quote fetches open until releaseMessageHTML. */
+  holdMessageHTML(): this {
+    this.messageHTMLGate = new Promise<void>((resolve) => {
+      this.releaseMessageHTMLGate = resolve;
+    });
+    return this;
+  }
+
+  releaseMessageHTML(): void {
+    this.releaseMessageHTMLGate?.();
+  }
+
+  /** onMessageHTMLError scripts the quote fetch to fail. */
+  onMessageHTMLError(error: ApiError | null): this {
+    this.messageHTMLError = error;
+    return this;
+  }
+
   async messageHTML(messageId: number): Promise<string> {
     this.calls.push({ kind: "messageHTML", messageId });
+    await this.messageHTMLGate;
+    if (this.messageHTMLError !== null) {
+      throw this.messageHTMLError;
+    }
 
     return this.messageHTMLData.get(messageId) ?? "";
   }

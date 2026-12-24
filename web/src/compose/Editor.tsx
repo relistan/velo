@@ -30,7 +30,8 @@ export type EditorCommand =
   | "clear"
   | "color"
   | "fontSize"
-  | "link";
+  | "link"
+  | "focusStart";
 
 /** EditorProps are the editor host's inputs. */
 export interface EditorProps {
@@ -166,6 +167,14 @@ function PlainEditor(props: { readonly initialHtml: string; readonly onChange: (
 
 /** runCommand maps one bar action onto the real ProseMirror command. */
 export function runCommand(editor: Editor, command: EditorCommand, value?: string): void {
+  // TipTap's focus command waits for a frame, and building a chain runs it.
+  if (command === "focusStart") {
+    editor.commands.setTextSelection(0);
+    editor.view.focus();
+    editor.commands.scrollIntoView();
+    return;
+  }
+
   const chain = editor.chain().focus();
 
   switch (command) {

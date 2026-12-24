@@ -1,5 +1,5 @@
 import type { JSX } from "preact";
-import { useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ApiClient, DraftAttachment } from "../app/api/types";
 import type { Clock } from "../app/clock";
 import { useDeps } from "../app/deps";
@@ -28,6 +28,8 @@ export interface ComposeWindowProps {
   readonly stackIndex?: number;
   /** inline renders the same editor in place instead of docked (038, §15.4). */
   readonly inline?: boolean;
+  /** autoFocus scrolls to a reply or forward just asked for and takes focus. */
+  readonly autoFocus?: boolean;
   /** onPopOut moves an inline draft into the docked collection. */
   readonly onPopOut?: () => void;
   /** onCloseInline closes an inline draft. */
@@ -63,12 +65,50 @@ const formatLinks: readonly FormatCommand[] = [
   { command: "clear", label: strings.compose.clearFormatting, icon: "clear" },
 ];
 
-export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, inline = false, onPopOut, onCloseInline }: ComposeWindowProps): JSX.Element | null {
+export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, inline = false, autoFocus = false, onPopOut, onCloseInline }: ComposeWindowProps): JSX.Element | null {
   const deps = useDeps();
   const [invalidField, setInvalidField] = useState<string | null>(null);
   const runRef = useRef<((command: EditorCommand, value?: string) => void) | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const resizeStart = useRef<{ pointerId: number; start: ComposeSize; x: number; y: number } | null>(null);
+
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const [editorReady, setEditorReady] = useState(false);
+  // Where focus waits until the draft is complete: a reply holds it on the
+  // window, since typing into the body before the quote lands would be lost.
+  const parkedRef = useRef<HTMLElement | null>(null);
+  const quotePending = store.quotePending.value;
+
+  useLayoutEffect(() => {
+    const section = sectionRef.current;
+    if (!autoFocus || section === null) {
+      return;
+    }
+
+    const to = store.mode === "forward" ? section.querySelector<HTMLElement>("#recipient-to") : null;
+    parkedRef.current = to ?? section;
+    parkedRef.current.focus({ preventScroll: true });
+    section.scrollIntoView({ block: "start" });
+  }, []);
+
+  // The loaded editor and the quote both change the height, so scroll again.
+  // Focus having moved since means the user has gone elsewhere: leave it.
+  useLayoutEffect(() => {
+    const parked = parkedRef.current;
+    if (!editorReady || quotePending || parked === null) {
+      return;
+    }
+
+    parkedRef.current = null;
+    if (parked.ownerDocument.activeElement !== parked) {
+      return;
+    }
+
+    sectionRef.current?.scrollIntoView({ block: "start" });
+    if (parked === sectionRef.current) {
+      runRef.current?.("focusStart");
+    }
+  }, [editorReady, quotePending]);
 
   if (!store.open.value) {
     return null;
@@ -195,6 +235,8 @@ export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, in
 
   return (
     <section
+      ref={sectionRef}
+      tabIndex={inline ? -1 : undefined}
       class={className}
       // The dock offset travels as a custom property so the full-screen and
       // small-screen rules can still control `right` without an inline style
@@ -383,7 +425,10 @@ export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, in
             initialHtml={store.html.value}
             plain={store.plain.value}
             onChange={(html) => store.setBody(html)}
-            onReady={(run) => (runRef.current = run)}
+            onReady={(run) => {
+              runRef.current = run;
+              setEditorReady(true);
+            }}
           />
 
           <AttachmentStrip

@@ -1366,6 +1366,10 @@ optionally followed by `/<thread-key>`; pages as `/inbox/p2`.
   stays below toasts, dialogs and compose windows, and adds the device's
   safe-area inset on narrow screens (§15.9). It is absent while the
   conversation loads or fails to load.
+- Starting a reply or forward scrolls the inline compose into view and
+  puts focus where typing goes next: the start of the body for Reply and
+  Reply all, the To field for Forward. Only that request does so; showing
+  an already open draft again moves neither scroll nor focus.
 - Opening a conversation marks it read, as in Gmail.
 
 #### 15.4.1 Printing a message

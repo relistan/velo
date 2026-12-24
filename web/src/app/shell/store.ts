@@ -320,6 +320,8 @@ export interface ShellStore {
   openCompose(seed?: ComposeSeed): void;
   /** reply opens an inline compose seeded from the conversation's last message. */
   replyTo(message: DetailMessage, mode: "reply" | "reply_all" | "forward"): void;
+  /** claimInlineFocus is true once, for the draft replyTo has just opened. */
+  claimInlineFocus(draft: ComposeStore): boolean;
   /**
    * inlineReply is the inline compose under the last message (038, SPEC §15.4),
    * or null. It holds the exact store the popout adopts, so content survives.
@@ -488,6 +490,16 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   const compose = signal<ComposeStore | null>(null);
   const inlineReply = signal<ComposeStore | null>(null);
   const inlineReplyThread = signal<string | null>(null);
+  // Not a signal: claiming it must not repaint, and a later mount must not see it.
+  let unfocusedReply: ComposeStore | null = null;
+  const claimInlineFocus = (draft: ComposeStore): boolean => {
+    const claimed = unfocusedReply === draft;
+    if (claimed) {
+      unfocusedReply = null;
+    }
+
+    return claimed;
+  };
   // The last docked-window size chosen this session is the default for new
   // windows (velo-ql7). It is per-shell UI state, never persisted on the server;
   // a remembered size is still clamped to the current viewport on open.
@@ -695,6 +707,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       onDiscardStart: (messageId) => discardDraftRow(messageId),
       onDiscardFailed: (message) => showToast(message, { tone: "error" }),
     });
+    unfocusedReply = current;
     inlineReply.value = current;
     inlineReplyThread.value = route.value.threadKey ?? null;
 
@@ -702,14 +715,15 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     // the signature below the typed body and above the quote (§15.5). If the
     // fetch fails or the draft is popped out first, the store is the same one,
     // so the quote lands in whichever surface now shows it.
-    void deps.api.messageHTML(message.id).then((bodyHTML) => {
-      void import("../../compose/quote").then((q) => {
+    void deps.api.messageHTML(message.id).then((bodyHTML) =>
+      import("../../compose/quote").then((q) => {
         const quote = mode === "forward" ? q.forwardBlock(quoteOriginal(message, bodyHTML)) :
           q.replyQuote(quoteOriginal(message, bodyHTML));
         // The store places the signature below the typed line and above this
         // quote block (§15.5), so the editor renders it once setContent applies.
         current.seedQuote(quote);
-      });
+      })).catch(() => {
+      current.quotePending.value = false;
     });
   };
 
@@ -3102,6 +3116,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     replyTo,
     inlineReply,
     inlineReplyThread,
+    claimInlineFocus,
     popOutInline,
     closeInline,
     openDraft,

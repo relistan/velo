@@ -12,6 +12,7 @@ import { RawLinks } from "../message/RawLinks";
 import { MessageBody } from "../message/MessageBody";
 import { prepareFrameForPrint, printHeaderRows } from "../message/print";
 import { ComposeWindow } from "../../compose/ComposeWindow";
+import type { ComposeStore } from "../../compose/state";
 import { Icon } from "../../design/IconSprite";
 import { strings } from "../strings";
 import type { ShellStore } from "../shell/store";
@@ -40,6 +41,14 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
   const [expandedRuns, setExpandedRuns] = useState<ReadonlySet<number>>(new Set());
   const [expandedBodies, setExpandedBodies] = useState<ReadonlySet<number>>(new Set());
 
+  // Opening asks for the heading only after the server answers, and a cached
+  // conversation can be replied to before then.
+  const focusHeading = (): void => {
+    if (document.activeElement?.closest(".compose") == null) {
+      headingRef.current?.focus();
+    }
+  };
+
   // Focus follows the keyboard (032, SPEC §15.8): opening a conversation moves
   // focus to the heading, `.`/`v` land on the toolbar, and `n`/`p` step messages.
   const focusRequest = store.focusRequest.value;
@@ -50,7 +59,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
 
     const target = focusRequest.target;
     if (target.kind === "conversationHeading") {
-      headingRef.current?.focus();
+      focusHeading();
     } else if (target.kind === "conversationToolbar") {
       toolbarRef.current?.querySelector<HTMLElement>("button, select, [tabindex]")?.focus();
     } else if (target.kind === "message") {
@@ -67,7 +76,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
   const threadKey = store.route.value.threadKey;
   useEffect(() => {
     if (state.kind === "ready" && threadKey !== undefined) {
-      headingRef.current?.focus();
+      focusHeading();
     }
   }, [threadKey, state.kind]);
 
@@ -268,12 +277,21 @@ function InlineReply({ store, api, clock, threadKey }: { readonly store: ShellSt
   }
 
   return (
+    <InlineComposer key={reply.draftKey} store={store} draft={reply} api={api} clock={clock} />
+  );
+}
+
+function InlineComposer({ store, draft, api, clock }: { readonly store: ShellStore; readonly draft: ComposeStore; readonly api: ApiClient; readonly clock: Clock }): JSX.Element {
+  const [autoFocus] = useState(() => store.claimInlineFocus(draft));
+
+  return (
     <div class="conversation__inline-compose">
       <ComposeWindow
-        store={reply}
+        store={draft}
         api={api}
         clock={clock}
         inline
+        autoFocus={autoFocus}
         onPopOut={() => store.popOutInline()}
         onCloseInline={() => store.closeInline()}
       />
