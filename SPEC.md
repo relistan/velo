@@ -453,7 +453,9 @@ supports that without weakening the vault (§5.2):
   control characters; anything else is a 400 `invalid_request`. Blank means "same as the IMAP username". It is the
   `From` header, the `MAIL FROM` envelope sender and the domain of the
   `Message-ID` (§12.2), so the Drafts and Sent copies agree with what was
-  submitted. The client never supplies it with a draft (P4).
+  submitted. The client never supplies it with a draft (P4). The web treats
+  both the sign-in username and the sending address as the user's own: either
+  reads "me" (§15.3) and reply-all leaves both out, ignoring case.
 - An SMTP authentication failure never signs the user out; it only
   blocks sending, with a message that says exactly that (§18).
 

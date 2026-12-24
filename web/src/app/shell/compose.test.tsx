@@ -119,6 +119,46 @@ describe("Compose launcher and reply seeding", () => {
   });
 });
 
+describe("Reply-all and the user's own addresses", () => {
+  async function replyAll(senderAddress: string): Promise<string> {
+    const user = userEvent.setup({ delay: null });
+    const base = detail("keythread");
+    const api = new FakeApi()
+      .onSession({ ...session, settings: { ...session.settings, senderAddress } })
+      .onFolders(folders)
+      .onThreads("inbox", inbox())
+      .onThreadDetail("keythread", {
+        ...base,
+        messages: [
+          {
+            ...base.messages[0]!,
+            cc: [
+              { name: "Alias", addr: address("alias") },
+              { name: "Cy", addr: address("cy") },
+            ],
+          },
+        ],
+      })
+      .onMessageHTML(1, "<p>Original body</p>");
+
+    signedIn(api, "/inbox/keythread");
+    await user.click(await screen.findByRole("button", { name: strings.compose.replyAll }));
+
+    const window = await screen.findByRole("region", { name: "Re: Hello there" });
+    await waitFor(() => expect(window.textContent).toContain("Cy"));
+
+    return window.textContent ?? "";
+  }
+
+  it("leaves out the sending address", async () => {
+    expect(await replyAll(address("alias"))).not.toContain("Alias");
+  });
+
+  it("keeps another address when no sending address is set", async () => {
+    expect(await replyAll("")).toContain("Alias");
+  });
+});
+
 describe("Focus on starting a reply (SPEC §15.4)", () => {
   function conversationApi(): FakeApi {
     return new FakeApi()

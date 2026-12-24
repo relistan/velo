@@ -10,6 +10,7 @@ import type {
 } from "../api/types";
 import type { Clock } from "../clock";
 import { formatListDate } from "../format";
+import { isSelf, labelsWithSelf, selfAddresses, type SelfAddresses } from "../identity";
 import { avatarFor } from "../list/avatar";
 import { pageRange } from "../list/pageRange";
 import { ConversationView } from "../conversation/ConversationView";
@@ -74,7 +75,7 @@ export function MessageList({ store, clock, locale, timeZone }: MessageListProps
         store={store}
         response={state.response}
         conversationView={conversationView}
-        me={session?.user.username ?? ""}
+        self={selfAddresses(session)}
         clock={clock}
         locale={locale}
         timeZone={timeZone}
@@ -105,12 +106,12 @@ function ReadyList(props: {
   readonly store: ShellStore;
   readonly response: ThreadsResponse;
   readonly conversationView: boolean;
-  readonly me: string;
+  readonly self: SelfAddresses;
   readonly clock: Clock;
   readonly locale: string;
   readonly timeZone: string;
 }): JSX.Element {
-  const { store, response, conversationView, me, clock, locale, timeZone } = props;
+  const { store, response, conversationView, self, clock, locale, timeZone } = props;
   const route = store.route.value;
   const size = store.session.value?.settings.pageSize ?? 50;
   const range = pageRange(response.total, route.page, size);
@@ -164,7 +165,7 @@ function ReadyList(props: {
                   key={item.key}
                   thread={item}
                   store={store}
-                  me={me}
+                  self={self}
                   now={now}
                   locale={locale}
                   timeZone={timeZone}
@@ -179,7 +180,7 @@ function ReadyList(props: {
                   key={item.id}
                   message={item}
                   store={store}
-                  me={me}
+                  self={self}
                   now={now}
                   locale={locale}
                   timeZone={timeZone}
@@ -219,7 +220,7 @@ function isMessage(item: ThreadSummary | MessageSummary): item is MessageSummary
 /** RowProps are the shared row props (grid roving focus + selection, 032). */
 interface RowProps {
   readonly store: ShellStore;
-  readonly me: string;
+  readonly self: SelfAddresses;
   readonly now: Date;
   readonly locale: string;
   readonly timeZone: string;
@@ -243,8 +244,8 @@ function rowAria(tabbable: boolean, selected: boolean): { tabIndex: number; "ari
 function ThreadRow(props: {
   readonly thread: ThreadSummary;
 } & RowProps): JSX.Element {
-  const { thread, store, me, now, locale, timeZone, tabbable, selected } = props;
-  const avatarSource = thread.participants.find((p) => !isMe(p.addr, me)) ?? thread.participants[0];
+  const { thread, store, self, now, locale, timeZone, tabbable, selected } = props;
+  const avatarSource = thread.participants.find((p) => !isSelf(p.addr, self)) ?? thread.participants[0];
   const avatar = avatarFor(avatarSource?.name ?? "", avatarSource?.addr ?? "");
   return (
     <RowShell
@@ -261,7 +262,7 @@ function ThreadRow(props: {
       subject={thread.subject}
       hasAttachment={thread.hasAttachment}
       date={thread.date}
-      participants={participantLabel(thread.participants, me)}
+      participants={participantLabel(thread.participants, self)}
       count={thread.messageCount}
       avatar={avatar}
       chips={<FolderChips folders={thread.folders} />}
@@ -276,7 +277,7 @@ function ThreadRow(props: {
 function MessageRow(props: {
   readonly message: MessageSummary;
 } & RowProps): JSX.Element {
-  const { message, store, me, now, locale, timeZone, tabbable, selected } = props;
+  const { message, store, self, now, locale, timeZone, tabbable, selected } = props;
   const avatar = avatarFor(message.from.name, message.from.addr);
   return (
     <RowShell
@@ -293,7 +294,7 @@ function MessageRow(props: {
       subject={message.subject}
       hasAttachment={message.hasAttachment}
       date={message.date}
-      participants={senderLabel(message.from, me)}
+      participants={senderLabel(message.from, self)}
       count={0}
       avatar={avatar}
       chips={<FolderChips folders={[message.folder]} />}
@@ -589,26 +590,19 @@ function FolderChips({ folders }: { readonly folders: readonly ThreadFolderChip[
 }
 
 /**
- * participantLabel renders "Ann Lee, me" with "me" for the signed-in user.
- * A participant whose address is the signed-in `me` username is shown as "me",
+ * participantLabel renders "Ann Lee, me" with "me" for the signed-in user,
  * every other participant by their display name (falling back to their address).
  */
-export function participantLabel(participants: readonly Participant[], me = ""): string {
-  const names = participants.map((p) => (isMe(p.addr, me) ? strings.shell.me : labelFor(p)));
-  return names.length > 0 ? names.join(", ") : "";
+export function participantLabel(participants: readonly Participant[], self: SelfAddresses = new Set()): string {
+  return labelsWithSelf(participants, self, labelFor).join(", ");
 }
 
 /** senderLabel renders one sender, substituting "me" for the signed-in user. */
-function senderLabel(from: Participant, me: string): string {
-  return isMe(from.addr, me) ? strings.shell.me : labelFor(from);
+function senderLabel(from: Participant, self: SelfAddresses): string {
+  return isSelf(from.addr, self) ? strings.shell.me : labelFor(from);
 }
 
 /** labelFor is the display name, or the address when no name is present. */
 function labelFor(p: Participant): string {
   return p.name !== "" ? p.name : p.addr;
-}
-
-/** isMe reports whether an address is the signed-in user's own address. */
-function isMe(addr: string, me: string): boolean {
-  return me !== "" && addr.toLowerCase() === me.toLowerCase();
 }

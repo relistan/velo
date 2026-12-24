@@ -36,6 +36,7 @@ import { plainCarriage } from "../../compose/plain";
 import type { DetailMessage } from "../api/types";
 import { eventNames, type EventSourceFactory, type EventSourceLike } from "../events";
 import { createToastStore, type Toast, type ToastAction } from "../toast/toasts";
+import { selfAddresses } from "../identity";
 import { strings } from "../strings";
 import { formatRoute, parseRoute, type Route } from "../router/routes";
 import type { Navigation } from "../router/navigation";
@@ -690,8 +691,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       return;
     }
 
-    const me = session.value?.user.username ?? "";
-    const seed = mode === "forward" ? seedForward(message) : seedReply(message, me, mode === "reply_all");
+    const seed = mode === "forward" ? seedForward(message) : seedReply(message, selfAddresses(session.value), mode === "reply_all");
 
     // A reply/forward starts inline under the last message (038, SPEC §15.4).
     // Only "pop out" promotes it to a docked window; its draft key and server

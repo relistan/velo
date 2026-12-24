@@ -6,6 +6,7 @@ import { avatarFor } from "../list/avatar";
 import { isThreadRow } from "../keyboard/selection";
 import { DelayedSpinner } from "../loading/DelayedSpinner";
 import { formatListDate } from "../format";
+import { labelsWithSelf, selfAddresses, type SelfAddresses } from "../identity";
 import type { Clock } from "../clock";
 import { AttachmentList } from "../message/AttachmentList";
 import { RawLinks } from "../message/RawLinks";
@@ -113,7 +114,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
 
   const { detail } = state;
   const imagesSetting = store.session.value?.settings.images ?? "ask";
-  const me = store.session.value?.user.username ?? "";
+  const self = selfAddresses(store.session.value);
   let messageIndex = 0;
   messageRefs.current = [];
 
@@ -152,7 +153,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
           clock={clock}
           locale={locale}
           timeZone={timeZone}
-          me={me}
+          self={self}
           messageRef={(el) => {
             messageRefs.current[index] = el;
           }}
@@ -179,7 +180,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
               clock={clock}
               locale={locale}
               timeZone={timeZone}
-              me={me}
+              self={self}
               collapsed
               bodyExpanded={expandedBodies.has(message.id)}
               onToggleBody={() => toggleBody(message.id)}
@@ -343,13 +344,13 @@ function MessageView(props: {
   readonly clock: Clock;
   readonly locale: string;
   readonly timeZone: string;
-  readonly me: string;
+  readonly self: SelfAddresses;
   readonly collapsed?: boolean;
   readonly bodyExpanded?: boolean;
   readonly onToggleBody?: () => void;
   readonly messageRef: (el: HTMLElement | null) => void;
 }): JSX.Element {
-  const { message, imagesSetting, clock, locale, timeZone, me, collapsed = false, bodyExpanded = false, onToggleBody, messageRef } = props;
+  const { message, imagesSetting, clock, locale, timeZone, self, collapsed = false, bodyExpanded = false, onToggleBody, messageRef } = props;
   const deps = useDeps();
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const printButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -408,13 +409,7 @@ function MessageView(props: {
     .filter((part) => part !== "")
     .join(" ");
   const avatar = avatarFor(message.from.name, message.from.addr);
-  const recipientNames = message.to.map((p) => labelFor(p));
-  const allToMe = message.to.length > 0 && message.to.every((p) => isMe(p.addr, me));
-  const toLabel = allToMe
-    ? strings.shell.me
-    : recipientNames
-        .map((name, i) => (isMe(message.to[i]?.addr ?? "", me) ? strings.shell.me : name))
-        .join(", ");
+  const toLabel = labelsWithSelf(message.to, self, labelFor).join(", ");
   const date = <time dateTime={message.date}>{formatListDate(message.date, { now: clock.now(), locale, timeZone })}</time>;
 
   if (collapsed && !bodyExpanded) {
@@ -530,9 +525,4 @@ function ConversationFolderChips({ folders }: { readonly folders: readonly Threa
 /** labelFor is the participant's display name, or their address. */
 function labelFor(p: Participant): string {
   return p.name !== "" ? p.name : p.addr;
-}
-
-/** isMe reports whether an address is the signed-in user's own address. */
-function isMe(addr: string, me: string): boolean {
-  return me !== "" && addr.toLowerCase() === me.toLowerCase();
 }

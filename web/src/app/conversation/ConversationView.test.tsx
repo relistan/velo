@@ -275,6 +275,50 @@ describe("ConversationView", () => {
   });
 });
 
+describe("ConversationView \"me\" labels", () => {
+  function open(senderAddress: string): void {
+    const base = detail("k1");
+    const newest = base.messages[1]!;
+    const api = new FakeApi()
+      .onSession({ ...session, settings: { ...session.settings, senderAddress } })
+      .onFolders(folders)
+      .onThreads("inbox", inbox([]))
+      .onThreadDetail("k1", {
+        ...base,
+        messages: [
+          {
+            ...newest,
+            to: [
+              { name: "Alias Name", addr: "Alias@Example.test" },
+              { name: "Ann", addr: address("ann") },
+              { name: "Me", addr: address("me") },
+            ],
+          },
+        ],
+      });
+
+    renderApp({ api, signedIn: true, path: "/inbox/k1" });
+  }
+
+  async function toLine(): Promise<string> {
+    await waitFor(() => expect(document.querySelector(".conversation-message__to")).not.toBeNull());
+
+    return document.querySelector(".conversation-message__to")!.textContent ?? "";
+  }
+
+  it("labels only the sign-in username \"me\" without a sending address", async () => {
+    open("");
+
+    expect(await toLine()).toBe(`${strings.conversation.to} Alias Name, Ann, ${strings.shell.me}`);
+  });
+
+  it("labels the sending address \"me\" as well, once", async () => {
+    open(address("alias"));
+
+    expect(await toLine()).toBe(`${strings.conversation.to} ${strings.shell.me}, Ann`);
+  });
+});
+
 // The loading and failure states of an opened conversation (velo-3xm): the
 // header paints at once from the list row, the spinner appears only after the
 // injected clock passes the delay, and a failed load offers a retry.
