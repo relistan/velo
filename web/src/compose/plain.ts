@@ -33,3 +33,8 @@ export function plainText(value: string): string {
     .replace(/&#39;/g, "'")
     .replace(/&amp;/g, "&");
 }
+
+/** carriageParseOptions keeps plain-editor spacing, which the HTML parser would otherwise collapse. */
+export function carriageParseOptions(html: string): { preserveWhitespace?: "full" } {
+  return html === plainCarriage(plainText(html)) ? { preserveWhitespace: "full" } : {};
+}

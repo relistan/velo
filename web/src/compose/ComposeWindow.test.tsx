@@ -69,6 +69,20 @@ function renderWindow(seed: ComposeSeed = { mode: "new" }, api = new FakeApi(), 
   return { api, clock, store, unmount };
 }
 
+async function mountedEditor(): Promise<Editor> {
+  return waitFor(() => {
+    const el = document.querySelector(".ProseMirror") as (HTMLElement & { editor?: Editor }) | null;
+    if (el?.editor === undefined) {
+      throw new Error("editor not mounted yet");
+    }
+    return el.editor;
+  });
+}
+
+async function togglePlain(): Promise<void> {
+  await act(() => void fireEvent.click(screen.getByRole("button", { name: strings.compose.plain })));
+}
+
 describe("ComposeWindow", () => {
   it("keeps the dock offset in a custom property, never an inline right (038 B1)", async () => {
     const user = userEvent.setup({ delay: null });
@@ -352,6 +366,122 @@ describe("ComposeWindow", () => {
 
     await waitFor(() => expect(api.deleteDraftCalls()).toHaveLength(1));
     expect(api.deleteDraftCalls()[0]!.key).toBe(store.draftKey);
+  });
+
+  it("keeps one editor, its content and its formatting across plain toggles (velo-ayf)", async () => {
+    const { store } = renderWindow({ mode: "new", body: "<p><strong>Hello</strong></p>" });
+    const editor = await mountedEditor();
+
+    for (let i = 0; i < 3; i++) {
+      await togglePlain();
+      expect((screen.getByRole("textbox", { name: strings.compose.body }) as HTMLTextAreaElement).value).toBe("Hello");
+      await togglePlain();
+    }
+
+    expect(await mountedEditor()).toBe(editor);
+    expect(document.querySelectorAll(".ProseMirror")).toHaveLength(1);
+    expect(screen.getByRole("textbox", { name: strings.compose.body })).toBe(editor.view.dom);
+    expect(editor.getHTML()).toBe("<p><strong>Hello</strong></p>");
+    expect(store.html.value).toBe("<p><strong>Hello</strong></p>");
+  });
+
+  it("shows text typed in plain mode in the rich editor and saves later edits (velo-ayf)", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { api, store } = renderWindow({ mode: "new" });
+    const editor = await mountedEditor();
+
+    await togglePlain();
+    fireEvent.input(screen.getByRole("textbox", { name: strings.compose.body }), {
+      target: { value: '  a    "b" <c>\nd\n' },
+    });
+    await togglePlain();
+
+    expect(editor.getText()).toBe('  a    "b" <c>\nd\n');
+
+    act(() => void editor.commands.insertContent("!"));
+    await act(async () => void (await store.save(true)));
+    expect(api.saveDraftCalls().at(-1)!.request.body).toEqual({ html: editor.getHTML(), plain: false });
+    expect(editor.getText()).toContain("!");
+
+    await user.click(screen.getByRole("button", { name: strings.compose.bulletList }));
+    expect(store.html.value).toContain("<ul>");
+  });
+
+  it("switches a window opened in plain mode to the rich editor (velo-ayf)", async () => {
+    const { store } = renderWindow({ mode: "new", body: "<p>one    two<br>three</p>", plain: true });
+
+    await togglePlain();
+    const editor = await mountedEditor();
+
+    expect(editor.getText()).toBe("one    two\nthree");
+    expect(document.querySelectorAll(".ProseMirror")).toHaveLength(1);
+    act(() => void editor.commands.insertContent("!"));
+    expect(store.html.value).toContain("!");
+  });
+
+  it("keeps undo history across a toggle that changes nothing (velo-ayf)", async () => {
+    const { store } = renderWindow({ mode: "new", body: "<p>Hello</p>" });
+    const editor = await mountedEditor();
+    act(() => void editor.commands.insertContent("x"));
+    const typed = store.html.value;
+
+    await togglePlain();
+    await togglePlain();
+    expect(screen.getByRole("textbox", { name: strings.compose.body })).toBe(editor.view.dom);
+    act(() => void editor.commands.undo());
+
+    expect(typed).not.toBe("<p>Hello</p>");
+    expect(store.html.value).toBe("<p>Hello</p>");
+  });
+
+  it("undoes a plain-mode edit as its own step (velo-ayf)", async () => {
+    const { store } = renderWindow({ mode: "new", body: "<p>Hello</p>" });
+    const editor = await mountedEditor();
+    act(() => void editor.commands.insertContent("x"));
+    const typed = store.html.value;
+
+    await togglePlain();
+    fireEvent.input(screen.getByRole("textbox", { name: strings.compose.body }), { target: { value: "rewritten" } });
+    await togglePlain();
+
+    act(() => void editor.commands.undo());
+    expect(store.html.value).toBe(typed);
+    act(() => void editor.commands.redo());
+    expect(store.html.value).toBe("<p>rewritten</p>");
+  });
+
+  it("shows a quote seeded while in plain mode (velo-ayf)", async () => {
+    const { store } = renderWindow({ mode: "reply", subject: "Re: Hello" });
+    await mountedEditor();
+
+    await togglePlain();
+    act(() => store.seedQuote('<div class="gmail_quote"><blockquote>Late quote</blockquote></div>'));
+    await togglePlain();
+
+    expect(screen.getByRole("textbox", { name: strings.compose.body }).textContent).toContain("Late quote");
+  });
+
+  it("mounts one editor when plain mode is toggled before it loads (velo-ayf)", async () => {
+    renderWindow({ mode: "new", body: "<p>Hello</p>" });
+
+    fireEvent.click(screen.getByRole("button", { name: strings.compose.plain }));
+    await togglePlain();
+    const editor = await mountedEditor();
+
+    expect(document.querySelectorAll(".ProseMirror")).toHaveLength(1);
+    expect(editor.getText()).toBe("Hello");
+  });
+
+  it("destroys the editor when the window closes (velo-ayf)", async () => {
+    const { store } = renderWindow();
+    const editor = await mountedEditor();
+
+    await togglePlain();
+    await togglePlain();
+    act(() => void (store.open.value = false));
+
+    expect(editor.isDestroyed).toBe(true);
+    expect(document.querySelector(".ProseMirror")).toBeNull();
   });
 
   it("renders the size-gate badge and the one-time attachment notice", async () => {
