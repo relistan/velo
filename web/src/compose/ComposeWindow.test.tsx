@@ -458,7 +458,8 @@ describe("ComposeWindow", () => {
     act(() => store.seedQuote('<div class="gmail_quote"><blockquote>Late quote</blockquote></div>'));
     await togglePlain();
 
-    expect(screen.getByRole("textbox", { name: strings.compose.body }).textContent).toContain("Late quote");
+    const quotes = screen.getByRole("textbox", { name: strings.compose.body }).querySelectorAll("blockquote");
+    expect([...quotes].map((quote) => quote.textContent)).toEqual(["Late quote"]);
   });
 
   it("mounts one editor when plain mode is toggled before it loads (velo-ayf)", async () => {
