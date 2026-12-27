@@ -909,13 +909,13 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Hover (or focus-within) swaps the date for a floating action pill. */
-.row:hover {
+/* Hover (or focus-within) swaps the date for a floating action pill. Hover is
+ * the .row--hover class, never :hover, which iOS keeps stuck after a tap. */
+.row--hover {
   background: var(--color-hover);
 }
 
-.row--selected,
-.row--selected:hover {
+.row--selected {
   background: var(--color-accent-muted);
 }
 

@@ -421,21 +421,18 @@ function RowShell(props: {
         openThread(store, openKey);
       }}
       onFocus={() => store.setActiveRow(key)}
-      onMouseOver={(ev: MouseEvent) => {
-        // Preact has no synthetic mouseenter; a relatedTarget inside the row
-        // means a child-to-child move, not a fresh enter (034).
-        if (ev.relatedTarget !== null && ev.currentTarget instanceof Node && ev.currentTarget.contains(ev.relatedTarget as Node)) {
+      // iOS Safari swallows the click of a tap whose emulated mouseover reveals
+      // content, so hover must come from a pointer that can really hover: a
+      // mouse or trackpad, or a pen held above the glass.
+      onPointerEnter={(ev: PointerEvent) => {
+        if (ev.pointerType !== "mouse" && !(ev.pointerType === "pen" && ev.buttons === 0)) {
           return;
         }
 
         setHovered(true);
         store.prefetch(openKey);
       }}
-      onMouseOut={(ev: MouseEvent) => {
-        if (ev.relatedTarget !== null && ev.currentTarget instanceof Node && ev.currentTarget.contains(ev.relatedTarget as Node)) {
-          return;
-        }
-
+      onPointerLeave={() => {
         setHovered(false);
         store.cancelPrefetch();
       }}

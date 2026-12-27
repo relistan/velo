@@ -13,6 +13,15 @@ import type { MessageSummary, ParsedDraft, SessionResponse, ThreadDetail, Thread
 // Queries are by role and accessible name; timers come from FakeClock, and drag
 // events are explicit (no sleeps, no globals; TESTING §12.2).
 
+/** hover and unhover are a mouse or trackpad entering and leaving a row. */
+function hover(row: HTMLElement, pointer: PointerEventInit = { pointerType: "mouse" }): void {
+  fireEvent.pointerEnter(row, pointer);
+}
+
+function unhover(row: HTMLElement): void {
+  fireEvent.pointerLeave(row, { pointerType: "mouse" });
+}
+
 function address(local: string): string {
   return `${local}@example.test`;
 }
@@ -286,6 +295,37 @@ describe("row affordances (034)", () => {
     expect(navigation.path()).toBe("/inbox");
   });
 
+  it.each([
+    ["a finger", { pointerType: "touch", buttons: 1 }],
+    ["a pen touching the glass", { pointerType: "pen", buttons: 1 }],
+  ])("leaves the row alone when %s taps it, so one tap acts", async (_name, pointer) => {
+    const user = userEvent.setup({ delay: null });
+    const api = new FakeApi().onSession(session).onFolders(folders).onThreads("inbox", page([thread("a", "Alpha")]));
+    app(api);
+
+    const row = await rowFor("Alpha");
+    const before = row.className;
+    // iOS follows the pointer events with emulated mouse events; neither may
+    // change what the row shows, or Safari never sends the click.
+    hover(row, pointer);
+    fireEvent.mouseOver(row);
+    fireEvent.mouseEnter(row);
+    expect(row.className).toBe(before);
+
+    await user.click(within(row).getByRole("checkbox"));
+    expect(row.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("hovers the row for a pen held above the glass", async () => {
+    app(new FakeApi().onSession(session).onFolders(folders).onThreads("inbox", page([thread("a", "Alpha")])));
+
+    const row = await rowFor("Alpha");
+    hover(row, { pointerType: "pen", buttons: 0 });
+    await waitFor(() => expect(row.className).toContain("row--hover"));
+    unhover(row);
+    await waitFor(() => expect(row.className).not.toContain("row--hover"));
+  });
+
   it("shows hover actions on the row, sends its op, and restores the date on leave", async () => {
     const user = userEvent.setup({ delay: null });
     const api = new FakeApi()
@@ -295,13 +335,13 @@ describe("row affordances (034)", () => {
     app(api);
 
     const row = await rowFor("Alpha");
-    fireEvent.mouseOver(row);
+    hover(row);
 
     const archive = within(row).getByRole("button", { name: strings.actions.archive });
     await user.click(archive);
     await waitFor(() => expect(api.actionCalls()[0]).toMatchObject({ op: "archive", threads: ["a"] }));
 
-    fireEvent.mouseOut(row, { relatedTarget: document.body });
+    unhover(row);
     const date = within(row).getByText("Mar 4");
     expect(date.className).toContain("row__date-text");
   });
@@ -315,7 +355,7 @@ describe("row affordances (034)", () => {
     app(api);
 
     const row = await rowFor("Alpha");
-    fireEvent.mouseOver(row);
+    hover(row);
     await user.click(within(row).getByRole("button", { name: strings.actions.markRead }));
     await waitFor(() => expect(api.actionCalls()[0]).toMatchObject({ op: "mark_read", threads: ["a"] }));
   });
@@ -327,7 +367,7 @@ describe("row affordances (034)", () => {
     app(api, { path: "/trash", confirm });
 
     const row = await rowFor("Alpha");
-    fireEvent.mouseOver(row);
+    hover(row);
     expect(within(row).queryByRole("button", { name: strings.actions.delete })).toBeNull();
     await user.click(within(row).getByRole("button", { name: strings.actions.deleteForever }));
 
@@ -342,7 +382,7 @@ describe("row affordances (034)", () => {
     app(api, { path: "/spam", confirm });
 
     const row = await rowFor("Alpha");
-    fireEvent.mouseOver(row);
+    hover(row);
     await user.click(within(row).getByRole("button", { name: strings.actions.deleteForever }));
 
     await waitFor(() => expect(api.actionCalls()[0]).toMatchObject({ op: "delete_forever", threads: ["s"] }));
@@ -356,7 +396,7 @@ describe("row affordances (034)", () => {
     app(api, { path: "/trash", confirm });
 
     const row = await rowFor("Alpha");
-    fireEvent.mouseOver(row);
+    hover(row);
     await user.click(within(row).getByRole("button", { name: strings.actions.deleteForever }));
 
     expect(confirm.messages()).toEqual([strings.actions.confirmDelete]);
