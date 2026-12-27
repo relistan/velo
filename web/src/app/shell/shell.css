@@ -909,8 +909,10 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Hover (or focus-within) swaps the date for a floating action pill. Hover is
- * the .row--hover class, never :hover, which iOS keeps stuck after a tap. */
+/* Hover or keyboard focus swaps the date for a floating action pill. Hover is
+ * the .row--hover class, never :hover, which iOS keeps stuck after a tap. Focus
+ * is :focus-visible, never :focus-within: a tap also focuses, and the pill
+ * would then sit under the next tap (velo-2gd). */
 .row--hover {
   background: var(--color-hover);
 }
@@ -932,12 +934,21 @@
 }
 
 .row--hover .row__date-text,
-.row:focus-within .row__date-text {
+.row:focus-visible .row__date-text {
   visibility: hidden;
 }
 
 .row--hover .row__hover-actions,
-.row:focus-within .row__hover-actions {
+.row:focus-visible .row__hover-actions {
+  display: inline-flex;
+}
+
+/* Separate rules: a browser without :has() drops the whole selector list. */
+.row:has(:focus-visible) .row__date-text {
+  visibility: hidden;
+}
+
+.row:has(:focus-visible) .row__hover-actions {
   display: inline-flex;
 }
 

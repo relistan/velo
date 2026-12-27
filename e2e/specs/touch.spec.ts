@@ -16,6 +16,16 @@ test.describe("touch", () => {
     await row.getByRole("checkbox").tap();
     await expect(row).toHaveAttribute("aria-selected", "true");
     await expect(row).not.toHaveClass(/row--hover/);
+    // The focus a tap leaves behind must not put Delete under the next tap.
+    const archive = row.getByRole("button", { name: strings.actions.archive });
+    await expect(archive).toBeHidden();
+    await row.getByRole("button", { name: strings.shell.starRow }).tap();
+    await expect(row.getByRole("button", { name: strings.shell.unstarRow })).toBeVisible();
+    await expect(archive).toBeHidden();
+
+    // A keyboard on the same device still reaches the actions.
+    await page.keyboard.press("Shift+Tab");
+    await expect(archive).toBeVisible();
 
     await row.getByRole("gridcell").filter({ hasText: "Project kickoff" }).tap();
     await expect(page.getByRole("heading", { name: "Project kickoff" })).toBeVisible();

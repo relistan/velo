@@ -25,4 +25,8 @@ describe("hover styles on touch devices", () => {
   it("leaves no row highlight stuck after a tap", () => {
     expect(shellCss.replace(/\/\*[\s\S]*?\*\//g, "")).not.toMatch(/\.row:hover/);
   });
+
+  it("reveals no row actions for the focus a tap leaves behind", () => {
+    expect(shellCss.replace(/\/\*[\s\S]*?\*\//g, "")).not.toMatch(/\.row:focus(-within)?(?![-\w])/);
+  });
 });

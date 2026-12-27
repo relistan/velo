@@ -1311,8 +1311,9 @@ optionally followed by `/<thread-key>`; pages as `/inbox/p2`.
 - Unread rows are bold on a white surface; read rows on a faintly tinted
   one, as Gmail distinguishes them.
 - Hover reveals Archive, Delete, Mark as read/unread on the right in
-  place of the date. A tap is not a hover: one tap opens the row or
-  toggles its checkbox, and touch users act through the toolbar.
+  place of the date, as does keyboard focus. A tap is not a hover: one tap
+  opens the row or toggles its checkbox, neither that nor the focus it
+  leaves reveals them, and touch users act through the toolbar.
 - **Selecting a range.** A plain click on a row's checkbox (or `x` on the
   active row) toggles that row and makes it the **anchor**. A shift-click
   on another row's checkbox, or anywhere on the row, selects the rows
