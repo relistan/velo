@@ -524,3 +524,121 @@ describe("ComposeWindow", () => {
     expect(await screen.findByText(strings.compose.conflictNotice)).toBeTruthy();
   });
 });
+
+describe("a quote arriving after typing has started (velo-uvd)", () => {
+  const quote = '<div><br></div><div class="gmail_quote"><blockquote>Late quote</blockquote></div>';
+  const signature = "<div><br></div><div><br></div><div>-- <br>Sig</div>";
+  const reply: ComposeSeed = { mode: "reply", subject: "Re: Hello", body: signature };
+
+  const textarea = (): HTMLTextAreaElement =>
+    screen.getByRole("textbox", { name: strings.compose.body }) as HTMLTextAreaElement;
+
+  const count = (text: string, part: string): number => text.split(part).length - 1;
+
+  function expectOnceInOrder(text: string, parts: readonly string[]): void {
+    expect(parts.map((part) => count(text, part))).toEqual(parts.map(() => 1));
+    const at = parts.map((part) => text.indexOf(part));
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+  }
+
+  it("keeps rich text, the caret and undo", async () => {
+    const { store } = renderWindow(reply);
+    const editor = await mountedEditor();
+    act(() => void editor.chain().setTextSelection(1).insertContent("Hello ").run());
+
+    act(() => store.seedQuote(quote));
+
+    expectOnceInOrder(editor.getText(), ["Hello", "Sig", "Late quote"]);
+    act(() => void editor.commands.insertContent("there"));
+    expect(editor.state.doc.firstChild?.textContent).toBe("Hello there");
+    expectOnceInOrder(store.html.value, ["Hello there", "Sig", "Late quote"]);
+
+    act(() => void editor.commands.undo());
+    expect(editor.getText()).not.toContain("there");
+    expectOnceInOrder(editor.getText(), ["Sig", "Late quote"]);
+  });
+
+  it("keeps plain text, its spacing and the caret, then shows both in rich", async () => {
+    const { api, store } = renderWindow(reply);
+    await mountedEditor();
+    await togglePlain();
+    fireEvent.input(textarea(), { target: { value: "one    two \n-- \nSig" } });
+    textarea().setSelectionRange(8, 8);
+
+    act(() => store.seedQuote(quote));
+
+    expect(textarea().value.startsWith("one    two \n-- \nSig\n\n")).toBe(true);
+    expectOnceInOrder(textarea().value, ["Sig", "Late quote"]);
+    expect([textarea().selectionStart, textarea().selectionEnd]).toEqual([8, 8]);
+    await act(async () => void (await store.save(true)));
+    expectOnceInOrder(api.saveDraftCalls().at(-1)!.request.body.html ?? "", ["one    two", "Sig", "Late quote"]);
+
+    await togglePlain();
+    const editor = await mountedEditor();
+    expect(editor.getText({ blockSeparator: "\n" })).toContain("one    two \n-- \nSig");
+    expectOnceInOrder(editor.getText(), ["one", "Sig", "Late quote"]);
+    expect(editor.view.dom.querySelectorAll("blockquote")).toHaveLength(1);
+
+    await togglePlain();
+    expect(textarea().value).toContain("one    two \n-- \nSig\n\n");
+  });
+
+  it("keeps text typed in plain mode when back in rich before the quote lands", async () => {
+    const { store } = renderWindow(reply);
+    const editor = await mountedEditor();
+    await togglePlain();
+    fireEvent.input(textarea(), { target: { value: "typed    plain\nSig" } });
+    await togglePlain();
+
+    act(() => store.seedQuote(quote));
+
+    expect(editor.getText({ blockSeparator: "\n" })).toContain("typed    plain\nSig");
+    expectOnceInOrder(editor.getText(), ["typed", "Sig", "Late quote"]);
+    act(() => void editor.commands.undo());
+    expectOnceInOrder(editor.getText(), ["Sig", "Late quote"]);
+  });
+
+  it("appends to text typed in plain mode before the editor first loads", async () => {
+    const { store } = renderWindow({ ...reply, body: "<div>typed    early</div>", plain: true });
+    act(() => store.seedQuote(quote));
+
+    await togglePlain();
+    const editor = await mountedEditor();
+
+    expect(editor.getText()).toContain("typed    early");
+    expectOnceInOrder(editor.getText(), ["typed", "Late quote"]);
+  });
+
+  it("keeps formatting switched on at the caret", async () => {
+    const { store } = renderWindow(reply);
+    const editor = await mountedEditor();
+    act(() => void editor.chain().setTextSelection(1).toggleBold().run());
+
+    act(() => store.seedQuote(quote));
+    // insertText, as typing does, honours the marks; insertContent does not.
+    act(() => editor.view.dispatch(editor.state.tr.insertText("loud")));
+
+    expect(store.html.value).toContain("<strong>loud</strong>");
+  });
+
+  it("keeps a select-all from taking in the quote", async () => {
+    const { store } = renderWindow(reply);
+    const editor = await mountedEditor();
+    act(() => void editor.commands.selectAll());
+
+    act(() => store.seedQuote(quote));
+    act(() => void editor.commands.insertContent("replaced"));
+
+    expectOnceInOrder(editor.getText(), ["replaced", "Late quote"]);
+  });
+
+  it("appends the quote of an empty original", async () => {
+    const { store } = renderWindow(reply);
+    const editor = await mountedEditor();
+
+    act(() => store.seedQuote('<div class="gmail_quote"><blockquote type="cite"></blockquote></div>'));
+
+    expect(editor.view.dom.querySelectorAll("blockquote")).toHaveLength(1);
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+});

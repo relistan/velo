@@ -20,7 +20,9 @@
 //     `<random@from-domain>` (SPEC §12.2), so it names the sender's host and
 //     parses under every client.
 //   - The text/plain part is generated from the editor HTML (see HTMLToText),
-//     with links rendered as `text <url>` and quotes prefixed with `> `.
+//     with links rendered as `text <url>` and quotes prefixed with `> `. In
+//     plain-text mode the plain editor's HTML is instead decoded to exactly
+//     what was typed.
 //
 // # Pre `pre`/`hr` in editor HTML
 //

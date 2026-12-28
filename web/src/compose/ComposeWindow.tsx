@@ -423,6 +423,7 @@ export function ComposeWindow({ store, api, clock, onDiscard, stackIndex = 0, in
 
           <ComposeEditor
             initialHtml={store.html.value}
+            seeded={store.seeded.value}
             plain={store.plain.value}
             onChange={(html) => store.setBody(html)}
             onReady={(run) => {

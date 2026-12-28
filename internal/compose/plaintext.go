@@ -2,6 +2,7 @@ package compose
 
 import (
 	"strings"
+	"unicode"
 
 	"github.com/k3a/html2text"
 	"golang.org/x/net/html"
@@ -51,6 +52,90 @@ func markBreaks(nodes []*html.Node) {
 			markBreaks(children(n))
 		}
 	}
+}
+
+// plainModeText returns the text of a plain-mode body: the plain editor's lines
+// verbatim, followed by the layout of a reply or forward block that arrived
+// after they were typed. It reports false when nothing typed can be read back.
+func plainModeText(src string) (string, bool) {
+	if text, ok := carriageText(src); ok {
+		return text, true
+	}
+
+	at := strings.Index(src, `<div class="gmail_`)
+	if at <= 0 {
+		return "", false
+	}
+
+	// A reply's quote opens with its own spacer line, which is not typed text.
+	above := src[:at]
+	if strings.HasPrefix(src[at:], `<div class="gmail_quote"`) {
+		above = strings.TrimSuffix(above, "<div><br></div>")
+	}
+
+	head, ok := carriageText(above)
+
+	typed := strings.TrimSuffix(head, "\n")
+	if !ok || strings.Trim(typed, "\n") == "" {
+		return "", false
+	}
+
+	quote := HTMLToText(src[at:])
+	if quote == "" {
+		return typed + "\n", true
+	}
+
+	return typed + "\n\n" + quote, true
+}
+
+// carriageText returns what was typed into the plain editor, ending in a
+// newline, when src is a shape it reads back (carriage in
+// web/src/compose/plain.ts): bare <div> lines, or one bare <p>, holding only
+// escaped text and <br>. Any other markup is refused, so the caller lays it out
+// with HTMLToText.
+func carriageText(src string) (string, bool) {
+	tag := "div"
+	if strings.HasPrefix(src, "<p>") {
+		tag = "p"
+	}
+
+	var lines []string
+
+	for rest := src; rest != ""; {
+		block, opened := strings.CutPrefix(rest, "<"+tag+">")
+		inner, after, closed := strings.Cut(block, "</"+tag+">")
+
+		if !opened || !closed || (tag == "p" && after != "") || strings.ContainsAny(inner, "\r\n") ||
+			strings.Contains(strings.ReplaceAll(inner, "<br>", ""), "<") {
+			return "", false
+		}
+
+		// A <br> that ends a block draws no line. Breaks go before unescaping,
+		// so a typed "<br>" (escaped here) stays literal.
+		lines = append(lines, strings.ReplaceAll(strings.TrimSuffix(inner, "<br>"), "<br>", "\n"))
+		rest = after
+	}
+
+	text := html.UnescapeString(strings.Join(lines, "\n"))
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	text = strings.Map(dropControl, text)
+
+	if text == "" {
+		return "", src != ""
+	}
+
+	return text + "\n", true
+}
+
+// dropControl removes the control characters an entity can smuggle in, keeping
+// the newlines and tabs a person types.
+func dropControl(r rune) rune {
+	if r != '\n' && r != '\t' && unicode.IsControl(r) {
+		return -1
+	}
+
+	return r
 }
 
 // bodyContext is the fragment parse context (a body element), built fresh so

@@ -107,11 +107,17 @@ func resolveBodies(b Body) (plain, htmlBody string) {
 	return plainOf(b), b.HTML
 }
 
-// plainOf returns the text/plain body: Body.Text when set, otherwise
-// HTMLToText of Body.HTML.
+// plainOf returns the text/plain body: Body.Text when set, otherwise the plain
+// editor's own text in plain mode, otherwise HTMLToText of Body.HTML.
 func plainOf(b Body) string {
 	if b.Text != "" {
 		return b.Text
+	}
+
+	if b.Plain {
+		if text, ok := plainModeText(b.HTML); ok {
+			return text
+		}
 	}
 
 	return HTMLToText(b.HTML)

@@ -3,7 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Editor } from "./tiptap";
 import { strings } from "../app/strings";
 import { fromWire, toWire } from "./lines";
-import { carriageParseOptions, plainCarriage, plainText } from "./plain";
+import { carriageParseOptions, plainCarriage, quotedText } from "./plain";
+import type { SeededQuote } from "./state";
 import "./compose.css";
 
 // The rich editor host (026, SPEC §15.5, TESTING §5.1/§12.3). It lazy-loads the
@@ -13,8 +14,9 @@ import "./compose.css";
 //
 // Content can arrive after mount: a reply/forward fetches the sanitized original
 // and calls store.seedQuote once it lands. The editor therefore watches its
-// initialHtml prop and applies later changes with setContent (guarded against
-// echoing the editor's own onUpdate), so the seeded quote actually renders.
+// initialHtml prop and applies later changes (guarded against echoing its own
+// onUpdate). A late quote is appended, never swapped in, because the user may
+// already be typing.
 
 /** EditorCommand is one formatting action the bar dispatches. */
 export type EditorCommand =
@@ -37,6 +39,8 @@ export type EditorCommand =
 export interface EditorProps {
   /** initialHtml is the seeded body (quote/forward block, or typed text). */
   readonly initialHtml: string;
+  /** seeded is set once a quote has been appended to the body. */
+  readonly seeded: SeededQuote | null;
   /** onChange reports the editor's current HTML after every keystroke. */
   readonly onChange: (html: string) => void;
   /** plain disables formatting (plain-text mode). */
@@ -47,7 +51,7 @@ export interface EditorProps {
 
 /** ComposeEditor mounts the TipTap editor and its formatting bar. */
 export function ComposeEditor(props: EditorProps): JSX.Element {
-  const { initialHtml, onChange, plain, onReady } = props;
+  const { initialHtml, seeded, onChange, plain, onReady } = props;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<Editor | null>(null);
   const tiptapRef = useRef<typeof import("./tiptap") | null>(null);
@@ -60,6 +64,8 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
   const lastApplied = useRef(initialHtml);
   const htmlRef = useRef(initialHtml);
   htmlRef.current = initialHtml;
+  const seededRef = useRef(seeded);
+  seededRef.current = seeded;
 
   // A window that opens plain creates the editor when rich mode is first shown.
   // After that the editor and its host stay mounted, hidden while plain, so the
@@ -81,12 +87,14 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
 
       tiptapRef.current = mod;
       lastApplied.current = htmlRef.current;
+      const late = appendedQuote(htmlRef.current, seededRef.current);
+      const content = late?.before ?? htmlRef.current;
 
       const editor = new mod.Editor({
         element: hostRef.current,
         extensions: mod.editorExtensions() as never,
-        content: fromWire(lastApplied.current),
-        parseOptions: carriageParseOptions(lastApplied.current),
+        content: fromWire(content),
+        parseOptions: carriageParseOptions(content),
         editorProps: {
           ...mod.editorOptions.editorProps,
           attributes: { "aria-label": strings.compose.body },
@@ -97,6 +105,10 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
           onChangeRef.current(html);
         },
       });
+
+      if (late !== null) {
+        mod.appendContent(editor, fromWire(late.quote));
+      }
 
       editorRef.current = editor;
       setReady(true);
@@ -130,29 +142,62 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
       return;
     }
 
+    const late = appendedQuote(initialHtml, seeded);
+    const target = late?.before ?? initialHtml;
+    if (target !== lastApplied.current) {
+      mod.replaceContent(editor, fromWire(target), carriageParseOptions(target));
+    }
+
+    if (late !== null) {
+      mod.appendContent(editor, fromWire(late.quote));
+    }
+
     lastApplied.current = initialHtml;
-    mod.replaceContent(editor, fromWire(initialHtml), carriageParseOptions(initialHtml));
   }, [initialHtml, ready, plain]);
 
   return (
     <div class={plain ? "compose-editor compose-editor--plain" : "compose-editor"} aria-busy={ready ? "false" : "true"}>
-      {plain ? <PlainEditor initialHtml={initialHtml} onChange={onChange} /> : null}
+      {plain ? <PlainEditor initialHtml={initialHtml} seeded={seeded} onChange={onChange} /> : null}
       <div ref={hostRef} class="compose-editor__rich" hidden={plain} />
       {!ready && !plain ? <p class="compose-editor__loading">{strings.compose.editorLoading}</p> : null}
     </div>
   );
 }
 
-/** PlainEditor is the plain-text fallback: a textarea carrying the message text. */
-function PlainEditor(props: { readonly initialHtml: string; readonly onChange: (html: string) => void }): JSX.Element {
-  const [text, setText] = useState(() => plainText(props.initialHtml));
+/** appendedQuote is the seed while the body is still exactly what it made. */
+function appendedQuote(html: string, seeded: SeededQuote | null): SeededQuote | null {
+  return seeded !== null && html === seeded.before + seeded.quote ? seeded : null;
+}
 
-  useEffect(() => {
-    setText(plainText(props.initialHtml));
+/** PlainEditor is the plain-text fallback: a textarea carrying the message text. */
+function PlainEditor(props: {
+  readonly initialHtml: string;
+  readonly seeded: SeededQuote | null;
+  readonly onChange: (html: string) => void;
+}): JSX.Element {
+  const [text, setText] = useState(() => quotedText(props.initialHtml, props.seeded));
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+
+  // A layout effect, so a stale body cannot overwrite a later keystroke.
+  useLayoutEffect(() => {
+    const next = quotedText(props.initialHtml, props.seeded);
+    const area = ref.current;
+    if (area !== null && area.value !== next) {
+      // Assigning a value moves the caret to the end, below an appended quote.
+      const { selectionStart, selectionEnd } = area;
+      const appended = next.startsWith(area.value);
+      area.value = next;
+      if (appended) {
+        area.setSelectionRange(selectionStart, selectionEnd);
+      }
+    }
+
+    setText(next);
   }, [props.initialHtml]);
 
   return (
     <textarea
+      ref={ref}
       class="compose-editor__plain"
       aria-label={strings.compose.body}
       value={text}

@@ -1,9 +1,10 @@
+import type { ComposeStore } from "./state";
 import { describe, expect, it } from "vitest";
 import type { ApiClient, DraftSaveRequest } from "../app/api/types";
 import { FakeApi } from "../testing/FakeApi";
 import { FakeClock } from "../testing/FakeClock";
 import { FakeRandom } from "../testing/FakeRandom";
-import { createComposeStore, isEmail, parseAddress } from "./state";
+import { autosaveDelay, createComposeStore, isEmail, parseAddress } from "./state";
 
 // The compose state (026, plan §4): chips parse/validate, the plain toggle, the
 // send body, a failure keeping the window, the close full-save, discard, and
@@ -666,5 +667,164 @@ describe("adoptIdentity and overlapping saves (027 B3, review note 1)", () => {
     const last = api.saveDraftCalls()[api.saveDraftCalls().length - 1]!;
     expect(last.request.messageId).toBe("<full@example.test>");
     expect(last.request.replace!.uid).toBe(77);
+  });
+});
+
+describe("a quote arriving late (velo-uvd)", () => {
+  const quote = '<div class="gmail_quote">quoted</div>';
+
+  function reply() {
+    const api = new FakeApi();
+    const clock = new FakeClock();
+    const store = createComposeStore({ mode: "reply" }, { api, clock, random: new FakeRandom(), signature: "Sig" });
+
+    return { api, clock, store };
+  }
+
+  it("appends below the typed text and signature", () => {
+    const { store } = reply();
+    store.setBody("<p>typed</p><p>-- <br>Sig</p>");
+
+    store.seedQuote(quote);
+
+    expect(store.html.value).toBe(`<p>typed</p><p>-- <br>Sig</p>${quote}`);
+  });
+
+  it("autosaves the quote over a copy saved without it", async () => {
+    const { api, clock, store } = reply();
+    await store.save(true);
+
+    store.seedQuote(quote);
+    clock.advance(autosaveDelay);
+
+    expect(api.saveDraftCalls()).toHaveLength(2);
+    expect(api.saveDraftCalls()[1]!.request.body.html).toContain(quote);
+  });
+
+  it("saves nothing for an untouched reply", () => {
+    const { api, clock, store } = reply();
+
+    store.seedQuote(quote);
+    clock.advance(autosaveDelay);
+
+    expect(api.saveDraftCalls()).toHaveLength(0);
+  });
+
+  it("does not autosave after a send that beat the quote", async () => {
+    const { api, clock, store } = reply();
+    await store.send();
+
+    store.seedQuote(quote);
+    clock.advance(autosaveDelay);
+
+    expect(api.sendDraftCalls()[0]!.request.body.html).not.toContain(quote);
+    expect(api.saveDraftCalls()).toHaveLength(0);
+  });
+
+  it("waits for a save in flight, then replaces its copy", async () => {
+    const { api, clock, store } = reply();
+    api.holdSaveDrafts();
+    const first = store.save(true);
+
+    store.seedQuote(quote);
+    clock.advance(autosaveDelay);
+    expect(api.saveDraftCalls()).toHaveLength(1);
+
+    api.releaseSaveDrafts();
+    await first;
+    await Promise.resolve();
+    clock.advance(autosaveDelay);
+
+    expect(api.saveDraftCalls()).toHaveLength(2);
+    expect(api.saveDraftCalls()[1]!.request.replace).toBeDefined();
+  });
+
+  it("saves no draft when a send starts while the earlier save is still in flight", async () => {
+    const { api, clock, store } = reply();
+    api.holdSaveDrafts();
+    const first = store.save(true);
+    store.seedQuote(quote);
+    let refuse = (): void => undefined;
+    api.sendDraft = () =>
+      new Promise((_, reject) => {
+        refuse = () => reject(new Error("refused"));
+      });
+    const sent = store.send();
+
+    api.releaseSaveDrafts();
+    await first;
+    await Promise.resolve();
+    clock.advance(autosaveDelay);
+    expect(api.saveDraftCalls()).toHaveLength(1);
+
+    // A refusal must still get the quote into the draft.
+    refuse();
+    await sent;
+    clock.advance(autosaveDelay);
+    expect(api.saveDraftCalls()).toHaveLength(2);
+    expect(api.saveDraftCalls()[1]!.request.body.html).toContain(quote);
+  });
+
+  for (const [name, leave] of [
+    ["superseded", async (store: ComposeStore) => {
+      void store.save(true);
+      store.dispose();
+    }],
+    ["closed", async (store: ComposeStore) => void (await store.close())],
+  ] as const) {
+    it(`files the quote of a reply ${name} before it arrived (velo-2e5)`, async () => {
+      const { api, store } = reply();
+      await leave(store);
+
+      store.seedQuote(quote);
+      for (let i = 0; i < 20; i++) {
+        await Promise.resolve();
+      }
+
+      const calls = api.saveDraftCalls();
+      expect(calls).toHaveLength(2);
+      expect(calls[1]!.request.body.html).toContain(quote);
+      expect(calls[1]!.request.replace).toBeDefined();
+      expect(calls[1]!.request.full).toBe(true);
+    });
+  }
+
+  it("saves nothing when the quote of a discarded or sent reply arrives", async () => {
+    for (const leave of [(s: ComposeStore) => s.discard(), (s: ComposeStore) => s.send()]) {
+      const { api, clock, store } = reply();
+      await store.save(true);
+      await leave(store);
+
+      store.seedQuote(quote);
+      clock.advance(autosaveDelay);
+
+      expect(api.saveDraftCalls()).toHaveLength(1);
+    }
+  });
+
+  it("saves no draft while a send is in flight", async () => {
+    const { api, clock, store } = reply();
+    await store.save(true);
+    const sent = store.send();
+
+    store.seedQuote(quote);
+    clock.advance(autosaveDelay);
+    await sent;
+
+    expect(api.saveDraftCalls()).toHaveLength(1);
+  });
+
+  it("saves the quote when the send that was in flight is refused", async () => {
+    const { api, clock, store } = reply();
+    await store.save(true);
+    api.sendDraft = () => Promise.reject(new Error("refused"));
+    const sent = store.send();
+
+    store.seedQuote(quote);
+    await sent;
+    clock.advance(autosaveDelay);
+
+    expect(api.saveDraftCalls()).toHaveLength(2);
+    expect(api.saveDraftCalls()[1]!.request.body.html).toContain(quote);
   });
 });

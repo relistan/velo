@@ -53,6 +53,12 @@ export interface ComposeSeed {
   readonly forwardedFrom?: string;
 }
 
+/** SeededQuote is a quote block and the body it was appended to. */
+export interface SeededQuote {
+  readonly before: string;
+  readonly quote: string;
+}
+
 /** ComposeDeps are the injected dependencies one compose store needs. */
 export interface ComposeDeps {
   readonly api: ApiClient;
@@ -91,6 +97,8 @@ export interface ComposeStore {
   readonly subject: Signal<string>;
   readonly html: Signal<string>;
   readonly plain: Signal<boolean>;
+  /** seeded lets the editors add a late quote without rewriting what is typed. */
+  readonly seeded: Signal<SeededQuote | null>;
   readonly attachments: Signal<DraftAttachment[]>;
   readonly open: Signal<boolean>;
   readonly minimized: Signal<boolean>;
@@ -114,9 +122,9 @@ export interface ComposeStore {
   /** setBody records the editor's current HTML. */
   setBody(html: string): void;
   /**
-   * seedQuote fills the body with an empty typed line, the signature below it,
-   * and the quote/forward block last, so the signature sits above the quote
-   * (§15.5). Used by reply/forward once the sanitized original is fetched.
+   * seedQuote appends the quote/forward block to the body, below anything typed
+   * and the signature (§15.5). Used by reply/forward once the sanitized
+   * original is fetched.
    */
   seedQuote(quoteHtml: string): void;
   /** quotePending is true while a reply or forward still awaits its quote. */
@@ -229,6 +237,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
   const html = signal<string>(seed.body ?? "");
   const quotePending = signal(seed.mode !== "new");
   const plain = signal<boolean>(seed.plain === true);
+  const quoted = signal<SeededQuote | null>(null);
   const attachments = signal<DraftAttachment[]>([...(seed.attachments ?? [])]);
   const open = signal<boolean>(true);
   const minimized = signal<boolean>(false);
@@ -268,6 +277,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
   // later save, send or upload may run, and a save still in flight is only
   // waited for so its server copy can be deleted (velo-zo7).
   let discarded = false;
+  let sent = false;
 
   // inFlight holds every save's request until it settles (a save never
   // rejects), so discard can wait for them without blocking the close.
@@ -329,6 +339,20 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
   });
   seeded = true;
 
+  // fileLateQuote gets a quote into the copy already saved. A reply closed or
+  // replaced before its quote arrived has no autosave left, so it saves now.
+  const fileLateQuote = (): void => {
+    if (sending.value || sent) {
+      return;
+    }
+
+    if (disposed || !open.value) {
+      void store.save(true);
+    } else {
+      scheduleAutosave();
+    }
+  };
+
   const store: ComposeStore = {
     draftKey,
     mode: seed.mode,
@@ -339,6 +363,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
     html,
     quotePending,
     plain,
+    seeded: quoted,
     attachments,
     open,
     minimized,
@@ -360,9 +385,22 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
     seedQuote: (quoteHtml) => {
       // One commit, so the editor holds the quote before anything places the caret.
       batch(() => {
-        html.value = `<div><br></div>${signatureBlock}${quoteHtml}`;
+        quoted.value = { before: html.value, quote: quoteHtml };
+        html.value += quoteHtml;
         quotePending.value = false;
       });
+      // A copy saved before now lacks the quote. A save in flight must finish
+      // first: until it returns there is no identity to replace, so a second
+      // save would append a second draft.
+      if (saveSeq === 0) {
+        return;
+      }
+
+      if (inFlight.size === 0) {
+        fileLateQuote();
+      } else {
+        void Promise.all([...inFlight]).then(fileLateQuote);
+      }
     },
     addRecipient: (field, raw) => {
       const parsed = parseAddress(raw);
@@ -433,6 +471,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
 
       try {
         const res = await deps.api.sendDraft(draftKey, buildRequest(true));
+        sent = true;
         open.value = false;
         deps.onSendAccepted?.(res);
 
@@ -441,6 +480,10 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
         // A refusal keeps the window and its content intact (P1); the server's
         // safe message is shown inline, never a dial (P2).
         error.value = messageOf(err, strings.compose.sendFailed);
+        // The send cancelled any autosave still owed to a late quote.
+        if (quoted.value !== null && saveSeq > 0) {
+          scheduleAutosave();
+        }
 
         return null;
       } finally {
@@ -507,6 +550,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       // appended, so the next save must replace it, not orphan it and append a
       // duplicate. Any reply already in flight is stale after this, so bump the
       // sequence to keep it from clobbering the adopted identity.
+      sent = false;
       replaceSeq = ++saveSeq;
       messageId = identity.messageId;
       replace = { uid: identity.uid, uidValidity: identity.uidValidity, messageId: identity.messageId };
