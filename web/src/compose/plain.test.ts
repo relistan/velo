@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { plainCarriage, plainText } from "./plain";
+import { carriageParseOptions, plainCarriage, plainText } from "./plain";
 import { forwardBlock, replyQuote, type QuoteOriginal } from "./quote";
 
 const original: QuoteOriginal = {
@@ -92,5 +92,12 @@ describe("plainText on the plain editor's own HTML", () => {
 
   it("reads the rich editor's serialization of the same paragraph", () => {
     expect(plainText('<p>  a  "b" &lt;c&gt;&nbsp;<br>d<br></p>')).toBe('  a  "b" <c> \nd\n');
+  });
+});
+
+describe("carriageParseOptions", () => {
+  it("keeps the spacing of a paragraph the rich editor saved", () => {
+    expect(carriageParseOptions(`<p>a    "b" 'c'&nbsp;</p>`)).toEqual({ preserveWhitespace: "full" });
+    expect(carriageParseOptions("<p>a</p><p>b</p>")).toEqual({});
   });
 });

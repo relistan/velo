@@ -288,5 +288,5 @@ function joinLines(lines: Line[]): string {
 
 /** carriageParseOptions keeps plain-editor spacing, which the HTML parser would otherwise collapse. */
 export function carriageParseOptions(html: string): { preserveWhitespace?: "full" } {
-  return html === plainCarriage(plainText(html)) ? { preserveWhitespace: "full" } : {};
+  return carriage.test(html) ? { preserveWhitespace: "full" } : {};
 }

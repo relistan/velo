@@ -401,6 +401,7 @@ describe("ComposeWindow", () => {
     act(() => void editor.commands.insertContent("!"));
     await act(async () => void (await store.save(true)));
     expect(api.saveDraftCalls().at(-1)!.request.body).toEqual({ html: editor.getHTML(), plain: false });
+    expect(store.html.value).toContain('  a    "b"');
     expect(editor.getText()).toContain("!");
 
     await user.click(screen.getByRole("button", { name: strings.compose.bulletList }));
