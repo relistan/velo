@@ -35,6 +35,10 @@ export function plainText(value: string): string {
     return Array.from(body.firstChild?.childNodes ?? [], (n) => (n.nodeName === "BR" ? "\n" : n.textContent)).join("");
   }
 
+  if (tooDeep(body)) {
+    return flatText(body);
+  }
+
   const lines: Line[] = [];
   layOut(body, 0, lines);
 
@@ -59,6 +63,60 @@ const quoteClasses = [
 ];
 const linkSchemes = new Set(["http", "https", "mailto", "tel", "sms"]);
 const maxQuoteDepth = 10;
+// The server's parser gives up at the same nesting (plaintext.go fallbackText).
+const maxNesting = 512;
+
+/** tooDeep reports nesting that would overflow the recursive layout. */
+function tooDeep(root: Node): boolean {
+  const stack: [Node, number][] = [[root, 0]];
+
+  for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+    const [node, depth] = next;
+    if (depth > maxNesting) {
+      return true;
+    }
+
+    for (let child = node.firstChild; child !== null; child = child.nextSibling) {
+      stack.push([child, depth + 1]);
+    }
+  }
+
+  return false;
+}
+
+/** flatText keeps the text and line boundaries of markup too deep to lay out. */
+function flatText(root: Node): string {
+  // A null marks the end of a block.
+  const stack: (Node | null)[] = [root];
+  let text = "";
+
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (node === null) {
+      text += "\n";
+      continue;
+    }
+
+    const name = node.nodeName.toLowerCase();
+
+    if (node.nodeType === Node.TEXT_NODE) {
+      text += node.textContent ?? "";
+    } else if (!skipTags.has(name)) {
+      if (name === "br" || blockTags.has(name)) {
+        text += "\n";
+      }
+
+      if (blockTags.has(name)) {
+        stack.push(null);
+      }
+
+      for (let child = node.lastChild; child !== null; child = child.previousSibling) {
+        stack.push(child);
+      }
+    }
+  }
+
+  return text.replace(/\n{3,}/g, "\n\n").trim();
+}
 
 /** layOut appends the lines of parent's children at one quote depth. */
 function layOut(parent: Node, depth: number, lines: Line[]): void {

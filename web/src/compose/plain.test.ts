@@ -101,3 +101,11 @@ describe("carriageParseOptions", () => {
     expect(carriageParseOptions("<p>a</p><p>b</p>")).toEqual({});
   });
 });
+
+describe("plainText on pathologically nested HTML", () => {
+  it.each(["blockquote", "span"])("keeps the text of deeply nested <%s>", (tag) => {
+    const nested = `<${tag}>`.repeat(3000) + "deep";
+
+    expect(plainText(`<p>first</p>${nested}`)).toMatch(/^first\n+deep$/);
+  });
+});
