@@ -277,6 +277,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
   // later save, send or upload may run, and a save still in flight is only
   // waited for so its server copy can be deleted (velo-zo7).
   let discarded = false;
+  let sent = false;
 
   // inFlight holds every save's request until it settles (a save never
   // rejects), so discard can wait for them without blocking the close.
@@ -338,6 +339,20 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
   });
   seeded = true;
 
+  // fileLateQuote gets a quote into the copy already saved. A reply closed or
+  // replaced before its quote arrived has no autosave left, so it saves now.
+  const fileLateQuote = (): void => {
+    if (sending.value || sent) {
+      return;
+    }
+
+    if (disposed || !open.value) {
+      void store.save(true);
+    } else {
+      scheduleAutosave();
+    }
+  };
+
   const store: ComposeStore = {
     draftKey,
     mode: seed.mode,
@@ -374,21 +389,17 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
         html.value += quoteHtml;
         quotePending.value = false;
       });
-      // A copy saved before now lacks the quote. A send decides for itself, and
-      // a save in flight must finish first: until it returns there is no
-      // identity to replace, so a second save would append a second draft.
-      if (saveSeq === 0 || sending.value) {
+      // A copy saved before now lacks the quote. A save in flight must finish
+      // first: until it returns there is no identity to replace, so a second
+      // save would append a second draft.
+      if (saveSeq === 0) {
         return;
       }
 
       if (inFlight.size === 0) {
-        scheduleAutosave();
+        fileLateQuote();
       } else {
-        void Promise.all([...inFlight]).then(() => {
-          if (!sending.value) {
-            scheduleAutosave();
-          }
-        });
+        void Promise.all([...inFlight]).then(fileLateQuote);
       }
     },
     addRecipient: (field, raw) => {
@@ -460,6 +471,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
 
       try {
         const res = await deps.api.sendDraft(draftKey, buildRequest(true));
+        sent = true;
         open.value = false;
         deps.onSendAccepted?.(res);
 
@@ -538,6 +550,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       // appended, so the next save must replace it, not orphan it and append a
       // duplicate. Any reply already in flight is stale after this, so bump the
       // sequence to keep it from clobbering the adopted identity.
+      sent = false;
       replaceSeq = ++saveSeq;
       messageId = identity.messageId;
       replace = { uid: identity.uid, uidValidity: identity.uidValidity, messageId: identity.messageId };

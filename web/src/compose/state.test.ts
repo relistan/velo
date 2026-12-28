@@ -1,3 +1,4 @@
+import type { ComposeStore } from "./state";
 import { describe, expect, it } from "vitest";
 import type { ApiClient, DraftSaveRequest } from "../app/api/types";
 import { FakeApi } from "../testing/FakeApi";
@@ -762,6 +763,43 @@ describe("a quote arriving late (velo-uvd)", () => {
     clock.advance(autosaveDelay);
     expect(api.saveDraftCalls()).toHaveLength(2);
     expect(api.saveDraftCalls()[1]!.request.body.html).toContain(quote);
+  });
+
+  for (const [name, leave] of [
+    ["superseded", async (store: ComposeStore) => {
+      void store.save(true);
+      store.dispose();
+    }],
+    ["closed", async (store: ComposeStore) => void (await store.close())],
+  ] as const) {
+    it(`files the quote of a reply ${name} before it arrived (velo-2e5)`, async () => {
+      const { api, store } = reply();
+      await leave(store);
+
+      store.seedQuote(quote);
+      for (let i = 0; i < 20; i++) {
+        await Promise.resolve();
+      }
+
+      const calls = api.saveDraftCalls();
+      expect(calls).toHaveLength(2);
+      expect(calls[1]!.request.body.html).toContain(quote);
+      expect(calls[1]!.request.replace).toBeDefined();
+      expect(calls[1]!.request.full).toBe(true);
+    });
+  }
+
+  it("saves nothing when the quote of a discarded or sent reply arrives", async () => {
+    for (const leave of [(s: ComposeStore) => s.discard(), (s: ComposeStore) => s.send()]) {
+      const { api, clock, store } = reply();
+      await store.save(true);
+      await leave(store);
+
+      store.seedQuote(quote);
+      clock.advance(autosaveDelay);
+
+      expect(api.saveDraftCalls()).toHaveLength(1);
+    }
   });
 
   it("saves no draft while a send is in flight", async () => {
