@@ -54,6 +54,34 @@ func markBreaks(nodes []*html.Node) {
 	}
 }
 
+// plainModeText returns the text of a plain-mode body: the plain editor's lines
+// verbatim, followed by the layout of a reply or forward block that arrived
+// after they were typed. It reports false when nothing typed can be read back.
+func plainModeText(src string) (string, bool) {
+	if text, ok := carriageText(src); ok {
+		return text, true
+	}
+
+	at := strings.Index(src, `<div class="gmail_`)
+	if at <= 0 {
+		return "", false
+	}
+
+	head, ok := carriageText(src[:at])
+
+	typed := strings.TrimRight(head, "\n")
+	if !ok || typed == "" {
+		return "", false
+	}
+
+	quote := HTMLToText(src[at:])
+	if quote == "" {
+		return typed + "\n", true
+	}
+
+	return typed + "\n\n" + quote, true
+}
+
 // carriageText returns what was typed into the plain editor, ending in a
 // newline, when src is a shape it reads back (carriage in
 // web/src/compose/plain.ts): bare <div> lines, or one bare <p>, holding only

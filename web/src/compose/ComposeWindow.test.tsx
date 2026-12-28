@@ -527,7 +527,7 @@ describe("ComposeWindow", () => {
 
 describe("a quote arriving after typing has started (velo-uvd)", () => {
   const quote = '<div><br></div><div class="gmail_quote"><blockquote>Late quote</blockquote></div>';
-  const signature = "<p></p><p>-- <br>Sig</p>";
+  const signature = "<div><br></div><div><br></div><div>-- <br>Sig</div>";
   const reply: ComposeSeed = { mode: "reply", subject: "Re: Hello", body: signature };
 
   const textarea = (): HTMLTextAreaElement =>
@@ -575,7 +575,7 @@ describe("a quote arriving after typing has started (velo-uvd)", () => {
 
     await togglePlain();
     const editor = await mountedEditor();
-    expect(editor.getText()).toContain("one    two \n-- \nSig");
+    expect(editor.getText({ blockSeparator: "\n" })).toContain("one    two \n-- \nSig");
     expectOnceInOrder(editor.getText(), ["one", "Sig", "Late quote"]);
     expect(editor.view.dom.querySelectorAll("blockquote")).toHaveLength(1);
 
@@ -592,14 +592,14 @@ describe("a quote arriving after typing has started (velo-uvd)", () => {
 
     act(() => store.seedQuote(quote));
 
-    expect(editor.getText()).toContain("typed    plain\nSig");
+    expect(editor.getText({ blockSeparator: "\n" })).toContain("typed    plain\nSig");
     expectOnceInOrder(editor.getText(), ["typed", "Sig", "Late quote"]);
     act(() => void editor.commands.undo());
     expectOnceInOrder(editor.getText(), ["Sig", "Late quote"]);
   });
 
   it("appends to text typed in plain mode before the editor first loads", async () => {
-    const { store } = renderWindow({ ...reply, body: "<p>typed    early</p>", plain: true });
+    const { store } = renderWindow({ ...reply, body: "<div>typed    early</div>", plain: true });
     act(() => store.seedQuote(quote));
 
     await togglePlain();

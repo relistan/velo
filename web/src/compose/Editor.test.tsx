@@ -5,7 +5,7 @@ import type { Editor } from "./tiptap";
 
 async function mount(initialHtml: string) {
   const onChange = vi.fn<(html: string) => void>();
-  render(<ComposeEditor initialHtml={initialHtml} plain={false} onChange={onChange} />);
+  render(<ComposeEditor initialHtml={initialHtml} seeded={null} plain={false} onChange={onChange} />);
   const editor = await waitFor(() => {
     const el = document.querySelector(".ProseMirror") as (HTMLElement & { editor?: Editor }) | null;
     if (el?.editor === undefined) {

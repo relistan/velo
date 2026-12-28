@@ -159,3 +159,41 @@ func TestBuildPlainModeCleansEntityControls(t *testing.T) {
 		t.Fatalf("text = %q, want %q", got, want)
 	}
 }
+
+func TestBuildPlainModeKeepsTextTypedAboveALateQuote(t *testing.T) {
+	t.Parallel()
+
+	const (
+		reply   = `<div><br></div><div class="gmail_quote"><blockquote>Late   quote</blockquote></div>`
+		forward = `<div class="gmail_forward">From: a<br>Subject: b<p></p>body</div>`
+	)
+
+	cases := map[string]struct{ html, want string }{
+		"reply":         {spaCarriage("one    two \n-- \nSig") + reply, "one    two \n-- \nSig\n\n> Late quote\n"},
+		"forward":       {spaCarriage("  indented") + forward, "  indented\n\n" + compose.HTMLToText(forward)},
+		"nothing typed": {"<div><br></div>" + reply, compose.HTMLToText("<div><br></div>" + reply)},
+		"rich above":    {"<div><b>a    b</b></div>" + reply, compose.HTMLToText("<div><b>a    b</b></div>" + reply)},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			m := baseMessage()
+			m.Body = compose.Body{HTML: tc.html, Plain: true}
+
+			built, err := compose.Build(m, baseOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			parsed, err := compose.ParseDraft(built.Raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := parsed.Message.Body.Text; got != tc.want {
+				t.Fatalf("text = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

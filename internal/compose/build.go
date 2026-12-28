@@ -115,7 +115,7 @@ func plainOf(b Body) string {
 	}
 
 	if b.Plain {
-		if text, ok := carriageText(b.HTML); ok {
+		if text, ok := plainModeText(b.HTML); ok {
 			return text
 		}
 	}
