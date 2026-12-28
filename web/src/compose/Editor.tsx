@@ -2,7 +2,7 @@ import type { JSX } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Editor } from "./tiptap";
 import { strings } from "../app/strings";
-import { plainCarriage, plainText } from "./plain";
+import { carriageParseOptions, plainCarriage, plainText } from "./plain";
 import "./compose.css";
 
 // The rich editor host (026, SPEC §15.5, TESTING §5.1/§12.3). It lazy-loads the
@@ -48,6 +48,7 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
   const { initialHtml, onChange, plain, onReady } = props;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<Editor | null>(null);
+  const tiptapRef = useRef<typeof import("./tiptap") | null>(null);
   const [ready, setReady] = useState(false);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -55,10 +56,20 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
   // lastApplied is the HTML the editor last held (from mount or setContent); it
   // lets the sync effect tell an external seed from the editor's own keystrokes.
   const lastApplied = useRef(initialHtml);
-  const plainRef = useRef(plain);
-  plainRef.current = plain;
+  const htmlRef = useRef(initialHtml);
+  htmlRef.current = initialHtml;
+
+  // A window that opens plain creates the editor when rich mode is first shown.
+  // After that the editor and its host stay mounted, hidden while plain, so the
+  // document and undo history survive the toggle.
+  const richShown = useRef(!plain);
+  richShown.current ||= !plain;
 
   useEffect(() => {
+    if (!richShown.current) {
+      return;
+    }
+
     let disposed = false;
 
     void import("./tiptap").then((mod) => {
@@ -66,10 +77,14 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
         return;
       }
 
+      tiptapRef.current = mod;
+      lastApplied.current = htmlRef.current;
+
       const editor = new mod.Editor({
         element: hostRef.current,
         extensions: mod.editorExtensions() as never,
         content: lastApplied.current,
+        parseOptions: carriageParseOptions(lastApplied.current),
         editorProps: {
           attributes: { "aria-label": strings.compose.body },
         },
@@ -90,13 +105,14 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
       editorRef.current?.destroy();
       editorRef.current = null;
     };
-    // Mount-time inputs only; the editor owns content after and the effect
-    // below applies later external seeds.
-  }, []);
+    // richShown only ever goes false to true, so this creates one editor; the
+    // effect below applies later external content.
+  }, [richShown.current]);
 
-  // Apply a later external body (reply/forward quote seed). Skip when the value
-  // is already what the editor holds, so a plain toggle or keystroke echo does
-  // not reset the caret. emitUpdate:false keeps this from re-reporting upward.
+  // Apply a later external body (a reply/forward quote seed, or text typed in
+  // plain mode, applied on return to rich). Skip when the value is already what
+  // the editor holds, so a plain toggle or keystroke echo does not reset the
+  // caret.
   //
   // This must be a layout effect. A passive effect flushes after the next frame
   // (or 100 ms), so a keystroke typed in between makes lastApplied newer than
@@ -106,21 +122,19 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
   // the passive-effect flush window in which that input could land.
   useLayoutEffect(() => {
     const editor = editorRef.current;
-    if (editor === null || initialHtml === lastApplied.current) {
+    const mod = tiptapRef.current;
+    if (editor === null || mod === null || plain || initialHtml === lastApplied.current) {
       return;
     }
 
     lastApplied.current = initialHtml;
-    editor.commands.setContent(initialHtml, { emitUpdate: false });
-  }, [initialHtml, ready]);
+    mod.replaceContent(editor, initialHtml, carriageParseOptions(initialHtml));
+  }, [initialHtml, ready, plain]);
 
   return (
     <div class={plain ? "compose-editor compose-editor--plain" : "compose-editor"} aria-busy={ready ? "false" : "true"}>
-      {plain ? (
-        <PlainEditor initialHtml={initialHtml} onChange={onChange} />
-      ) : (
-        <div ref={hostRef} class="compose-editor__rich" />
-      )}
+      {plain ? <PlainEditor initialHtml={initialHtml} onChange={onChange} /> : null}
+      <div ref={hostRef} class="compose-editor__rich" hidden={plain} />
       {!ready && !plain ? <p class="compose-editor__loading">{strings.compose.editorLoading}</p> : null}
     </div>
   );
@@ -128,7 +142,7 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
 
 /** PlainEditor is the plain-text fallback: a textarea carrying the message text. */
 function PlainEditor(props: { readonly initialHtml: string; readonly onChange: (html: string) => void }): JSX.Element {
-  const [text, setText] = useState(plainText(props.initialHtml));
+  const [text, setText] = useState(() => plainText(props.initialHtml));
 
   useEffect(() => {
     setText(plainText(props.initialHtml));
