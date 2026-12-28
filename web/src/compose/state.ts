@@ -53,6 +53,12 @@ export interface ComposeSeed {
   readonly forwardedFrom?: string;
 }
 
+/** SeededQuote is a quote block and the body it was appended to. */
+export interface SeededQuote {
+  readonly before: string;
+  readonly quote: string;
+}
+
 /** ComposeDeps are the injected dependencies one compose store needs. */
 export interface ComposeDeps {
   readonly api: ApiClient;
@@ -91,6 +97,8 @@ export interface ComposeStore {
   readonly subject: Signal<string>;
   readonly html: Signal<string>;
   readonly plain: Signal<boolean>;
+  /** seeded lets the editors add a late quote without rewriting what is typed. */
+  readonly seeded: Signal<SeededQuote | null>;
   readonly attachments: Signal<DraftAttachment[]>;
   readonly open: Signal<boolean>;
   readonly minimized: Signal<boolean>;
@@ -114,9 +122,9 @@ export interface ComposeStore {
   /** setBody records the editor's current HTML. */
   setBody(html: string): void;
   /**
-   * seedQuote fills the body with an empty typed line, the signature below it,
-   * and the quote/forward block last, so the signature sits above the quote
-   * (§15.5). Used by reply/forward once the sanitized original is fetched.
+   * seedQuote appends the quote/forward block to the body, below anything typed
+   * and the signature (§15.5). Used by reply/forward once the sanitized
+   * original is fetched.
    */
   seedQuote(quoteHtml: string): void;
   /** quotePending is true while a reply or forward still awaits its quote. */
@@ -229,6 +237,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
   const html = signal<string>(seed.body ?? "");
   const quotePending = signal(seed.mode !== "new");
   const plain = signal<boolean>(seed.plain === true);
+  const quoted = signal<SeededQuote | null>(null);
   const attachments = signal<DraftAttachment[]>([...(seed.attachments ?? [])]);
   const open = signal<boolean>(true);
   const minimized = signal<boolean>(false);
@@ -339,6 +348,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
     html,
     quotePending,
     plain,
+    seeded: quoted,
     attachments,
     open,
     minimized,
@@ -360,9 +370,14 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
     seedQuote: (quoteHtml) => {
       // One commit, so the editor holds the quote before anything places the caret.
       batch(() => {
-        html.value = `<div><br></div>${signatureBlock}${quoteHtml}`;
+        quoted.value = { before: html.value, quote: quoteHtml };
+        html.value += quoteHtml;
         quotePending.value = false;
       });
+      // A copy saved before now lacks the quote.
+      if (saveSeq > 0) {
+        scheduleAutosave();
+      }
     },
     addRecipient: (field, raw) => {
       const parsed = parseAddress(raw);

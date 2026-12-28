@@ -725,19 +725,19 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     inlineReply.value = current;
     inlineReplyThread.value = route.value.threadKey ?? null;
 
-    // Fill the quoted/forwarded body from the sanitized original, then splice
-    // the signature below the typed body and above the quote (§15.5). If the
+    // Append the quoted/forwarded body from the sanitized original below the
+    // typed text and signature (§15.5). If the
     // fetch fails or the draft is popped out first, the store is the same one,
     // so the quote lands in whichever surface now shows it.
     void deps.api.messageHTML(message.id).then((bodyHTML) =>
       import("../../compose/quote").then((q) => {
         const quote = mode === "forward" ? q.forwardBlock(quoteOriginal(message, bodyHTML)) :
           q.replyQuote(quoteOriginal(message, bodyHTML));
-        // The store places the signature below the typed line and above this
-        // quote block (§15.5), so the editor renders it once setContent applies.
         current.seedQuote(quote);
-      })).catch(() => {
+      })).catch((err: unknown) => {
       current.quotePending.value = false;
+      const reason = (err as Partial<ApiError>).message;
+      showToast(reason !== undefined && reason !== "" ? reason : strings.actions.failed, { tone: "error" });
     });
   };
 

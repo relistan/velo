@@ -2,7 +2,7 @@
 // module is imported dynamically on first compose so the app-shell bundle stays
 // inside the §15.10 budget and only the editor tests pay TipTap's cost. It owns
 // the Editor class and extensions; the DOM-facing component lives in Editor.tsx.
-import { Editor, type EditorOptions } from "@tiptap/core";
+import { createDocument, Editor, type EditorOptions } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
 import Paragraph from "@tiptap/extension-paragraph";
 import StarterKit from "@tiptap/starter-kit";
@@ -73,6 +73,18 @@ export function replaceContent(editor: Editor, html: string, parseOptions: { pre
   editor.view.dispatch(closeHistory(editor.state.tr));
   editor.commands.setContent(html, { emitUpdate: false, parseOptions });
   editor.view.dispatch(closeHistory(editor.state.tr));
+}
+
+/** appendContent adds external HTML at the end, leaving the caret and undo history alone. */
+export function appendContent(editor: Editor, html: string): void {
+  // Parsed as setContent would: insertContentAt rejects an empty original's blockquote.
+  const added = createDocument(html, editor.schema).content;
+  editor.view.dispatch(
+    editor.state.tr
+      .insert(editor.state.doc.content.size, added)
+      .setMeta("addToHistory", false)
+      .setMeta("preventUpdate", true),
+  );
 }
 
 export { Editor };

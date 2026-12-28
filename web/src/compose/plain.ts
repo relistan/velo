@@ -363,6 +363,18 @@ function joinLines(lines: Line[]): string {
   return first > 0 ? `\n\n${text}` : text;
 }
 
+/**
+ * quotedText is plainText for a body that had a quote appended: text typed
+ * before the quote keeps its own spacing, as it did in the textarea.
+ */
+export function quotedText(value: string, seeded: { readonly before: string; readonly quote: string } | null): string {
+  if (seeded === null || value !== seeded.before + seeded.quote || !carriage.test(seeded.before)) {
+    return plainText(value);
+  }
+
+  return `${plainText(seeded.before)}\n\n${plainText(seeded.quote).replace(/^\n+/, "")}`;
+}
+
 /** carriageParseOptions keeps plain-editor spacing, which the HTML parser would otherwise collapse. */
 export function carriageParseOptions(html: string): { preserveWhitespace?: "full" } {
   return carriage.test(html) ? { preserveWhitespace: "full" } : {};

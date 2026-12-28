@@ -3,7 +3,7 @@ import type { ApiClient, DraftSaveRequest } from "../app/api/types";
 import { FakeApi } from "../testing/FakeApi";
 import { FakeClock } from "../testing/FakeClock";
 import { FakeRandom } from "../testing/FakeRandom";
-import { createComposeStore, isEmail, parseAddress } from "./state";
+import { autosaveDelay, createComposeStore, isEmail, parseAddress } from "./state";
 
 // The compose state (026, plan §4): chips parse/validate, the plain toggle, the
 // send body, a failure keeping the window, the close full-save, discard, and
@@ -666,5 +666,57 @@ describe("adoptIdentity and overlapping saves (027 B3, review note 1)", () => {
     const last = api.saveDraftCalls()[api.saveDraftCalls().length - 1]!;
     expect(last.request.messageId).toBe("<full@example.test>");
     expect(last.request.replace!.uid).toBe(77);
+  });
+});
+
+describe("a quote arriving late (velo-uvd)", () => {
+  const quote = '<div class="gmail_quote">quoted</div>';
+
+  function reply() {
+    const api = new FakeApi();
+    const clock = new FakeClock();
+    const store = createComposeStore({ mode: "reply" }, { api, clock, random: new FakeRandom(), signature: "Sig" });
+
+    return { api, clock, store };
+  }
+
+  it("appends below the typed text and signature", () => {
+    const { store } = reply();
+    store.setBody("<p>typed</p><p>-- <br>Sig</p>");
+
+    store.seedQuote(quote);
+
+    expect(store.html.value).toBe(`<p>typed</p><p>-- <br>Sig</p>${quote}`);
+  });
+
+  it("autosaves the quote over a copy saved without it", async () => {
+    const { api, clock, store } = reply();
+    await store.save(true);
+
+    store.seedQuote(quote);
+    clock.advance(autosaveDelay);
+
+    expect(api.saveDraftCalls()).toHaveLength(2);
+    expect(api.saveDraftCalls()[1]!.request.body.html).toContain(quote);
+  });
+
+  it("saves nothing for an untouched reply", () => {
+    const { api, clock, store } = reply();
+
+    store.seedQuote(quote);
+    clock.advance(autosaveDelay);
+
+    expect(api.saveDraftCalls()).toHaveLength(0);
+  });
+
+  it("does not autosave after a send that beat the quote", async () => {
+    const { api, clock, store } = reply();
+    await store.send();
+
+    store.seedQuote(quote);
+    clock.advance(autosaveDelay);
+
+    expect(api.sendDraftCalls()[0]!.request.body.html).not.toContain(quote);
+    expect(api.saveDraftCalls()).toHaveLength(0);
   });
 });

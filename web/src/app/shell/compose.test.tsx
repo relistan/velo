@@ -117,6 +117,22 @@ describe("Compose launcher and reply seeding", () => {
       expect(html).toContain("wrote:");
     });
   });
+
+  it("keeps the reply and says why when the original cannot be fetched (velo-uvd)", async () => {
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", inbox())
+      .onThreadDetail("keythread", detail("keythread"))
+      .onMessageHTMLError({ status: 502, code: "unavailable", message: "The mail server is not answering." });
+    const user = userEvent.setup({ delay: null });
+
+    signedIn(api, "/inbox/keythread");
+    await user.click(await screen.findByRole("button", { name: strings.compose.reply }));
+
+    expect(await screen.findByText("The mail server is not answering.")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Re: Hello there" })).toBeTruthy();
+  });
 });
 
 describe("Reply-all and the user's own addresses", () => {

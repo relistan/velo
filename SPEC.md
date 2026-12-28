@@ -1458,6 +1458,9 @@ expanded, only the one whose button was pressed prints.
   attachments, not remote links.
 - The signature is inserted below the body, separated by `-- `, and
   above quoted text in replies.
+- The quoted original is fetched after a reply or forward opens. It is
+  added below whatever has been typed by then and the signature, never
+  replacing them.
 
 ### 15.6 Keyboard shortcuts
 
