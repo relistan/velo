@@ -2,6 +2,7 @@ package compose
 
 import (
 	"strings"
+	"unicode"
 
 	"github.com/k3a/html2text"
 	"golang.org/x/net/html"
@@ -84,12 +85,23 @@ func carriageText(src string) (string, bool) {
 	text := html.UnescapeString(strings.Join(lines, "\n"))
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
+	text = strings.Map(dropControl, text)
 
 	if text == "" {
 		return "", src != ""
 	}
 
 	return text + "\n", true
+}
+
+// dropControl removes the control characters an entity can smuggle in, keeping
+// the newlines and tabs a person types.
+func dropControl(r rune) rune {
+	if r != '\n' && r != '\t' && unicode.IsControl(r) {
+		return -1
+	}
+
+	return r
 }
 
 // bodyContext is the fragment parse context (a body element), built fresh so

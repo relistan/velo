@@ -88,6 +88,8 @@ func TestBuildPlainModeOtherHTMLIsDerived(t *testing.T) {
 		"<p>a    b</p><div>c</div>",
 		"<p>a    <b</p>",
 		"<p>",
+		"<p>a    b",
+		"a    b</p>",
 	}
 
 	for _, src := range cases {
@@ -128,5 +130,32 @@ func TestBuildRichModeStillDerivesCarriage(t *testing.T) {
 	raw := strings.ReplaceAll(string(built.Raw), "\r\n", "\n")
 	if !strings.Contains(raw, "\n\na b\n\n\n\nc\n") || strings.Contains(raw, "a    b\n") {
 		t.Fatalf("rich text/plain changed:\n%s", raw)
+	}
+}
+
+func TestBuildPlainModeCleansEntityControls(t *testing.T) {
+	t.Parallel()
+
+	m := baseMessage()
+	m.Body = compose.Body{HTML: "<div>a&#13;&#10;b&#13;c\x00&#x1b;&#127;d</div>", Plain: true}
+
+	built, err := compose.Build(m, baseOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Quoted-printable would show a surviving control as =XX.
+	for _, encoded := range []string{"=00", "=0D", "=1B", "=7F"} {
+		if strings.Contains(string(built.Raw), encoded) {
+			t.Fatalf("message carries %s:\n%s", encoded, built.Raw)
+		}
+	}
+
+	parsed, err := compose.ParseDraft(built.Raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := parsed.Message.Body.Text, "a\nb\ncd\n"; got != want {
+		t.Fatalf("text = %q, want %q", got, want)
 	}
 }
