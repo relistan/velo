@@ -91,11 +91,16 @@ describe("plainText on the plain editor's own HTML", () => {
   });
 
   it("reads the rich editor's serialization of the same paragraph", () => {
-    expect(plainText('<p>  a  "b" &lt;c&gt;&nbsp;<br>d<br></p>')).toBe('  a  "b" <c> \nd\n');
+    expect(plainText('<p>  a  "b" &lt;c&gt;&nbsp;<br>d<br><br></p>')).toBe('  a  "b" <c> \nd\n');
   });
 });
 
 describe("carriageParseOptions", () => {
+  it("keeps the spacing of unformatted editor lines", () => {
+    expect(carriageParseOptions("<div>a    b</div><div><br></div>")).toEqual({ preserveWhitespace: "full" });
+    expect(carriageParseOptions("<div><strong>a</strong></div>")).toEqual({});
+  });
+
   it("keeps the spacing of a paragraph the rich editor saved", () => {
     expect(carriageParseOptions(`<p>a    "b" 'c'&nbsp;</p>`)).toEqual({ preserveWhitespace: "full" });
     expect(carriageParseOptions("<p>a</p><p>b</p>")).toEqual({});
@@ -107,5 +112,11 @@ describe("plainText on pathologically nested HTML", () => {
     const nested = `<${tag}>`.repeat(3000) + "deep";
 
     expect(plainText(`<p>first</p>${nested}`)).toMatch(/^first\n+deep$/);
+  });
+});
+
+describe("plainText on drawn blank lines (velo-c7k)", () => {
+  it("keeps every blank line the editor shows around formatting", () => {
+    expect(plainText("<div>a</div><div><br></div><div><br></div><div><strong>b</strong></div>")).toBe("a\n\n\nb");
   });
 });

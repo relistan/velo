@@ -276,7 +276,7 @@ export interface ApiClient {
   /** Delete a saved draft (026): DELETE /api/drafts/{key} with its identity. */
   deleteDraft(key: string, identity: DraftIdentity): Promise<void>;
   /** Parse a stored draft back into compose state (024): GET /api/drafts/{id}. */
-  readDraft(id: number): Promise<ParsedDraft>;
+  readDraft(id: number, messageId?: string): Promise<ParsedDraft>;
   /** Upload one attachment file (026): POST /api/uploads. */
   upload(file: File): Promise<UploadResponse>;
   /** Plan and execute a mailbox action, returning the minted action id (021). */

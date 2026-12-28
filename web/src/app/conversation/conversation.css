@@ -376,6 +376,7 @@
   z-index: auto;
   animation: none;
   border-radius: var(--radius-md);
+  scroll-margin-top: var(--space-3);
 }
 
 /* Narrow screens: the card is full width inside the sheet, so the body loses

@@ -2,6 +2,7 @@ import type { JSX } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Editor } from "./tiptap";
 import { strings } from "../app/strings";
+import { fromWire, toWire } from "./lines";
 import { carriageParseOptions, plainCarriage, plainText } from "./plain";
 import "./compose.css";
 
@@ -29,7 +30,8 @@ export type EditorCommand =
   | "clear"
   | "color"
   | "fontSize"
-  | "link";
+  | "link"
+  | "focusStart";
 
 /** EditorProps are the editor host's inputs. */
 export interface EditorProps {
@@ -83,13 +85,14 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
       const editor = new mod.Editor({
         element: hostRef.current,
         extensions: mod.editorExtensions() as never,
-        content: lastApplied.current,
+        content: fromWire(lastApplied.current),
         parseOptions: carriageParseOptions(lastApplied.current),
         editorProps: {
+          ...mod.editorOptions.editorProps,
           attributes: { "aria-label": strings.compose.body },
         },
         onUpdate: ({ editor: e }) => {
-          const html = e.getHTML();
+          const html = toWire(e.getHTML());
           lastApplied.current = html;
           onChangeRef.current(html);
         },
@@ -128,7 +131,7 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
     }
 
     lastApplied.current = initialHtml;
-    mod.replaceContent(editor, initialHtml, carriageParseOptions(initialHtml));
+    mod.replaceContent(editor, fromWire(initialHtml), carriageParseOptions(initialHtml));
   }, [initialHtml, ready, plain]);
 
   return (
@@ -164,6 +167,14 @@ function PlainEditor(props: { readonly initialHtml: string; readonly onChange: (
 
 /** runCommand maps one bar action onto the real ProseMirror command. */
 export function runCommand(editor: Editor, command: EditorCommand, value?: string): void {
+  // TipTap's focus command waits for a frame, and building a chain runs it.
+  if (command === "focusStart") {
+    editor.commands.setTextSelection(0);
+    editor.view.focus();
+    editor.commands.scrollIntoView();
+    return;
+  }
+
   const chain = editor.chain().focus();
 
   switch (command) {

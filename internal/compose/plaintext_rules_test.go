@@ -17,7 +17,7 @@ func TestHTMLToTextHardBreak(t *testing.T) {
 	tests := []struct{ in, want string }{
 		{"a<br>b", "a\nb\n"},
 		{"a<br><br>b", "a\n\nb\n"},
-		{"a<br><br><br>b", "a\n\nb\n"},
+		{"a<br><br><br>b", "a\n\n\nb\n"},
 	}
 
 	for _, tc := range tests {

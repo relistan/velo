@@ -89,6 +89,9 @@ const (
 	// SendFailureRejected marks a message body the server refused (spam or policy),
 	// not for its size.
 	SendFailureRejected = "message_rejected"
+	// SendFailureIdentity marks a sending identity the server is not authorized
+	// to send from, refused at DATA.
+	SendFailureIdentity = "identity_rejected"
 )
 
 // SendDraft is the server draft copy a refused send left in place: the identity

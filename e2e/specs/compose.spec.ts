@@ -161,16 +161,11 @@ test.describe("compose", () => {
     // next animation frame or 100 ms timer, and a paused page clock freezes both.
     await page.clock.resume();
 
-    // Closing full-saves the draft, which supersedes the autosaved copy under a
-    // new UID, and the row the grid still shows may point at the deleted copy
-    // (a 404 "That draft does not exist."). Refresh and reopen until the row is
-    // the live one; the server clock is paused, so no poll refreshes it for us.
+    // Closing full-saves the draft under a new UID, so the grid can briefly show
+    // the old row, the new one or both; any of them must open the live copy.
     const reopened = page.getByRole("region", { name: "Autosaved draft" });
-    await expect(async () => {
-      await page.getByRole("button", { name: strings.shell.refresh }).click();
-      await grid.getByText("Autosaved draft").click();
-      await expect(reopened).toBeVisible({ timeout: 2_000 });
-    }).toPass({ timeout: 30_000 });
+    await grid.getByText("Autosaved draft").first().click();
+    await expect(reopened).toBeVisible();
     await expect(reopened.getByLabel(strings.compose.subject)).toHaveValue("Autosaved draft");
     await expect(reopened.getByRole("textbox", { name: strings.compose.body })).toContainText("Autosaved body text");
   });

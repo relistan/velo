@@ -240,10 +240,12 @@ func NewDraftDiscardJob(claim DraftIdentity) *Job {
 	return j
 }
 
-// NewDraftReadJob builds a parse-back job for one draft cache row id (024).
-func NewDraftReadJob(messageID int64) *Job {
+// NewDraftReadJob builds a parse-back job for one draft cache row id (024) and,
+// when the row has one, its Message-ID.
+func NewDraftReadJob(rowID int64, draftMessageID string) *Job {
 	j := newJob(JobDraftRead)
-	j.MessageID = messageID
+	j.MessageID = rowID
+	j.DraftClaim.MessageID = draftMessageID
 
 	return j
 }
@@ -331,7 +333,7 @@ func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
 	case JobDraftDiscard:
 		return w.discardDraft(ctx, j.DraftClaim)
 	case JobDraftRead:
-		return w.readDraft(ctx, j.MessageID)
+		return w.readDraft(ctx, j.MessageID, j.DraftClaim.MessageID)
 	case JobSend:
 		return w.sendDraft(ctx, j.Draft, j.SendDelay)
 	case JobSendUndo:

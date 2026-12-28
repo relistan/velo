@@ -6,12 +6,14 @@ import { avatarFor } from "../list/avatar";
 import { isThreadRow } from "../keyboard/selection";
 import { DelayedSpinner } from "../loading/DelayedSpinner";
 import { formatListDate } from "../format";
+import { labelsWithSelf, selfAddresses, type SelfAddresses } from "../identity";
 import type { Clock } from "../clock";
 import { AttachmentList } from "../message/AttachmentList";
 import { RawLinks } from "../message/RawLinks";
 import { MessageBody } from "../message/MessageBody";
 import { prepareFrameForPrint, printHeaderRows } from "../message/print";
 import { ComposeWindow } from "../../compose/ComposeWindow";
+import type { ComposeStore } from "../../compose/state";
 import { Icon } from "../../design/IconSprite";
 import { strings } from "../strings";
 import type { ShellStore } from "../shell/store";
@@ -40,6 +42,14 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
   const [expandedRuns, setExpandedRuns] = useState<ReadonlySet<number>>(new Set());
   const [expandedBodies, setExpandedBodies] = useState<ReadonlySet<number>>(new Set());
 
+  // Opening asks for the heading only after the server answers, and a cached
+  // conversation can be replied to before then.
+  const focusHeading = (): void => {
+    if (document.activeElement?.closest(".compose") == null) {
+      headingRef.current?.focus();
+    }
+  };
+
   // Focus follows the keyboard (032, SPEC §15.8): opening a conversation moves
   // focus to the heading, `.`/`v` land on the toolbar, and `n`/`p` step messages.
   const focusRequest = store.focusRequest.value;
@@ -50,7 +60,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
 
     const target = focusRequest.target;
     if (target.kind === "conversationHeading") {
-      headingRef.current?.focus();
+      focusHeading();
     } else if (target.kind === "conversationToolbar") {
       toolbarRef.current?.querySelector<HTMLElement>("button, select, [tabindex]")?.focus();
     } else if (target.kind === "message") {
@@ -67,7 +77,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
   const threadKey = store.route.value.threadKey;
   useEffect(() => {
     if (state.kind === "ready" && threadKey !== undefined) {
-      headingRef.current?.focus();
+      focusHeading();
     }
   }, [threadKey, state.kind]);
 
@@ -104,7 +114,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
 
   const { detail } = state;
   const imagesSetting = store.session.value?.settings.images ?? "ask";
-  const me = store.session.value?.user.username ?? "";
+  const self = selfAddresses(store.session.value);
   let messageIndex = 0;
   messageRefs.current = [];
 
@@ -143,7 +153,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
           clock={clock}
           locale={locale}
           timeZone={timeZone}
-          me={me}
+          self={self}
           messageRef={(el) => {
             messageRefs.current[index] = el;
           }}
@@ -170,7 +180,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
               clock={clock}
               locale={locale}
               timeZone={timeZone}
-              me={me}
+              self={self}
               collapsed
               bodyExpanded={expandedBodies.has(message.id)}
               onToggleBody={() => toggleBody(message.id)}
@@ -268,12 +278,21 @@ function InlineReply({ store, api, clock, threadKey }: { readonly store: ShellSt
   }
 
   return (
+    <InlineComposer key={reply.draftKey} store={store} draft={reply} api={api} clock={clock} />
+  );
+}
+
+function InlineComposer({ store, draft, api, clock }: { readonly store: ShellStore; readonly draft: ComposeStore; readonly api: ApiClient; readonly clock: Clock }): JSX.Element {
+  const [autoFocus] = useState(() => store.claimInlineFocus(draft));
+
+  return (
     <div class="conversation__inline-compose">
       <ComposeWindow
-        store={reply}
+        store={draft}
         api={api}
         clock={clock}
         inline
+        autoFocus={autoFocus}
         onPopOut={() => store.popOutInline()}
         onCloseInline={() => store.closeInline()}
       />
@@ -325,13 +344,13 @@ function MessageView(props: {
   readonly clock: Clock;
   readonly locale: string;
   readonly timeZone: string;
-  readonly me: string;
+  readonly self: SelfAddresses;
   readonly collapsed?: boolean;
   readonly bodyExpanded?: boolean;
   readonly onToggleBody?: () => void;
   readonly messageRef: (el: HTMLElement | null) => void;
 }): JSX.Element {
-  const { message, imagesSetting, clock, locale, timeZone, me, collapsed = false, bodyExpanded = false, onToggleBody, messageRef } = props;
+  const { message, imagesSetting, clock, locale, timeZone, self, collapsed = false, bodyExpanded = false, onToggleBody, messageRef } = props;
   const deps = useDeps();
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const printButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -390,13 +409,7 @@ function MessageView(props: {
     .filter((part) => part !== "")
     .join(" ");
   const avatar = avatarFor(message.from.name, message.from.addr);
-  const recipientNames = message.to.map((p) => labelFor(p));
-  const allToMe = message.to.length > 0 && message.to.every((p) => isMe(p.addr, me));
-  const toLabel = allToMe
-    ? strings.shell.me
-    : recipientNames
-        .map((name, i) => (isMe(message.to[i]?.addr ?? "", me) ? strings.shell.me : name))
-        .join(", ");
+  const toLabel = labelsWithSelf(message.to, self, labelFor).join(", ");
   const date = <time dateTime={message.date}>{formatListDate(message.date, { now: clock.now(), locale, timeZone })}</time>;
 
   if (collapsed && !bodyExpanded) {
@@ -512,9 +525,4 @@ function ConversationFolderChips({ folders }: { readonly folders: readonly Threa
 /** labelFor is the participant's display name, or their address. */
 function labelFor(p: Participant): string {
   return p.name !== "" ? p.name : p.addr;
-}
-
-/** isMe reports whether an address is the signed-in user's own address. */
-function isMe(addr: string, me: string): boolean {
-  return me !== "" && addr.toLowerCase() === me.toLowerCase();
 }

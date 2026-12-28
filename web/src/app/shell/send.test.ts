@@ -154,6 +154,10 @@ describe("send toasts and Undo Send (027)", () => {
     ["recipient_rejected", "The mail server rejected a recipient. Check the addresses and try again. It's still in Drafts."],
     ["sender_rejected", "The mail server won't send from this address. It's still in Drafts."],
     ["message_rejected", "The mail server rejected this message. It's still in Drafts."],
+    [
+      "identity_rejected",
+      "Sending is blocked: the mail server refused your sending identity. Check your sending address in Settings. It's still in Drafts.",
+    ],
     ["mail_server_error", "The mail server couldn't send this message. It's still in Drafts."],
   ])("a %s failure shows its own wording with Open draft", async (code, text) => {
     const { store, events } = await sentStore();

@@ -9,7 +9,7 @@
 // so this module never sets it (P4). A save/send refusal keeps the window and
 // its content intact and surfaces the server's safe message (P1, P2).
 
-import { signal, type Signal } from "@preact/signals";
+import { batch, signal, type Signal } from "@preact/signals";
 import type {
   ApiClient,
   ApiError,
@@ -119,6 +119,8 @@ export interface ComposeStore {
    * (§15.5). Used by reply/forward once the sanitized original is fetched.
    */
   seedQuote(quoteHtml: string): void;
+  /** quotePending is true while a reply or forward still awaits its quote. */
+  readonly quotePending: Signal<boolean>;
   /** addRecipient parses and appends a typed address to a field. */
   addRecipient(field: RecipientField, raw: string): boolean;
   /** removeRecipient drops a bare address from a field. */
@@ -225,6 +227,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
   const bcc = signal<DraftAddress[]>([]);
   const subject = signal<string>(seed.subject ?? "");
   const html = signal<string>(seed.body ?? "");
+  const quotePending = signal(seed.mode !== "new");
   const plain = signal<boolean>(seed.plain === true);
   const attachments = signal<DraftAttachment[]>([...(seed.attachments ?? [])]);
   const open = signal<boolean>(true);
@@ -273,13 +276,13 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
   // The signature block sits below the typed body and above any quote (§15.5).
   // It is seeded once so a new message opens with it in place.
   const signatureBlock = deps.signature !== undefined && deps.signature.trim() !== ""
-    ? `<p>-- <br>${escapeSignature(deps.signature)}</p>`
+    ? `<div><br></div><div>-- <br>${escapeSignature(deps.signature)}</div>`
     : "";
 
   if (seed.body === undefined) {
     // A new message (or an empty seed) starts with a typed line and its
     // signature below it.
-    html.value = `<p></p>${signatureBlock}`;
+    html.value = `<div><br></div>${signatureBlock}`;
   }
 
   const syncTitle = (): void => {
@@ -334,6 +337,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
     bcc,
     subject,
     html,
+    quotePending,
     plain,
     attachments,
     open,
@@ -354,7 +358,11 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       scheduleAutosave();
     },
     seedQuote: (quoteHtml) => {
-      html.value = `<p></p>${signatureBlock}${quoteHtml}`;
+      // One commit, so the editor holds the quote before anything places the caret.
+      batch(() => {
+        html.value = `<div><br></div>${signatureBlock}${quoteHtml}`;
+        quotePending.value = false;
+      });
     },
     addRecipient: (field, raw) => {
       const parsed = parseAddress(raw);

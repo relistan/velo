@@ -453,7 +453,9 @@ supports that without weakening the vault (§5.2):
   control characters; anything else is a 400 `invalid_request`. Blank means "same as the IMAP username". It is the
   `From` header, the `MAIL FROM` envelope sender and the domain of the
   `Message-ID` (§12.2), so the Drafts and Sent copies agree with what was
-  submitted. The client never supplies it with a draft (P4).
+  submitted. The client never supplies it with a draft (P4). The web treats
+  both the sign-in username and the sending address as the user's own: either
+  reads "me" (§15.3) and reply-all leaves both out, ignoring case.
 - An SMTP authentication failure never signs the user out; it only
   blocks sending, with a message that says exactly that (§18).
 
@@ -977,6 +979,11 @@ using the form, as in Gmail (P5).
 - Opening an existing draft from Drafts parses it back into compose
   state; its attachments are referenced in place on the server. Uploads
   not used by any draft are deleted after 24 hours.
+  A list row can outlive the copy it names (a later save, possibly from
+  another tab or client), so the SPA opens a draft with the row's
+  `messageId` as well as its id, and the server finds the live copy in
+  Drafts by `Message-ID`, keeping the row's own copy when it is still
+  there. A draft with no live copy is a 404.
 - **Discard.** The compose window closes at once and the delete runs in
   the background (`DELETE /api/drafts/{key}` answers 204 when the delete
   is queued, not done). The SPA hides the draft's row, and takes it off
@@ -1007,7 +1014,9 @@ using the form, as in Gmail (P5).
   (`text/plain`, `text/html`) and the attachments. Plain-text mode sends
   only `text/plain`.
 - The `text/plain` part is generated from the editor's HTML, with links
-  shown as `text <url>` and quotes prefixed with `> `.
+  shown as `text <url>` and quotes prefixed with `> `. Every line break
+  the editor shows is one line of the text, including runs of blank
+  lines.
 - Headers: `From` (the sender name and the sending address from Settings,
   which is the IMAP username when none is set, §5.6), `To`, `Cc`,
   `Subject` (RFC 2047 encoded), `Date`, `Message-ID`
@@ -1236,7 +1245,7 @@ costs at most a stale screen until the next one:
 | Event | Data | SPA does |
 |---|---|---|
 | `counts` | `{folders: [{id, total, unread}]}` | Updates navigation and tab title |
-| `changed` | `{threads: [key], folders: [id]}` | Refetches the visible page or conversation if affected |
+| `changed` | `{threads: [key], folders: [id]}` | Drops affected cached pages and conversations; refetches the visible one if affected. A star, unstar or their undo publishes it as soon as the cache is updated, ahead of the `STORE` |
 | `sync` | `{phase, done, total}` | Shows first-sync progress quietly in the list footer |
 | `action_failed` | `{action_id, message}` | Toast, refetch |
 | `send` | `{send_id, state, message?, code?, draft?}` | Toast on `failed`, worded from `code` (§18); "View message" link on `sent` |
@@ -1364,6 +1373,10 @@ optionally followed by `/<thread-key>`; pages as `/inbox/p2`.
   stays below toasts, dialogs and compose windows, and adds the device's
   safe-area inset on narrow screens (§15.9). It is absent while the
   conversation loads or fails to load.
+- Starting a reply or forward scrolls the inline compose into view and
+  puts focus where typing goes next: the start of the body for Reply and
+  Reply all, the To field for Forward. Only that request does so; showing
+  an already open draft again moves neither scroll nor focus.
 - Opening a conversation marks it read, as in Gmail.
 
 #### 15.4.1 Printing a message
@@ -1431,6 +1444,12 @@ expanded, only the one whose button was pressed prints.
   release.
 - Fields: To (with Cc and Bcc links), Subject, body. Recipients become
   chips; invalid addresses are marked before sending.
+- **Enter starts the next line, not a new paragraph**, as in Gmail. Each
+  line of the body is a `<div>` with no spacing around it, and an empty
+  line is `<div><br></div>`. In a list, Enter makes the next item, and
+  Enter on an empty item leaves the list. Paragraphs in quoted or pasted
+  HTML keep their spacing. Pasting and copying plain text keep one
+  newline per line.
 - Bottom bar: **Send** (`⌘/Ctrl+Enter`), formatting options toggle
   (bold, italic, underline, font size, colour, lists, indent, quote,
   link, remove formatting), attach, insert link, more (plain-text mode),
@@ -1616,7 +1635,7 @@ action is **Update credentials** (§5.6).
 | `recipient_rejected` | A permanent refusal of `RCPT TO` | The mail server rejected a recipient. Check the addresses and try again. It's still in Drafts. |
 | `sender_rejected` | A permanent refusal of `MAIL FROM` (the login may not send as this address) | The mail server won't send from this address. It's still in Drafts. |
 | `message_rejected` | A permanent refusal of `DATA` or of the body, not for size (spam or policy) | The mail server rejected this message. It's still in Drafts. |
-| `identity_rejected` | The server refused the sending identity (e.g. SES 554 identity-authorization refusal) | Sending is blocked: the mail server refused your sending identity. Check your sending address in Settings. It's still in Drafts. |
+| `identity_rejected` | A permanent refusal of `DATA` or of the body saying the login is not authorized to send as the identity. Only the Amazon SES reply (`not authorized to perform ses:SendRawEmail` or `ses:SendEmail` on an `identity/` resource) is recognized; any other refusal, including an unverified-address one that may name a recipient, stays `message_rejected` | Sending is blocked: the mail server refused your sending identity. Check your sending address in Settings. It's still in Drafts. |
 | `too_large` | The message is over the advertised `SIZE`, or the server answered 552 to `MAIL FROM` or the body | This message is too large for the mail server. It's still in Drafts. |
 | `mail_server_error` | Everything else: a temporary (4xx) refusal, a server that offers no `AUTH`, a reply that is not SMTP (a port or mode mismatch), a dropped connection, a cancelled send | The mail server couldn't send this message. It's still in Drafts. |
 

@@ -569,24 +569,12 @@ func (w *worker) discardDraft(ctx context.Context, claim DraftIdentity) JobResul
 	}
 
 	err := w.withForeground(ctx, func(sess imapc.Session) error {
-		folders, ferr := w.cache.Folders(ctx)
-		if ferr != nil {
-			return fmt.Errorf("worker: read folders: %w", ferr)
+		folder, ok, ferr := w.draftsFolder(ctx)
+		if ferr != nil || !ok {
+			return ferr
 		}
 
-		name := ""
-		for _, f := range folders {
-			if f.Role != nil && *f.Role == store.RoleDrafts {
-				name = f.Name
-				break
-			}
-		}
-
-		if name == "" {
-			return nil
-		}
-
-		_, derr := w.deleteReplacedDraft(ctx, sess, name, claim, claim.MessageID)
+		_, derr := w.deleteReplacedDraft(ctx, sess, folder.Name, claim, claim.MessageID)
 
 		return derr
 	})
@@ -611,28 +599,55 @@ func (w *worker) discardDraft(ctx context.Context, claim DraftIdentity) JobResul
 // (SPEC §12.1, "Opening an existing draft from Drafts parses it back into
 // compose state"). The id is a cache row id; an id that is not in the Drafts
 // role folder is ErrDraftNotFound, so another user's or a foreign id is a 404.
-func (w *worker) readDraft(ctx context.Context, messageID int64) JobResult {
-	msg, err := w.cache.Message(ctx, messageID)
+//
+// Every save replaces the draft under a new UID, so the row a client clicked may
+// be stale. With its Message-ID the draft is located on the server instead, and
+// the row is only a hint for which copy and which cached body to use.
+func (w *worker) readDraft(ctx context.Context, rowID int64, messageID string) JobResult {
+	msg, err := w.cache.Message(ctx, rowID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		if !errors.Is(err, store.ErrNotFound) {
+			return JobResult{Err: fmt.Errorf("worker: read draft message: %w", err)}
+		}
+
+		if messageID == "" {
+			return JobResult{Err: ErrDraftNotFound}
+		}
+	}
+
+	var (
+		folder   store.CachedFolder
+		validity uint32
+	)
+
+	if messageID == "" {
+		folder, err = w.cache.Folder(ctx, msg.FolderID)
+		if err != nil || folder.Role == nil || *folder.Role != store.RoleDrafts {
 			return JobResult{Err: ErrDraftNotFound}
 		}
 
-		return JobResult{Err: fmt.Errorf("worker: read draft message: %w", err)}
+		validity, err = w.cache.FolderUIDValidity(ctx, folder.ID)
+		if err != nil {
+			return JobResult{Err: fmt.Errorf("worker: read draft folder validity: %w", err)}
+		}
+	} else {
+		msg, folder, validity, err = w.liveDraft(ctx, msg, messageID)
+		if err != nil {
+			return JobResult{Err: err}
+		}
 	}
 
-	folder, err := w.cache.Folder(ctx, msg.FolderID)
-	if err != nil {
-		return JobResult{Err: ErrDraftNotFound}
-	}
+	var (
+		raw  []byte
+		have bool
+	)
 
-	if folder.Role == nil || *folder.Role != store.RoleDrafts {
-		return JobResult{Err: ErrDraftNotFound}
-	}
-
-	raw, have, err := w.cache.RawMessage(ctx, messageID)
-	if err != nil {
-		return JobResult{Err: fmt.Errorf("worker: read draft body: %w", err)}
+	// A zero row id is a copy the cache has not ingested yet.
+	if msg.ID != 0 {
+		raw, have, err = w.cache.RawMessage(ctx, msg.ID)
+		if err != nil {
+			return JobResult{Err: fmt.Errorf("worker: read draft body: %w", err)}
+		}
 	}
 
 	if !have {
@@ -645,14 +660,6 @@ func (w *worker) readDraft(ctx context.Context, messageID int64) JobResult {
 	parsed, err := compose.ParseDraft(raw)
 	if err != nil {
 		return JobResult{Err: ErrDraftNotFound}
-	}
-
-	// The parse-back is also the identity the reopened window must supersede.
-	// Without it, the first save from the reopened draft would APPEND a second
-	// copy instead of replacing this one (SPEC §12.1).
-	validity, err := w.cache.FolderUIDValidity(ctx, msg.FolderID)
-	if err != nil {
-		return JobResult{Err: fmt.Errorf("worker: read draft folder validity: %w", err)}
 	}
 
 	// A reopened draft's attachments are in-place parts on the server (SPEC
@@ -669,12 +676,127 @@ func (w *worker) readDraft(ctx context.Context, messageID int64) JobResult {
 		})
 	}
 
+	// The parse-back is also the identity the reopened window must supersede.
+	// Without it, the first save from the reopened draft would APPEND a second
+	// copy instead of replacing this one (SPEC §12.1).
 	return JobResult{Draft: &DraftResult{
 		UID:         msg.UID,
 		UIDValidity: validity,
 		MessageID:   parsed.Message.MessageID,
 		Parsed:      &parsed,
 	}}
+}
+
+// draftsFolder returns the cached Drafts folder, if the mailbox has one.
+func (w *worker) draftsFolder(ctx context.Context) (store.CachedFolder, bool, error) {
+	folders, err := w.cache.Folders(ctx)
+	if err != nil {
+		return store.CachedFolder{}, false, fmt.Errorf("worker: read folders: %w", err)
+	}
+
+	for _, f := range folders {
+		if f.Role != nil && *f.Role == store.RoleDrafts {
+			return f, true, nil
+		}
+	}
+
+	return store.CachedFolder{}, false, nil
+}
+
+// liveDraft finds the server's current copy of the draft named by messageID. It
+// prefers the copy row points at, since two clients can leave two copies under
+// one Message-ID, and otherwise takes the newest. The returned message keeps
+// row's id only when row is that copy, so no other copy's cached body is read.
+func (w *worker) liveDraft(
+	ctx context.Context, row store.CachedMessage, messageID string,
+) (store.CachedMessage, store.CachedFolder, uint32, error) {
+	fail := func(err error) (store.CachedMessage, store.CachedFolder, uint32, error) {
+		return store.CachedMessage{}, store.CachedFolder{}, 0, err
+	}
+
+	folder, ok, err := w.draftsFolder(ctx)
+	if err != nil {
+		return fail(err)
+	}
+
+	if !ok {
+		return fail(ErrDraftNotFound)
+	}
+
+	claimed := uint32(0)
+	if row.FolderID == folder.ID && row.MessageID == messageID {
+		claimed = row.UID
+	}
+
+	var uid, validity uint32
+
+	err = w.withForeground(ctx, func(sess imapc.Session) error {
+		data, selErr := sess.Select(ctx, folder.Name, nil)
+		if selErr != nil {
+			if errors.Is(selErr, imapc.ErrFolderNotFound) || errors.Is(selErr, imapc.ErrServerRefused) {
+				return ErrDraftNotFound
+			}
+
+			return selErr
+		}
+
+		validity = data.UIDValidity
+
+		found, serr := sess.Search(ctx, &imapc.SearchCriteria{
+			Header: []imapc.HeaderField{{Key: "Message-ID", Value: messageID}},
+		})
+		if serr != nil {
+			return serr
+		}
+
+		if nums, _ := found.Nums(); len(nums) == 0 {
+			return ErrDraftNotFound
+		}
+
+		msgs, ferr := sess.Fetch(ctx, found, &imapc.FetchOptions{Envelope: true})
+		if ferr != nil {
+			return ferr
+		}
+
+		// HEADER search matches substrings, so compare the whole id.
+		for _, m := range msgs {
+			if m.Envelope == nil || m.Envelope.MessageID != messageID {
+				continue
+			}
+
+			if got := uint32(m.UID); got == claimed {
+				uid = got
+
+				break
+			} else if got > uid {
+				uid = got
+			}
+		}
+
+		if uid == 0 {
+			return ErrDraftNotFound
+		}
+
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrDraftNotFound) {
+			return fail(err)
+		}
+
+		return fail(classifyFolderError(err))
+	}
+
+	cached, err := w.cache.FolderUIDValidity(ctx, folder.ID)
+	if err != nil {
+		return fail(fmt.Errorf("worker: read draft folder validity: %w", err))
+	}
+
+	if uid != claimed || cached != validity {
+		row = store.CachedMessage{UID: uid}
+	}
+
+	return row, folder, validity, nil
 }
 
 // fetchDraftRaw fetches a draft's raw message on the foreground lane and caches
@@ -716,7 +838,7 @@ func (w *worker) fetchDraftRaw(ctx context.Context, folder store.CachedFolder, m
 		return nil, classifyFolderError(err)
 	}
 
-	if len(raw) > maxRawMessageBytes {
+	if msg.ID == 0 || len(raw) > maxRawMessageBytes {
 		return raw, nil
 	}
 

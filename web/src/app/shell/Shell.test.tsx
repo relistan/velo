@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/preact";
+import { act, screen, waitFor, within } from "@testing-library/preact";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { renderApp } from "../../testing/renderApp";
@@ -259,6 +259,38 @@ describe("Message list", () => {
     // other keeps its display name (SPEC §15.3, plan §1/§5).
     expect(table.textContent).toContain(`Bo Chen, ${strings.shell.me} 3`);
     expect(table.textContent).not.toContain("My Own Name");
+  });
+
+  it("reads the sending address as \"me\" too, once saved, without a reload", async () => {
+    const api = new FakeApi()
+      .onSession(session)
+      .onSettings(session.settings)
+      .onFolders(folders)
+      .onThreads(
+        "inbox",
+        inboxPage([
+          thread("k1", "Lunch Friday", {
+            participants: [
+              { name: "Bo Chen", addr: address("bo.chen") },
+              { name: "My Alias", addr: "Alias@Example.test" },
+              { name: "My Own Name", addr: session.user.username },
+            ],
+          }),
+        ]),
+      );
+    const user = userEvent.setup();
+    const { navigation } = renderApp({ api, signedIn: true, path: "/inbox" });
+    const before = await screen.findByRole("grid", { name: strings.shell.listLabel });
+    expect(before.textContent).toContain(`Bo Chen, My Alias, ${strings.shell.me} 3`);
+
+    act(() => navigation.push("/settings/accounts"));
+    await user.type(await screen.findByLabelText(strings.settings.sendingAddressLabel), address("alias"));
+    await user.click(screen.getByRole("button", { name: strings.settings.saveSendingAddress }));
+    await screen.findByText(strings.settings.sendingAddressSaved);
+    act(() => navigation.push("/inbox"));
+
+    const table = await screen.findByRole("grid", { name: strings.shell.listLabel });
+    await waitFor(() => expect(table.textContent).toContain(`Bo Chen, ${strings.shell.me} 3`));
   });
 
   it("leaves a thread without the user's own address unaffected", async () => {

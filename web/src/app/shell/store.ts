@@ -36,6 +36,7 @@ import { plainCarriage } from "../../compose/plain";
 import type { DetailMessage } from "../api/types";
 import { eventNames, type EventSourceFactory, type EventSourceLike } from "../events";
 import { createToastStore, type Toast, type ToastAction } from "../toast/toasts";
+import { selfAddresses } from "../identity";
 import { strings } from "../strings";
 import { formatRoute, parseRoute, type Route } from "../router/routes";
 import type { Navigation } from "../router/navigation";
@@ -320,6 +321,8 @@ export interface ShellStore {
   openCompose(seed?: ComposeSeed): void;
   /** reply opens an inline compose seeded from the conversation's last message. */
   replyTo(message: DetailMessage, mode: "reply" | "reply_all" | "forward"): void;
+  /** claimInlineFocus is true once, for the draft replyTo has just opened. */
+  claimInlineFocus(draft: ComposeStore): boolean;
   /**
    * inlineReply is the inline compose under the last message (038, SPEC §15.4),
    * or null. It holds the exact store the popout adopts, so content survives.
@@ -336,7 +339,7 @@ export interface ShellStore {
   /** closeInline closes the inline draft, full-saving it first. */
   closeInline(): void;
   /** openDraft parses a stored draft back into compose state (SPEC §12.1). */
-  openDraft(id: number): Promise<void>;
+  openDraft(id: number, messageId?: string): Promise<void>;
   /** closeCompose removes one window (its draft key) or the active one. */
   closeCompose(key?: string): void;
   /** showToast adds a toast; the caller may attach Undo. */
@@ -410,6 +413,20 @@ function cacheKey(route: Route, size: number, conversationView: boolean): string
         ? `search:${route.query ?? ""}`
         : route.view;
   return `${view}|p${route.page}|s${size}|c${conversationView ? 1 : 0}`;
+}
+
+/** routeOfCacheKey recovers the view a cacheKey names. */
+function routeOfCacheKey(key: string): Route {
+  const view = key.slice(0, key.lastIndexOf("|p"));
+  if (view.startsWith("folder:")) {
+    return { view: "folder", folderName: view.slice("folder:".length), page: 1 };
+  }
+
+  if (view.startsWith("search:")) {
+    return { view: "search", query: view.slice("search:".length), page: 1 };
+  }
+
+  return { view: view as Route["view"], page: 1 };
 }
 
 /**
@@ -488,6 +505,16 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   const compose = signal<ComposeStore | null>(null);
   const inlineReply = signal<ComposeStore | null>(null);
   const inlineReplyThread = signal<string | null>(null);
+  // Not a signal: claiming it must not repaint, and a later mount must not see it.
+  let unfocusedReply: ComposeStore | null = null;
+  const claimInlineFocus = (draft: ComposeStore): boolean => {
+    const claimed = unfocusedReply === draft;
+    if (claimed) {
+      unfocusedReply = null;
+    }
+
+    return claimed;
+  };
   // The last docked-window size chosen this session is the default for new
   // windows (velo-ql7). It is per-shell UI state, never persisted on the server;
   // a remembered size is still clamped to the current viewport on open.
@@ -664,8 +691,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       return;
     }
 
-    const me = session.value?.user.username ?? "";
-    const seed = mode === "forward" ? seedForward(message) : seedReply(message, me, mode === "reply_all");
+    const seed = mode === "forward" ? seedForward(message) : seedReply(message, selfAddresses(session.value), mode === "reply_all");
 
     // A reply/forward starts inline under the last message (038, SPEC §15.4).
     // Only "pop out" promotes it to a docked window; its draft key and server
@@ -695,6 +721,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       onDiscardStart: (messageId) => discardDraftRow(messageId),
       onDiscardFailed: (message) => showToast(message, { tone: "error" }),
     });
+    unfocusedReply = current;
     inlineReply.value = current;
     inlineReplyThread.value = route.value.threadKey ?? null;
 
@@ -702,14 +729,15 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     // the signature below the typed body and above the quote (§15.5). If the
     // fetch fails or the draft is popped out first, the store is the same one,
     // so the quote lands in whichever surface now shows it.
-    void deps.api.messageHTML(message.id).then((bodyHTML) => {
-      void import("../../compose/quote").then((q) => {
+    void deps.api.messageHTML(message.id).then((bodyHTML) =>
+      import("../../compose/quote").then((q) => {
         const quote = mode === "forward" ? q.forwardBlock(quoteOriginal(message, bodyHTML)) :
           q.replyQuote(quoteOriginal(message, bodyHTML));
         // The store places the signature below the typed line and above this
         // quote block (§15.5), so the editor renders it once setContent applies.
         current.seedQuote(quote);
-      });
+      })).catch(() => {
+      current.quotePending.value = false;
     });
   };
 
@@ -739,10 +767,10 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   // openDraft reopens a stored draft (SPEC §12.1): the parse-back carries both
   // the compose content and the server copy, so the reopened window adopts the
   // identity its next save must supersede instead of appending a duplicate.
-  const openDraft = async (id: number): Promise<void> => {
+  const openDraft = async (id: number, messageId?: string): Promise<void> => {
     let parsed: ParsedDraft;
     try {
-      parsed = await deps.api.readDraft(id);
+      parsed = await deps.api.readDraft(id, messageId);
     } catch (err) {
       const message = (err as Partial<ApiError>).message;
       showToast(message !== undefined && message !== "" ? message : strings.actions.failed, { tone: "error" });
@@ -759,7 +787,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       // escaped paragraph carriage the plain editor writes, so the textarea shows
       // the text verbatim and the next full save derives the same text/plain
       // through HTMLToText instead of treating it as markup (037 B3').
-      body: parsed.body.plain === true ? plainCarriage(parsed.body.text ?? "") : parsed.body.html,
+      body: parsed.body.plain === true ? plainCarriage((parsed.body.text ?? "").replace(/\n$/, "")) : parsed.body.html,
       plain: parsed.body.plain === true,
       attachments: draftAttachments(parsed),
       omittedAttachments: (parsed.pendingAttachments ?? []).length > 0,
@@ -1225,6 +1253,23 @@ export function createShellStore(deps: ShellDeps): ShellStore {
   };
   const unsubscribeReadState = readState.subscribe(applyReadState);
 
+  // dropStaleCopies forgets the cached pages and conversations a changed hint
+  // makes out of date, so the next visit reads them again.
+  const dropStaleCopies = (folderIDs: ReadonlySet<number>, threadKeys: ReadonlySet<string>): void => {
+    const broad = folderIDs.size === 0 && threadKeys.size === 0;
+    for (const key of [...cache.keys()]) {
+      if (broad || listMatchesFolder(routeOfCacheKey(key), folders.value, folderIDs)) {
+        cache.delete(key);
+      }
+    }
+
+    for (const [key, detail] of [...detailCache]) {
+      if (broad || threadKeys.has(detail.key)) {
+        detailCache.delete(key);
+      }
+    }
+  };
+
   // refetchIfAffected refreshes the visible page or conversation only when the
   // changed hint names it (SPEC §14.3). Folders are compared by id, threads by
   // key, and an empty affected set means "everything" (a broad pass).
@@ -1233,6 +1278,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     const folderIDs = new Set(changed.folders);
     const threadKeys = new Set(changed.threads);
     const broad = folderIDs.size === 0 && threadKeys.size === 0;
+    dropStaleCopies(folderIDs, threadKeys);
 
     if (current.threadKey !== undefined) {
       const affected =
@@ -2060,53 +2106,161 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       req.op === "not_spam" ||
       req.op === "empty_trash" ||
       req.op === "empty_junk";
-    const starred = req.op === "star" ? true : req.op === "unstar" ? false : undefined;
     const empties = req.op === "empty_trash" || req.op === "empty_junk";
 
     const matchesThread = (key: string): boolean => empties || keys.has(key);
     const matchesMessage = (id: number, threadKey: string): boolean => empties || ids.has(id) || keys.has(threadKey);
 
     const list = listState.value;
-    if (list.kind === "ready") {
-      const items = list.response.items.flatMap((item) => {
-        const hit = "key" in item ? matchesThread(item.key) : matchesMessage(item.id, item.threadKey);
-        if (!hit) {
-          return [item];
-        }
+    if (list.kind !== "ready" || !removes) {
+      return;
+    }
 
-        if (removes) {
-          return [];
-        }
+    const items = list.response.items.filter(
+      (item) => !("key" in item ? matchesThread(item.key) : matchesMessage(item.id, item.threadKey)),
+    );
+    const removed = list.response.items.length - items.length;
+    listState.value = {
+      kind: "ready",
+      response: { total: Math.max(0, list.response.total - removed), items },
+    };
+    // After an optimistic removal, drop gone keys so the toolbar count never
+    // names mail that has left the page (034 plan §5).
+    const present = new Set(items.map(rowKey));
+    const kept = [...selection.value].filter((key) => present.has(key));
+    if (kept.length !== selection.value.size) {
+      selection.value = new Set(kept);
+    }
+  };
 
-        return [{ ...item, starred: starred ?? item.starred }];
-      });
-      const removed = list.response.items.length - items.length;
-      listState.value = {
-        kind: "ready",
-        response: { total: Math.max(0, list.response.total - (removes ? removed : 0)), items },
-      };
-      if (removes) {
-        // After an optimistic removal, drop gone keys so the toolbar count never
-        // names mail that has left the page (034 plan §5).
-        const present = new Set(items.map(rowKey));
-        const kept = [...selection.value].filter((key) => present.has(key));
-        if (kept.length !== selection.value.size) {
-          selection.value = new Set(kept);
-        }
+  // applyStar shows a star or unstar in every view this tab holds, not only the
+  // visible one, and returns how to take it back.
+  const applyStar = (req: ActionRequest): (() => void) => {
+    const starred = req.op === "star";
+    const keys = new Set(req.threads ?? []);
+    const ids = new Set(req.messages ?? []);
+    // The keys of conversations named by message id, and whether each still has
+    // a star, as far as the loaded conversations say.
+    const stillStarred = new Map<string, boolean>();
+    const undos: (() => void)[] = [];
+
+    const patchDetail = (detail: ThreadDetail): ThreadDetail => {
+      const whole = keys.has(detail.key);
+      if (!whole && !detail.messages.some((m) => ids.has(m.id))) {
+        return detail;
+      }
+
+      // Star marks the newest message only; unstar clears them all (SPEC §8.4).
+      const newest = detail.messages.length - 1;
+      const messages = detail.messages.map((m, i) =>
+        ids.has(m.id) || (whole && (!starred || i === newest)) ? { ...m, starred } : m,
+      );
+      const any = starred || messages.some((m) => m.starred);
+      stillStarred.set(detail.key, any);
+      return { ...detail, messages, starred: any };
+    };
+
+    for (const [key, cached] of [...detailCache]) {
+      const next = patchDetail(cached);
+      if (next !== cached) {
+        detailCache.set(key, next);
+        undos.push(() => {
+          if (detailCache.get(key) === next) {
+            detailCache.set(key, cached);
+          } else {
+            detailCache.delete(key);
+          }
+        });
       }
     }
 
     const detail = detailState.value;
-    if (detail.kind === "ready" && route.value.threadKey !== undefined && starred !== undefined) {
-      const messages = detail.detail.messages.map((m) => ({ ...m, starred: starred ?? m.starred }));
-      const next: ThreadDetail = { ...detail.detail, messages };
-      detailState.value = { kind: "ready", detail: next };
-      for (const [key, cached] of detailCache) {
-        if (cached.key === detail.detail.key) {
-          detailCache.set(key, next);
-        }
+    if (detail.kind === "ready") {
+      const patched = patchDetail(detail.detail);
+      if (patched !== detail.detail) {
+        const next: DetailState = { kind: "ready", detail: patched };
+        detailState.value = next;
+        undos.push(() => {
+          if (detailState.value === next) {
+            detailState.value = detail;
+          }
+        });
       }
     }
+
+    // Unstarring whole conversations takes them out of the Starred view. Any
+    // other change to its membership is the server's to answer.
+    const patchPage = (response: ThreadsResponse, inStarred: boolean): ThreadsResponse => {
+      let touched = false;
+      const items = response.items.flatMap((item) => {
+        const thread = "key" in item;
+        const threadKey = thread ? item.key : item.threadKey;
+        const hit = keys.has(threadKey) || (thread ? stillStarred.has(item.key) : ids.has(item.id));
+        if (!hit) {
+          return [item];
+        }
+
+        touched = true;
+        if (inStarred && !starred && keys.has(threadKey)) {
+          return [];
+        }
+
+        return [{ ...item, starred: thread ? (stillStarred.get(item.key) ?? starred) : starred }];
+      });
+      if (!touched) {
+        return response;
+      }
+
+      return { ...response, total: Math.max(0, response.total - (response.items.length - items.length)), items };
+    };
+
+    for (const [key, cached] of [...cache]) {
+      const inStarred = key.startsWith("starred|");
+      // A cached Starred page cannot be given a row it never had, so it is read
+      // again on the next visit.
+      const next = inStarred && (starred || ids.size > 0) ? undefined : patchPage(cached, inStarred);
+      if (next === cached) {
+        continue;
+      }
+
+      if (next === undefined) {
+        cache.delete(key);
+      } else {
+        cache.set(key, next);
+      }
+
+      undos.push(() => {
+        if (cache.get(key) === next) {
+          cache.set(key, cached);
+        } else {
+          cache.delete(key);
+        }
+      });
+    }
+
+    const list = listState.value;
+    if (list.kind === "ready") {
+      const response = patchPage(list.response, route.value.view === "starred");
+      if (response !== list.response) {
+        const next: ListState = { kind: "ready", response };
+        const selected = selection.value;
+        listState.value = next;
+        const present = new Set(response.items.map(rowKey));
+        selection.value = new Set([...selected].filter((key) => present.has(key)));
+        undos.push(() => {
+          if (listState.value === next) {
+            listState.value = list;
+            selection.value = selected;
+          }
+        });
+      }
+    }
+
+    return () => {
+      for (const undo of undos) {
+        undo();
+      }
+    };
   };
 
   const isDeleteAction = (op: ActionKind): boolean =>
@@ -2465,7 +2619,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
           }
         : undefined;
     const deleteSnapshot = isDeleteAction(req.op) ? applyOptimisticDelete(req) : undefined;
-    if (deleteSnapshot === undefined && readUpdate === undefined) {
+    const revertStar = req.op === "star" || req.op === "unstar" ? applyStar(req) : undefined;
+    if (deleteSnapshot === undefined && revertStar === undefined && readUpdate === undefined) {
       applyOptimistic(req);
     }
     const readEffect = readUpdate === undefined ? null : readState.emit(readUpdate);
@@ -2498,8 +2653,9 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       if (failed !== null) {
         // A worker failure settled before the reply (an async delete answers
         // 200), so the event is this action's outcome, not a second report.
-        // Revert any optimistic read-state change before showing the failure.
+        // Revert any optimistic read or star change before showing the failure.
         readEffect?.revert();
+        revertStar?.();
         showToast(failed, { tone: "error" });
       } else if (reply.undoable) {
         showToast(actionDoneLabel(req.op), { undo: () => void undoAction(reply.action_id) });
@@ -2525,6 +2681,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
         // state before refreshing the server's truth.
         readEffect.revert();
       }
+
+      revertStar?.();
 
       if (deleteSnapshot !== undefined) {
         // A delete failure restores the rows and any open conversation at once,
@@ -2783,7 +2941,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     // A draft row reopens compose instead of a read-only conversation; the
     // message id is the parse-back key (SPEC §12.1).
     if (route.value.view === "drafts" && !isThreadRow(item)) {
-      void openDraft(item.id);
+      void openDraft(item.id, item.messageId);
       return;
     }
 
@@ -3102,6 +3260,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     replyTo,
     inlineReply,
     inlineReplyThread,
+    claimInlineFocus,
     popOutInline,
     closeInline,
     openDraft,

@@ -674,6 +674,7 @@ describe("drag and drop onto folders (034)", () => {
 describe("draft rows reopen compose (037, SPEC §12.1)", () => {
   const draft: MessageSummary = {
     id: 7,
+    messageId: "draft-7@example.test",
     threadKey: "draft-7",
     from: { name: "Me", addr: address("me") },
     subject: "Draft to finish",
@@ -724,6 +725,7 @@ describe("draft rows reopen compose (037, SPEC §12.1)", () => {
     const compose = await screen.findByRole("region", { name: "Draft to finish" });
     expect((within(compose).getByLabelText(strings.compose.subject) as HTMLInputElement).value).toBe("Draft to finish");
     expect(api.readDraftCalls()).toEqual([7]);
+    expect(api.calls).toContainEqual({ kind: "readDraft", id: 7, messageId: "draft-7@example.test" });
     expect(api.threadCalls()).toHaveLength(0);
     expect(navigation.path()).toBe("/drafts");
   });
@@ -739,6 +741,7 @@ describe("draft rows reopen compose (037, SPEC §12.1)", () => {
 
     await screen.findByRole("region", { name: "Draft to finish" });
     expect(api.readDraftCalls()).toEqual([7]);
+    expect(api.calls).toContainEqual({ kind: "readDraft", id: 7, messageId: "draft-7@example.test" });
     expect(api.threadCalls()).toHaveLength(0);
   });
 
@@ -789,7 +792,7 @@ describe("draft rows reopen compose (037, SPEC §12.1)", () => {
     await user.click(within(compose).getByRole("button", { name: strings.compose.close }));
     const save = api.saveDraftCalls().at(-1)!;
     expect(save.request.body.plain).toBe(true);
-    expect(save.request.body.html).toBe("<p>Hi &lt;name&gt; &amp; co<br>second line: a &lt;b&gt; c, x &lt; y &amp; z</p>");
+    expect(save.request.body.html).toBe("<div>Hi &lt;name&gt; &amp; co</div><div>second line: a &lt;b&gt; c, x &lt; y &amp; z</div>");
   });
 });
 

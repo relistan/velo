@@ -420,6 +420,30 @@ func (c *Cache) RowIDsByUIDs(ctx context.Context, folderID int64, uids []uint32)
 	return out, nil
 }
 
+// ThreadKeys returns the conversation key of each named row. Missing and
+// unthreaded rows are skipped.
+func (c *Cache) ThreadKeys(ctx context.Context, ids []int64) ([]string, error) {
+	out := make([]string, 0, len(ids))
+
+	for _, id := range ids {
+		var key string
+
+		err := c.db.QueryRowContext(ctx,
+			`SELECT t.key FROM messages m JOIN threads t ON t.id = m.thread_id WHERE m.id = ?`, id).Scan(&key)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+
+		if err != nil {
+			return nil, fmt.Errorf("store: thread key for row: %w", err)
+		}
+
+		out = append(out, key)
+	}
+
+	return out, nil
+}
+
 // SetRowFlags replaces one row's flags, splitting the merged list into the
 // system-flag and keyword columns (the inverse of scanActionMessage). Missing
 // rows are skipped.

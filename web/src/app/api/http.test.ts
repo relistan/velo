@@ -120,6 +120,20 @@ describe("HttpApiClient.discover", () => {
   });
 });
 
+describe("HttpApiClient.readDraft", () => {
+  it("sends the row's Message-ID, and no query without one", async () => {
+    const captured: Captured = {};
+    const client = new HttpApiClient("", fakeFetch(jsonResponse(200, {}), captured));
+
+    await client.readDraft(7, "a+b@example.test");
+    expect(captured.url).toBe("/api/drafts/7?messageId=a%2Bb%40example.test");
+
+    const bare: Captured = {};
+    await new HttpApiClient("", fakeFetch(jsonResponse(200, {}), bare)).readDraft(7);
+    expect(bare.url).toBe("/api/drafts/7");
+  });
+});
+
 describe("HttpApiClient.session", () => {
   it("GETs /api/session and parses the user and settings", async () => {
     const captured: Captured = {};

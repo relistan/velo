@@ -14,18 +14,43 @@ import (
 // pinned html2text converter, so anchors keep the SPEC §12.2 `text <url>` form.
 // §5's table in the plan is the normative contract for it; see doc.go.
 //
-// It emits LF-only line endings, collapses runs of blank lines to one, and
-// never leaves a blank line at the start or the end.
+// It emits LF-only line endings, keeps every blank line a <br> drew, collapses
+// other runs of blank lines to one, and never leaves a blank line at the start
+// or the end.
 func HTMLToText(src string) string {
 	nodes, err := html.ParseFragment(strings.NewReader(src), bodyContext())
 	if err != nil {
 		return fallbackText(src)
 	}
 
+	markBreaks(nodes)
+
 	e := &emitter{}
 	e.renderNodes(nodes, 0)
 
 	return e.render()
+}
+
+// breakMark stands in for a <br> so that html2text, which merges breaks, cannot
+// lose one. It is a private-use rune, stripped from the source text first.
+const breakMark = "\uE000"
+
+// markBreaks replaces every <br> with breakMark and removes that rune from the
+// source text.
+func markBreaks(nodes []*html.Node) {
+	for _, n := range nodes {
+		switch {
+		case n.Type == html.TextNode:
+			n.Data = strings.ReplaceAll(n.Data, breakMark, "")
+		case n.Type == html.ElementNode && n.Data == "br":
+			*n = html.Node{
+				Type: html.TextNode, Data: breakMark,
+				Parent: n.Parent, PrevSibling: n.PrevSibling, NextSibling: n.NextSibling,
+			}
+		default:
+			markBreaks(children(n))
+		}
+	}
 }
 
 // bodyContext is the fragment parse context (a body element), built fresh so
@@ -62,6 +87,8 @@ func textOptions() []html2text.Option {
 type outLine struct {
 	text  string
 	depth int
+	// hard marks a blank line a <br> drew, which is never collapsed.
+	hard bool
 }
 
 // emitter accumulates lines across the whole tree, so a quote region starting
@@ -182,9 +209,7 @@ func (e *emitter) renderNodes(nodes []*html.Node, depth int) {
 		raw := html2text.HTML2TextWithOptions(buf.String(), textOptions()...)
 		buf.Reset()
 
-		for _, ln := range cleanInline(raw) {
-			e.lines = append(e.lines, outLine{text: ln, depth: depth})
-		}
+		e.appendRun(raw, depth)
 	}
 
 	for _, n := range nodes {
@@ -216,6 +241,23 @@ func (e *emitter) renderNodes(nodes []*html.Node, depth int) {
 	}
 
 	flush()
+}
+
+// appendRun splits one inline run at its breaks. A break ends the line before
+// it, or draws a blank line when there is none; a run's last break adds nothing.
+func (e *emitter) appendRun(raw string, depth int) {
+	segments := strings.Split(raw, breakMark)
+
+	for i, segment := range segments {
+		lines := cleanInline(segment)
+		if len(lines) == 0 && i+1 < len(segments) {
+			e.lines = append(e.lines, outLine{depth: depth, hard: true})
+		}
+
+		for _, ln := range lines {
+			e.lines = append(e.lines, outLine{text: ln, depth: depth})
+		}
+	}
 }
 
 // renderBlock lays out one block element, handling the quote regions and the
@@ -287,7 +329,7 @@ func (e *emitter) renderRegion(n *html.Node, quoteDepth int) {
 // renderPre emits a preformatted block verbatim: its text is preserved line for
 // line, including leading spaces.
 func (e *emitter) renderPre(n *html.Node, depth int) {
-	text := gatherText(n)
+	text := strings.ReplaceAll(gatherText(n), breakMark, "\n")
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 
@@ -411,8 +453,13 @@ func (e *emitter) render() string {
 				continue
 			}
 
-			if out[len(out)-1].text == "" && out[len(out)-1].depth == ln.depth {
-				continue
+			if prev := &out[len(out)-1]; prev.text == "" && prev.depth == ln.depth {
+				// A paragraph's own gap absorbs the first drawn blank line.
+				if !ln.hard || !prev.hard {
+					prev.hard = prev.hard || ln.hard
+
+					continue
+				}
 			}
 		}
 

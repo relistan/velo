@@ -4,21 +4,11 @@
 // derive. It does not build the quote HTML (that is quote.ts, seeded from the
 // fetched body); it decides who, what subject, and the threading ids.
 import type { DetailMessage, DraftAddress, Participant } from "../app/api/types";
+import { isSelf, type SelfAddresses } from "../app/identity";
 import type { ComposeSeed } from "./state";
 
-/** meAddress is the signed-in user's own address, used to subtract them. */
 function toDraftAddress(p: Participant): DraftAddress {
   return { name: p.name, addr: p.addr };
-}
-
-/** sameAddr compares two addresses case-insensitively (mail is case-insensitive). */
-function sameAddr(a: string, b: string): boolean {
-  return a.toLowerCase() === b.toLowerCase();
-}
-
-/** isMe reports whether p is the user's own address. */
-function isMe(p: Participant, me: string): boolean {
-  return p.addr !== "" && sameAddr(p.addr, me);
 }
 
 /** replySubject prefixes "Re:" unless already reply-led. */
@@ -68,12 +58,13 @@ function leadingPrefix(subject: string): { kind: "reply" | "forward" | "none" } 
 }
 
 /** primaryRecipient is the reply's To: ReplyTo else From, redirected off the user. */
-function primaryRecipient(m: DetailMessage, me: string): Participant {
+function primaryRecipient(m: DetailMessage, self: SelfAddresses): Participant {
   const replyTo = m.replyTo !== "" ? { name: "", addr: m.replyTo } : undefined;
   let primary = replyTo ?? m.from;
 
-  if (isMe(primary, me)) {
-    const first = [...m.to, ...m.cc].find((p) => p.addr !== "" && !isMe(p, me));
+  if (isSelf(primary.addr, self)) {
+    // A Reply-To naming the user must not drop someone else's message's sender.
+    const first = [m.from, ...m.to, ...m.cc].find((p) => p.addr !== "" && !isSelf(p.addr, self));
     if (first !== undefined) {
       primary = first;
     }
@@ -83,12 +74,12 @@ function primaryRecipient(m: DetailMessage, me: string): Participant {
 }
 
 /** replyCc is the original's To+Cc minus the user and the primary recipient. */
-function replyCc(m: DetailMessage, me: string, primary: Participant): DraftAddress[] {
+function replyCc(m: DetailMessage, self: SelfAddresses, primary: Participant): DraftAddress[] {
   const seen = new Set<string>([primary.addr.toLowerCase()]);
   const out: DraftAddress[] = [];
 
   for (const p of [...m.to, ...m.cc]) {
-    if (p.addr === "" || isMe(p, me)) {
+    if (p.addr === "" || isSelf(p.addr, self)) {
       continue;
     }
 
@@ -125,14 +116,14 @@ function replyReferences(m: DetailMessage): string[] {
   return out.slice(-20);
 }
 
-/** seedReply builds the reply / reply-all seed for one message (me is the user). */
-export function seedReply(m: DetailMessage, me: string, all: boolean): ComposeSeed {
-  const primary = primaryRecipient(m, me);
+/** seedReply builds the reply / reply-all seed for one message (self is the user). */
+export function seedReply(m: DetailMessage, self: SelfAddresses, all: boolean): ComposeSeed {
+  const primary = primaryRecipient(m, self);
 
   return {
     mode: all ? "reply_all" : "reply",
     to: [toDraftAddress(primary)],
-    cc: all ? replyCc(m, me, primary) : [],
+    cc: all ? replyCc(m, self, primary) : [],
     subject: replySubject(m.subject),
     inReplyTo: m.messageId ?? "",
     references: replyReferences(m),

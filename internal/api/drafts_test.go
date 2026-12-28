@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -1282,5 +1283,24 @@ func TestDraftMessageIDValidatorAgreesWithBuild(t *testing.T) {
 				t.Fatalf("minted id %q did not round-trip (got %q)", built.MessageID, back.Message.MessageID)
 			}
 		})
+	}
+}
+
+// TestDraftParsePassesMessageID proves the row's Message-ID reaches the worker,
+// which needs it to open a draft whose row is stale.
+func TestDraftParsePassesMessageID(t *testing.T) {
+	t.Parallel()
+
+	got := make(chan string, 1)
+	h := draftServer(t, draftTestAccounts(t), func(j *worker.Job) worker.JobResult {
+		got <- j.DraftClaim.MessageID
+
+		return worker.JobResult{Err: worker.ErrDraftNotFound}
+	})
+
+	authedRequest(t, h, http.MethodGet, "/api/drafts/7?messageId="+url.QueryEscape("<a+b@example.test>"), "", nil)
+
+	if id := <-got; id != "a+b@example.test" {
+		t.Errorf("job Message-ID = %q, want a+b@example.test", id)
 	}
 }
