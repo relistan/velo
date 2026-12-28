@@ -35,7 +35,8 @@ type Attachment struct {
 
 // Body is the message body. HTML is the editor's HTML. Text, when set, is used
 // verbatim as the text/plain alternative; when empty it is derived from HTML via
-// HTMLToText. Plain sends only text/plain (no HTML alternative).
+// HTMLToText. Plain sends only text/plain (no HTML alternative), and takes the
+// plain editor's own HTML back to the typed text unchanged.
 type Body struct {
 	HTML  string
 	Text  string

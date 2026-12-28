@@ -53,6 +53,45 @@ func markBreaks(nodes []*html.Node) {
 	}
 }
 
+// carriageText returns what was typed into the plain editor, ending in a
+// newline, when src is a shape it reads back (carriage in
+// web/src/compose/plain.ts): bare <div> lines, or one bare <p>, holding only
+// escaped text and <br>. Any other markup is refused, so the caller lays it out
+// with HTMLToText.
+func carriageText(src string) (string, bool) {
+	tag := "div"
+	if strings.HasPrefix(src, "<p>") {
+		tag = "p"
+	}
+
+	var lines []string
+
+	for rest := src; rest != ""; {
+		block, opened := strings.CutPrefix(rest, "<"+tag+">")
+		inner, after, closed := strings.Cut(block, "</"+tag+">")
+
+		if !opened || !closed || (tag == "p" && after != "") || strings.ContainsAny(inner, "\r\n") ||
+			strings.Contains(strings.ReplaceAll(inner, "<br>", ""), "<") {
+			return "", false
+		}
+
+		// A <br> that ends a block draws no line. Breaks go before unescaping,
+		// so a typed "<br>" (escaped here) stays literal.
+		lines = append(lines, strings.ReplaceAll(strings.TrimSuffix(inner, "<br>"), "<br>", "\n"))
+		rest = after
+	}
+
+	text := html.UnescapeString(strings.Join(lines, "\n"))
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+
+	if text == "" {
+		return "", src != ""
+	}
+
+	return text + "\n", true
+}
+
 // bodyContext is the fragment parse context (a body element), built fresh so
 // the package keeps no mutable globals.
 func bodyContext() *html.Node {

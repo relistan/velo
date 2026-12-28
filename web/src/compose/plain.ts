@@ -1,6 +1,6 @@
 // Plain-text compose helpers (037 B3'). The plain editor loads and writes the
-// same line carriage as the rich editor, so a reopened draft displays verbatim
-// and its next full save derives the same text/plain through HTMLToText.
+// same line carriage as the rich editor, which the server decodes back to the
+// typed text (carriageText in internal/compose/plaintext.go).
 
 /** escapeHTML escapes the five HTML-significant characters. */
 export function escapeHTML(s: string): string {

@@ -785,8 +785,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       subject: parsed.subject,
       // A plain-text draft parses back with body.text and no HTML. Seed the same
       // escaped paragraph carriage the plain editor writes, so the textarea shows
-      // the text verbatim and the next full save derives the same text/plain
-      // through HTMLToText instead of treating it as markup (037 B3').
+      // the text verbatim and the next full save sends the same text/plain
+      // instead of treating it as markup (037 B3').
       body: parsed.body.plain === true ? plainCarriage((parsed.body.text ?? "").replace(/\n$/, "")) : parsed.body.html,
       plain: parsed.body.plain === true,
       attachments: draftAttachments(parsed),

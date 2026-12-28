@@ -744,7 +744,7 @@ func TestBuildPlainTextOnly(t *testing.T) {
 		t.Parallel()
 
 		m := baseMessage()
-		m.Body = compose.Body{HTML: "<p>Hello</p>", Plain: true}
+		m.Body = compose.Body{HTML: "<div>Hello</div>", Plain: true}
 
 		b, err := compose.Build(m, baseOptions())
 		if err != nil {

@@ -1016,7 +1016,9 @@ using the form, as in Gmail (P5).
 - The `text/plain` part is generated from the editor's HTML, with links
   shown as `text <url>` and quotes prefixed with `> `. Every line break
   the editor shows is one line of the text, including runs of blank
-  lines.
+  lines. In plain-text mode, text typed in the plain editor is sent as
+  typed: spaces, indentation, blank lines and quote markers are
+  unchanged.
 - Headers: `From` (the sender name and the sending address from Settings,
   which is the IMAP username when none is set, §5.6), `To`, `Cc`,
   `Subject` (RFC 2047 encoded), `Date`, `Message-ID`
