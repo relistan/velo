@@ -609,6 +609,29 @@ describe("a quote arriving after typing has started (velo-uvd)", () => {
     expectOnceInOrder(editor.getText(), ["typed", "Late quote"]);
   });
 
+  it("keeps formatting switched on at the caret", async () => {
+    const { store } = renderWindow(reply);
+    const editor = await mountedEditor();
+    act(() => void editor.chain().setTextSelection(1).toggleBold().run());
+
+    act(() => store.seedQuote(quote));
+    // insertText, as typing does, honours the marks; insertContent does not.
+    act(() => editor.view.dispatch(editor.state.tr.insertText("loud")));
+
+    expect(store.html.value).toContain("<strong>loud</strong>");
+  });
+
+  it("keeps a select-all from taking in the quote", async () => {
+    const { store } = renderWindow(reply);
+    const editor = await mountedEditor();
+    act(() => void editor.commands.selectAll());
+
+    act(() => store.seedQuote(quote));
+    act(() => void editor.commands.insertContent("replaced"));
+
+    expectOnceInOrder(editor.getText(), ["replaced", "Late quote"]);
+  });
+
   it("appends the quote of an empty original", async () => {
     const { store } = renderWindow(reply);
     const editor = await mountedEditor();

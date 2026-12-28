@@ -5,6 +5,7 @@
 import { createDocument, Editor, type EditorOptions } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
 import Paragraph from "@tiptap/extension-paragraph";
+import { AllSelection, TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import { Color, FontSize, TextStyle } from "@tiptap/extension-text-style";
 import { Fragment, Slice } from "@tiptap/pm/model";
@@ -79,12 +80,21 @@ export function replaceContent(editor: Editor, html: string, parseOptions: { pre
 export function appendContent(editor: Editor, html: string): void {
   // Parsed as setContent would: insertContentAt rejects an empty original's blockquote.
   const added = createDocument(html, editor.schema).content;
-  editor.view.dispatch(
-    editor.state.tr
-      .insert(editor.state.doc.content.size, added)
-      .setMeta("addToHistory", false)
-      .setMeta("preventUpdate", true),
-  );
+  const { doc, selection, storedMarks } = editor.state;
+  const tr = editor.state.tr
+    .insert(doc.content.size, added)
+    .setMeta("addToHistory", false)
+    .setMeta("preventUpdate", true);
+
+  // A select-all would otherwise grow to take in the quote, and the next key replace it.
+  if (selection instanceof AllSelection) {
+    tr.setSelection(TextSelection.between(tr.doc.resolve(0), tr.doc.resolve(doc.content.size)));
+  }
+
+  editor.view.dispatch(tr);
+  // Formatting switched on at the caret survives. It is restored afterwards
+  // because the trailing-paragraph plugin appends a step that clears it.
+  editor.view.dispatch(editor.state.tr.setStoredMarks(storedMarks));
 }
 
 export { Editor };

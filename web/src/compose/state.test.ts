@@ -719,4 +719,48 @@ describe("a quote arriving late (velo-uvd)", () => {
     expect(api.sendDraftCalls()[0]!.request.body.html).not.toContain(quote);
     expect(api.saveDraftCalls()).toHaveLength(0);
   });
+
+  it("waits for a save in flight, then replaces its copy", async () => {
+    const { api, clock, store } = reply();
+    api.holdSaveDrafts();
+    const first = store.save(true);
+
+    store.seedQuote(quote);
+    clock.advance(autosaveDelay);
+    expect(api.saveDraftCalls()).toHaveLength(1);
+
+    api.releaseSaveDrafts();
+    await first;
+    await Promise.resolve();
+    clock.advance(autosaveDelay);
+
+    expect(api.saveDraftCalls()).toHaveLength(2);
+    expect(api.saveDraftCalls()[1]!.request.replace).toBeDefined();
+  });
+
+  it("saves no draft while a send is in flight", async () => {
+    const { api, clock, store } = reply();
+    await store.save(true);
+    const sent = store.send();
+
+    store.seedQuote(quote);
+    clock.advance(autosaveDelay);
+    await sent;
+
+    expect(api.saveDraftCalls()).toHaveLength(1);
+  });
+
+  it("saves the quote when the send that was in flight is refused", async () => {
+    const { api, clock, store } = reply();
+    await store.save(true);
+    api.sendDraft = () => Promise.reject(new Error("refused"));
+    const sent = store.send();
+
+    store.seedQuote(quote);
+    await sent;
+    clock.advance(autosaveDelay);
+
+    expect(api.saveDraftCalls()).toHaveLength(2);
+    expect(api.saveDraftCalls()[1]!.request.body.html).toContain(quote);
+  });
 });

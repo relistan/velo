@@ -374,9 +374,17 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
         html.value += quoteHtml;
         quotePending.value = false;
       });
-      // A copy saved before now lacks the quote.
-      if (saveSeq > 0) {
+      // A copy saved before now lacks the quote. A send decides for itself, and
+      // a save in flight must finish first: until it returns there is no
+      // identity to replace, so a second save would append a second draft.
+      if (saveSeq === 0 || sending.value) {
+        return;
+      }
+
+      if (inFlight.size === 0) {
         scheduleAutosave();
+      } else {
+        void Promise.all([...inFlight]).then(scheduleAutosave);
       }
     },
     addRecipient: (field, raw) => {
@@ -445,6 +453,7 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       cancelAutosave();
       sending.value = true;
       error.value = null;
+      const quoteAtSend = quoted.value;
 
       try {
         const res = await deps.api.sendDraft(draftKey, buildRequest(true));
@@ -456,6 +465,9 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
         // A refusal keeps the window and its content intact (P1); the server's
         // safe message is shown inline, never a dial (P2).
         error.value = messageOf(err, strings.compose.sendFailed);
+        if (quoted.value !== quoteAtSend && saveSeq > 0) {
+          scheduleAutosave();
+        }
 
         return null;
       } finally {
