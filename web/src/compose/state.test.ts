@@ -738,6 +738,32 @@ describe("a quote arriving late (velo-uvd)", () => {
     expect(api.saveDraftCalls()[1]!.request.replace).toBeDefined();
   });
 
+  it("saves no draft when a send starts while the earlier save is still in flight", async () => {
+    const { api, clock, store } = reply();
+    api.holdSaveDrafts();
+    const first = store.save(true);
+    store.seedQuote(quote);
+    let refuse = (): void => undefined;
+    api.sendDraft = () =>
+      new Promise((_, reject) => {
+        refuse = () => reject(new Error("refused"));
+      });
+    const sent = store.send();
+
+    api.releaseSaveDrafts();
+    await first;
+    await Promise.resolve();
+    clock.advance(autosaveDelay);
+    expect(api.saveDraftCalls()).toHaveLength(1);
+
+    // A refusal must still get the quote into the draft.
+    refuse();
+    await sent;
+    clock.advance(autosaveDelay);
+    expect(api.saveDraftCalls()).toHaveLength(2);
+    expect(api.saveDraftCalls()[1]!.request.body.html).toContain(quote);
+  });
+
   it("saves no draft while a send is in flight", async () => {
     const { api, clock, store } = reply();
     await store.save(true);

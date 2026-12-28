@@ -67,10 +67,16 @@ func plainModeText(src string) (string, bool) {
 		return "", false
 	}
 
-	head, ok := carriageText(src[:at])
+	// A reply's quote opens with its own spacer line, which is not typed text.
+	above := src[:at]
+	if strings.HasPrefix(src[at:], `<div class="gmail_quote"`) {
+		above = strings.TrimSuffix(above, "<div><br></div>")
+	}
 
-	typed := strings.TrimRight(head, "\n")
-	if !ok || typed == "" {
+	head, ok := carriageText(above)
+
+	typed := strings.TrimSuffix(head, "\n")
+	if !ok || strings.Trim(typed, "\n") == "" {
 		return "", false
 	}
 

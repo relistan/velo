@@ -169,8 +169,14 @@ func TestBuildPlainModeKeepsTextTypedAboveALateQuote(t *testing.T) {
 	)
 
 	cases := map[string]struct{ html, want string }{
-		"reply":         {spaCarriage("one    two \n-- \nSig") + reply, "one    two \n-- \nSig\n\n> Late quote\n"},
-		"forward":       {spaCarriage("  indented") + forward, "  indented\n\n" + compose.HTMLToText(forward)},
+		"reply":   {spaCarriage("one    two \n-- \nSig") + reply, "one    two \n-- \nSig\n\n> Late quote\n"},
+		"forward": {spaCarriage("  indented") + forward, "  indented\n\n" + compose.HTMLToText(forward)},
+		"trailing blank lines": {
+			spaCarriage("a    b\n\n\n") + reply, "a    b\n\n\n\n\n> Late quote\n",
+		},
+		"typed blank line before a forward": {
+			spaCarriage("hi\n") + forward, "hi\n\n\n" + compose.HTMLToText(forward),
+		},
 		"nothing typed": {"<div><br></div>" + reply, compose.HTMLToText("<div><br></div>" + reply)},
 		"rich above":    {"<div><b>a    b</b></div>" + reply, compose.HTMLToText("<div><b>a    b</b></div>" + reply)},
 	}

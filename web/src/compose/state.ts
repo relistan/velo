@@ -384,7 +384,11 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       if (inFlight.size === 0) {
         scheduleAutosave();
       } else {
-        void Promise.all([...inFlight]).then(scheduleAutosave);
+        void Promise.all([...inFlight]).then(() => {
+          if (!sending.value) {
+            scheduleAutosave();
+          }
+        });
       }
     },
     addRecipient: (field, raw) => {
@@ -453,7 +457,6 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
       cancelAutosave();
       sending.value = true;
       error.value = null;
-      const quoteAtSend = quoted.value;
 
       try {
         const res = await deps.api.sendDraft(draftKey, buildRequest(true));
@@ -465,7 +468,8 @@ export function createComposeStore(seed: ComposeSeed, deps: ComposeDeps): Compos
         // A refusal keeps the window and its content intact (P1); the server's
         // safe message is shown inline, never a dial (P2).
         error.value = messageOf(err, strings.compose.sendFailed);
-        if (quoted.value !== quoteAtSend && saveSeq > 0) {
+        // The send cancelled any autosave still owed to a late quote.
+        if (quoted.value !== null && saveSeq > 0) {
           scheduleAutosave();
         }
 
