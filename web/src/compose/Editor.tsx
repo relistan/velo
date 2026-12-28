@@ -142,7 +142,7 @@ export function ComposeEditor(props: EditorProps): JSX.Element {
 
 /** PlainEditor is the plain-text fallback: a textarea carrying the message text. */
 function PlainEditor(props: { readonly initialHtml: string; readonly onChange: (html: string) => void }): JSX.Element {
-  const [text, setText] = useState(plainText(props.initialHtml));
+  const [text, setText] = useState(() => plainText(props.initialHtml));
 
   useEffect(() => {
     setText(plainText(props.initialHtml));

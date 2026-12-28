@@ -485,6 +485,25 @@ describe("ComposeWindow", () => {
     expect(document.querySelector(".ProseMirror")).toBeNull();
   });
 
+  it("keeps paragraphs apart in plain mode and leaves the saved HTML alone (velo-6hy)", async () => {
+    const body = "<p>a</p><p>b</p><ul><li><p>c</p></li></ul>";
+    const { api, store } = renderWindow({ mode: "new", body });
+    await mountedEditor();
+
+    await togglePlain();
+    const textarea = screen.getByRole("textbox", { name: strings.compose.body }) as HTMLTextAreaElement;
+    expect(textarea.value).toBe("a\n\nb\n\n- c");
+    await act(async () => void (await store.save(true)));
+    expect(api.saveDraftCalls().at(-1)!.request.body).toEqual({ html: body, plain: true });
+    await togglePlain();
+    expect(store.html.value).toBe(body);
+
+    await togglePlain();
+    const again = screen.getByRole("textbox", { name: strings.compose.body }) as HTMLTextAreaElement;
+    fireEvent.input(again, { target: { value: `${again.value}!` } });
+    expect(store.html.value).toBe("<p>a<br><br>b<br><br>- c!</p>");
+  });
+
   it("renders the size-gate badge and the one-time attachment notice", async () => {
     const api = new FakeApi().onDraftSaveReply({ omittedAttachments: true });
     const { store } = renderWindow({ mode: "new" }, api);

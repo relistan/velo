@@ -19,19 +19,271 @@ export function plainCarriage(text: string): string {
   return lf === "" ? "" : `<p>${escapeHTML(lf).replace(/\n/g, "<br>")}</p>`;
 }
 
-/** plainText unwraps the editor's simple HTML carriage for the textarea. */
-export function plainText(value: string): string {
-  const paragraph = /^<p>([\s\S]*)<\/p>$/.exec(value);
-  const inner = paragraph !== null ? paragraph[1] ?? "" : value;
+// One bare paragraph of text and breaks: what the plain editor writes, and how
+// the rich editor serialises it again. Its whitespace is the user's own.
+const carriage = /^<p>(?:[^<\r\n]|<br>)*<\/p>$/;
 
-  return inner
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<[^>]*>/g, "")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&#34;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, "&");
+/**
+ * plainText renders the body HTML as the textarea's text. The carriage is read
+ * back verbatim; any other HTML is laid out as the server's HTMLToText does.
+ * DOMParser yields an inert document, so hostile markup never runs or loads.
+ */
+export function plainText(value: string): string {
+  const body = new DOMParser().parseFromString(`<body>${value}`, "text/html").body;
+
+  if (carriage.test(value)) {
+    return Array.from(body.firstChild?.childNodes ?? [], (n) => (n.nodeName === "BR" ? "\n" : n.textContent)).join("");
+  }
+
+  const lines: Line[] = [];
+  layOut(body, 0, lines);
+
+  return joinLines(lines);
+}
+
+interface Line {
+  readonly text: string;
+  readonly depth: number;
+}
+
+// The tag, class and link-scheme sets mirror internal/compose/plaintext.go and
+// html2text, which derive the sent text/plain.
+const blockTags = new Set(
+  ("div p h1 h2 h3 h4 h5 h6 ul ol li table tbody thead tfoot tr td th " +
+    "caption blockquote pre hr center dl dd dt").split(" "),
+);
+const skipTags = new Set(["script", "style", "title", "noscript", "template"]);
+const quoteClasses = [
+  "gmail_quote", "gmail_quote_container", "gmail_extra", "yahoo_quoted",
+  "zmail_extra", "moz-cite-prefix", "protonmail_quote", "outlook_quote",
+];
+const linkSchemes = new Set(["http", "https", "mailto", "tel", "sms"]);
+const maxQuoteDepth = 10;
+
+/** layOut appends the lines of parent's children at one quote depth. */
+function layOut(parent: Node, depth: number, lines: Line[]): void {
+  let run = "";
+
+  const flush = (): void => {
+    for (const text of runLines(run)) {
+      lines.push({ text, depth });
+    }
+
+    run = "";
+  };
+
+  const visit = (node: Node): void => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      run += (node.textContent ?? "").replace(/\s+/g, " ");
+      return;
+    }
+
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      return;
+    }
+
+    const el = node as Element;
+    const tag = el.localName;
+
+    if (skipTags.has(tag)) {
+      return;
+    }
+
+    if (tag === "br") {
+      run += "\n";
+    } else if (blockTags.has(tag)) {
+      flush();
+      layOutBlock(el, depth, lines);
+    } else {
+      el.childNodes.forEach(visit);
+      run += linkSuffix(el);
+    }
+  };
+
+  parent.childNodes.forEach(visit);
+  flush();
+}
+
+/** layOutBlock lays out one block element. */
+function layOutBlock(el: Element, depth: number, lines: Line[]): void {
+  const tag = el.localName;
+  const quoted = quoteClasses.some((c) => el.classList.contains(c));
+
+  // A quote is set off from the unquoted text before it.
+  const last = lines[lines.length - 1];
+  if ((tag === "blockquote" || quoted) && last !== undefined && last.text !== "" && last.depth === 0) {
+    lines.push({ text: "", depth: 0 });
+  }
+
+  const start = lines.length;
+
+  if (tag === "blockquote" || (tag === "div" && quoted)) {
+    // A quote wrapper around a blockquote must not count twice.
+    const wrapper = tag === "div" &&
+      el.querySelector(["blockquote", ...quoteClasses.map((c) => `.${c}`)].join(",")) !== null;
+    layOut(el, wrapper ? depth : Math.min(depth + 1, maxQuoteDepth), lines);
+    trimBlank(lines, start);
+  } else if (tag === "pre") {
+    const text = preText(el).replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+    if (text !== "") {
+      for (const line of text.split("\n")) {
+        lines.push({ text: line, depth });
+      }
+    }
+  } else if (tag === "hr") {
+    lines.push({ text: "---", depth });
+  } else if (tag === "ul" || tag === "ol") {
+    layOutList(el, depth, lines);
+  } else if (tag === "table") {
+    layOutTable(el, depth, lines);
+  } else {
+    layOut(el, depth, lines);
+
+    if (/^(p|h[1-6])$/.test(tag)) {
+      lines.push({ text: "", depth });
+    } else if (tag === "div" && lines.length === start && el.querySelector("br") !== null) {
+      // <div><br></div> is how Gmail writes an empty line.
+      lines.push({ text: "", depth });
+    }
+  }
+}
+
+/** layOutList marks each item and indents its continuation lines. */
+function layOutList(list: Element, depth: number, lines: Line[]): void {
+  // A nested list follows its parent item's text without a gap.
+  if (list.parentElement?.localName === "li") {
+    while (lines[lines.length - 1]?.text === "") {
+      lines.pop();
+    }
+  }
+
+  const items = Array.from(list.children).filter((c) => c.localName === "li");
+
+  items.forEach((item, i) => {
+    const own: Line[] = [];
+    layOut(item, depth, own);
+
+    while (own[own.length - 1]?.text === "") {
+      own.pop();
+    }
+
+    const marker = list.localName === "ol" ? `${i + 1}. ` : "- ";
+    own.forEach((line, n) => {
+      const prefix = n === 0 ? marker : line.text === "" ? "" : "  ";
+      lines.push({ text: prefix + line.text, depth: line.depth });
+    });
+  });
+}
+
+/** layOutTable puts each row on one line, its cells joined by spaces. */
+function layOutTable(table: Element, depth: number, lines: Line[]): void {
+  for (const child of Array.from(table.children)) {
+    if (child.localName === "caption") {
+      layOut(child, depth, lines);
+      continue;
+    }
+
+    const rows = child.localName === "tr" ? [child] : Array.from(child.children).filter((c) => c.localName === "tr");
+
+    for (const row of rows) {
+      const cells: Line[] = [];
+      for (const cell of Array.from(row.children)) {
+        layOut(cell, depth, cells);
+      }
+
+      lines.push({ text: cells.map((c) => c.text).join(" ").replace(/\s+/g, " ").trim(), depth });
+    }
+  }
+}
+
+/** preText gathers preformatted text verbatim, keeping breaks and link targets. */
+function preText(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return node.textContent ?? "";
+  }
+
+  if (node.nodeType !== Node.ELEMENT_NODE) {
+    return "";
+  }
+
+  const el = node as Element;
+
+  if (skipTags.has(el.localName)) {
+    return "";
+  }
+
+  if (el.localName === "br") {
+    return "\n";
+  }
+
+  return Array.from(el.childNodes, preText).join("") + linkSuffix(el);
+}
+
+/** linkSuffix is the ` <url>` that follows a link's text (SPEC §12.2). */
+function linkSuffix(el: Element): string {
+  if (el.localName !== "a") {
+    return "";
+  }
+
+  const href = (el.getAttribute("href") ?? "").trim().replace(/[\p{Cc}\p{Cf}]/gu, "");
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(href)?.[1];
+
+  if (href === "" || (scheme !== undefined && !linkSchemes.has(scheme.toLowerCase()))) {
+    return "";
+  }
+
+  return ` <${href}>`;
+}
+
+/** runLines splits one inline run into trimmed lines without edge blanks. */
+function runLines(run: string): string[] {
+  const text = run
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/^\n+|\n+$/g, "");
+
+  return text === "" ? [] : text.split("\n");
+}
+
+/** trimBlank drops the blank lines at both edges of lines[start:]. */
+function trimBlank(lines: Line[], start: number): void {
+  while (lines.length > start && lines[lines.length - 1]?.text === "") {
+    lines.pop();
+  }
+
+  while (lines.length > start && lines[start]?.text === "") {
+    lines.splice(start, 1);
+  }
+}
+
+/** joinLines collapses blank runs and applies the `> ` quote markers. */
+function joinLines(lines: Line[]): string {
+  const out = lines.filter((line, i) => {
+    const prev = lines[i - 1];
+
+    return line.text !== "" || prev === undefined || prev.text !== "" || prev.depth !== line.depth;
+  });
+
+  const first = out.findIndex((line) => line.text !== "");
+  if (first < 0) {
+    return "";
+  }
+
+  trimBlank(out, first);
+
+  const text = out
+    .slice(first)
+    .map((line) => {
+      const markers = "> ".repeat(line.depth);
+
+      return line.text === "" ? markers.trimEnd() : markers + line.text;
+    })
+    .join("\n");
+
+  // Leading blanks become one line to type on and one of separation.
+  return first > 0 ? `\n\n${text}` : text;
 }
 
 /** carriageParseOptions keeps plain-editor spacing, which the HTML parser would otherwise collapse. */
