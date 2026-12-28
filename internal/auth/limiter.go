@@ -45,8 +45,8 @@ func DefaultLimits() Limits {
 		IPFailures:      20,
 		IPRequests:      60,
 		Window:          15 * time.Minute,
-		SessionRate:      50,
-		SessionBurst:     100,
+		SessionRate:     50,
+		SessionBurst:    100,
 	}
 }
 
@@ -237,7 +237,7 @@ func (l *Limiter) Sweep(now time.Time) {
 	// idle longer than that is indistinguishable from a fresh session; dropping
 	// it keeps the map bounded without changing an answer.
 	if l.limits.SessionRate > 0 {
-		full := time.Duration(float64(l.limits.SessionBurst)/l.limits.SessionRate*float64(time.Second))
+		full := time.Duration(float64(l.limits.SessionBurst) / l.limits.SessionRate * float64(time.Second))
 
 		for key, b := range l.sessions {
 			if !now.Before(b.last.Add(full)) {

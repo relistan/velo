@@ -43,7 +43,7 @@ type fakeAuth struct {
 	// usernameCalls counts username-only updates, which keep the password
 	// (velo-bf4).
 	usernameCalls int
-	smtpUsername     string
+	smtpUsername  string
 	// signOutCalls and signOutOthersCalls record DELETE /api/session (031).
 	signOutCalls       int
 	signOutOthersCalls int

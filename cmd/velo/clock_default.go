@@ -10,4 +10,3 @@ import "github.com/jonboulle/clockwork"
 func newServerClock() clockwork.Clock {
 	return clockwork.NewRealClock()
 }
-
