@@ -13,7 +13,12 @@ export type RoleView = "inbox" | "starred" | "sent" | "drafts" | "all" | "spam" 
  * screen (031). A search carries its Gmail-syntax query in `query`; settings
  * carries its tab in `tab`.
  */
-export type ViewName = RoleView | "folder" | "search" | "settings";
+export type ViewName = RoleView | "folder" | "search" | "settings" | "status";
+
+/** isScreenView reports a view that is a shell screen rather than a mail list. */
+export function isScreenView(view: ViewName): view is "settings" | "status" {
+  return view === "settings" || view === "status";
+}
 
 /** The settings tabs (031, SPEC §15.2). */
 export type SettingsTab = "general" | "accounts";
@@ -142,6 +147,8 @@ export function parseRoute(path: string): Route {
     index = segments[1] !== undefined ? 2 : 1;
 
     return withSettings({ view, tab, page: 1 }, segments.slice(index));
+  } else if (head === "status") {
+    return withSettings({ view: "status", page: 1 }, segments.slice(1));
   } else if (isRoleView(head)) {
     view = head;
     index = 1;
@@ -204,7 +211,7 @@ function withOptional(
 }
 
 /**
- * withSettings finishes a settings route: a settings screen has no page, thread
+ * withSettings finishes a settings or status route: such a screen has no page, thread
  * key or further segment, so any such segment is malformed and normalises to the
  * inbox. The tab defaults to general.
  */

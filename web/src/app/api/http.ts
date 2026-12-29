@@ -1,4 +1,5 @@
 import type {
+  CacheStatus,
   ActionRequest,
   ActionResponse,
   ApiClient,
@@ -304,6 +305,12 @@ export class HttpApiClient implements ApiClient {
     const response = await this.request(path, { method: "DELETE", headers: { "X-Velo": "1" } });
 
     await this.readBody(response);
+  }
+
+  async cacheStatus(): Promise<CacheStatus> {
+    const response = await this.request("/api/cache", { method: "GET" });
+
+    return (await this.readBody(response)) as CacheStatus;
   }
 
   async clearCache(): Promise<void> {

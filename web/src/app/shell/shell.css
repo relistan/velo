@@ -30,6 +30,7 @@
 
 .topbar__menu,
 .topbar__help,
+.topbar__status,
 .topbar__settings,
 .searchbar__toggle {
   border: none;
@@ -47,6 +48,7 @@
 
 .topbar__menu:hover,
 .topbar__help:hover,
+.topbar__status:hover,
 .topbar__settings:hover,
 .searchbar__toggle:hover {
   background: color-mix(in srgb, var(--color-accent) 10%, transparent);

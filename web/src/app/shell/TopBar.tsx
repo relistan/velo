@@ -11,7 +11,7 @@ import type { ShellStore } from "./store";
 
 // The top bar (014, SPEC §15.9, plan §1). It carries the menu button (a working
 // nav show/hide), the wordmark, the search field (030), a help button that opens
-// the shortcut dialog (032), a settings gear and an account menu with Sign out
+// the shortcut dialog (032), a cache status button, a settings gear and an account menu with Sign out
 // (031, SPEC §15.2). No dead control is shown before its item gives it behaviour.
 export function TopBar({
   store,
@@ -74,6 +74,19 @@ export function TopBar({
       >
         <Icon name="help" />
       </button>
+      {/* A phone has no room for another button beside the search field, so the
+          account menu carries this one there. */}
+      {store.narrow.value ? null : (
+        <button
+          type="button"
+          class="topbar__status"
+          aria-label={strings.status.title}
+          title={strings.status.title}
+          onClick={() => void store.showRoute({ view: "status", page: 1 })}
+        >
+          <Icon name="chart" />
+        </button>
+      )}
       <button
         type="button"
         class="topbar__settings"
@@ -110,6 +123,19 @@ export function TopBar({
         </button>
         {menuOpen ? (
           <div class="topbar__menu-list" role="menu">
+            {store.narrow.value ? (
+              <button
+                type="button"
+                role="menuitem"
+                class="topbar__menu-item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void store.showRoute({ view: "status", page: 1 });
+                }}
+              >
+                {strings.status.title}
+              </button>
+            ) : null}
             <button
               type="button"
               role="menuitem"

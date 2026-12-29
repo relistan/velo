@@ -1229,6 +1229,7 @@ Each message body is shown in an `iframe` loaded from
 | `PUT /api/smtp_credentials` · `DELETE /api/smtp_credentials` | Set (`{username, password}`, either may be blank but not both; an omitted `password` keeps the saved one and changes only the username) or clear the separate SMTP username and password, for the session and for the user (§5.6) |
 | `POST /api/senders/{addr}/images` | Always display images from this sender |
 | `DELETE /api/senders/{addr}/images` | Stop always displaying images from this sender |
+| `GET /api/cache` | Cache status: cached messages against the server's counts at the last sync, overall and per folder, with conversation, contact, body, attachment and size totals |
 | `DELETE /api/cache` | Clear Velo's copy of my mail (§9.5) |
 | `GET /api/img?u=&s=` | Image proxy (§13.3) |
 | `GET /api/events` | Event stream (§14.3) |
@@ -1276,8 +1277,9 @@ costs at most a stale screen until the next one:
 ### 15.2 Layout
 
 Routes: `/inbox`, `/starred`, `/sent`, `/drafts`, `/all`, `/spam`,
-`/trash`, `/folder/<name>`, `/search/<query>`, `/settings/<tab>`, each
-optionally followed by `/<thread-key>`; pages as `/inbox/p2`.
+`/trash`, `/folder/<name>`, `/search/<query>`, `/settings/<tab>` and
+`/status` (cache status, shown in place of the list as settings are). The
+mail views are each optionally followed by `/<thread-key>`; pages as `/inbox/p2`.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
@@ -1299,7 +1301,8 @@ optionally followed by `/<thread-key>`; pages as `/inbox/p2`.
 ```
 
 - **Top bar**: menu button (collapses the navigation to an icon rail),
-  wordmark, search field with the search-form dropdown, help, settings,
+  wordmark, search field with the search-form dropdown, help, cache status,
+  settings (on narrow screens cache status moves into the account menu),
   and an account menu (address, sign out).
 - **Navigation**: Compose, the role views (unread counts on Inbox and
   folders, the total on Drafts, as in Gmail), then folders as a

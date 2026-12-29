@@ -9,6 +9,7 @@ import { MessageList } from "./MessageList";
 import { ToastHost } from "./ToastHost";
 import { ComposeWindow } from "../../compose/ComposeWindow";
 import { SettingsScreen } from "../settings/SettingsScreen";
+import { CacheStatusScreen } from "../status/CacheStatusScreen";
 import { useShortcuts } from "../keyboard/useShortcuts";
 import { HelpDialog } from "../keyboard/HelpDialog";
 import { FolderPicker } from "../keyboard/FolderPicker";
@@ -80,10 +81,16 @@ export function ShellBody({ store, session, api, clock, locale, timeZone, onThem
           id="velo-main"
           class="shell__main"
           tabIndex={-1}
-          aria-label={route.view === "settings" ? strings.settings.title : strings.shell.listLabel}
+          aria-label={
+            route.view === "settings" ? strings.settings.title
+              : route.view === "status" ? strings.status.title
+                : strings.shell.listLabel
+          }
         >
           {route.view === "settings" ? (
             <SettingsScreen store={store} session={currentSession} api={api} />
+          ) : route.view === "status" ? (
+            <CacheStatusScreen store={store} api={api} locale={locale} timeZone={timeZone} />
           ) : (
             <MessageList store={store} clock={clock} locale={locale} timeZone={timeZone} />
           )}
