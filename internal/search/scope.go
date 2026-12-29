@@ -1,5 +1,7 @@
 package search
 
+import "slices"
+
 // This file holds the small exported accessors 029 needs: they are the single
 // source both the SQL display predicate and the IMAP server pass read, so
 // matching and display cannot disagree (029 plan §2.4).
@@ -100,6 +102,37 @@ func hasTextTerm(n Node) bool {
 		return hasTextTerm(v.Child)
 	case *Text, *Field:
 		return true
+	case *Scope, *Date, *Size, *Flag, *HasAttachment, *Filename, *MessageID, *Nothing:
+		return false
+	}
+
+	return false
+}
+
+// CacheCanAnswer reports whether cached headers alone can answer the query once
+// every folder is backfilled: no bare word or phrase, whose matches may be in an
+// uncached body, and no bcc: term, which is never cached.
+func (q *Query) CacheCanAnswer() bool {
+	if q == nil || q.Root == nil {
+		return true
+	}
+
+	return !needsServer(q.Root)
+}
+
+// needsServer walks the tree for a Text or bcc: leaf.
+func needsServer(n Node) bool {
+	switch v := n.(type) {
+	case *And:
+		return slices.ContainsFunc(v.Children, needsServer)
+	case *Or:
+		return slices.ContainsFunc(v.Children, needsServer)
+	case *Not:
+		return needsServer(v.Child)
+	case *Text:
+		return true
+	case *Field:
+		return v.Kind == FieldBcc
 	case *Scope, *Date, *Size, *Flag, *HasAttachment, *Filename, *MessageID, *Nothing:
 		return false
 	}

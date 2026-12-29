@@ -2,6 +2,7 @@ package search_test
 
 import (
 	"database/sql"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,6 +72,109 @@ func TestSQLGoldens(t *testing.T) {
 				autogold.Dir(searchtest.GoldensDir()), autogold.Name(name))
 		})
 	}
+}
+
+// TestSQLWithHitsGoldens pins the combined server-and-cache predicate.
+func TestSQLWithHitsGoldens(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]string{
+		"hits_text":       "hello",
+		"hits_local":      "has:attachment is:unread hello",
+		"hits_negated":    "-hello",
+		"hits_scope":      "in:inbox hello",
+		"hits_or_headers": "from:ann OR hello",
+	}
+
+	for name, in := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			clause := search.Parse(in, fixedOptions()).SQLWithHits([]int64{3, 7})
+
+			if got, want := strings.Count(clause.SQL, "?"), len(clause.Args); got != want {
+				t.Fatalf("%q: %d placeholders but %d args", in, got, want)
+			}
+
+			autogold.ExpectFile(t, autogold.Raw(clause.String()),
+				autogold.Dir(searchtest.GoldensDir()), autogold.Name(name))
+		})
+	}
+}
+
+// TestSQLWithHitsRows runs the combined predicate. Row 1 is read, has an
+// attachment and stored body text; row 2 is unread with neither.
+func TestSQLWithHitsRows(t *testing.T) {
+	t.Parallel()
+
+	db := openCacheShape(t)
+	t.Cleanup(func() { _ = db.Close() })
+
+	if _, err := db.Exec(`INSERT INTO bodies(message_rowid, text) VALUES (1, 'hello body')`); err != nil {
+		t.Fatalf("seed body: %v", err)
+	}
+
+	cases := []struct {
+		name  string
+		query string
+		hits  []int64
+		want  []int64
+	}{
+		{"server hit joins local match", "résumé", []int64{2}, []int64{1, 2}},
+		{"empty answer keeps local matches", "résumé", nil, []int64{1}},
+		{"attachment narrows hits", "has:attachment zebra", []int64{1, 2}, []int64{1}},
+		{"flag narrows hits", "is:unread zebra", []int64{1, 2}, []int64{2}},
+		{"scope narrows hits", "zebra", []int64{2, 3}, []int64{2}},
+		{"negation needs stored text", "-zebra", nil, []int64{1}},
+		{"negation takes server hits", "-zebra", []int64{2}, []int64{1, 2}},
+		{"negation still excludes text matches", "-hello", nil, nil},
+		{"double negation needs no text", "--second", nil, []int64{2}},
+		{"negated header needs no text", "-subject:second", nil, []int64{1}},
+		{"negation under or keeps the other side", "from:carol OR -zebra", nil, []int64{1, 2}},
+		{"negated group spares a header mismatch", "-(from:carol zebra)", nil, []int64{1}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			clause := search.Parse(tc.query, fixedOptions()).SQLWithHits(tc.hits)
+
+			if got := matchedIDs(t, db, clause); !slices.Equal(got, tc.want) {
+				t.Errorf("%q with hits %v matched %v, want %v", tc.query, tc.hits, got, tc.want)
+			}
+		})
+	}
+}
+
+// matchedIDs returns the message ids a clause matches, in order.
+func matchedIDs(t *testing.T, db *sql.DB, clause search.Clause) []int64 {
+	t.Helper()
+
+	rows, err := db.Query(`SELECT m.id FROM messages m JOIN folders f ON f.id = m.folder_id WHERE `+
+		clause.SQL+` ORDER BY m.id`, clause.Args...)
+	if err != nil {
+		t.Fatalf("query: %v\nSQL: %s", err, clause.SQL)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	var ids []int64
+
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+
+		ids = append(ids, id)
+	}
+
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows: %v", err)
+	}
+
+	return ids
 }
 
 // TestSQLScope pins the default scope and its lifting: junk and trash are
@@ -342,6 +446,9 @@ CREATE TABLE messages (
 	flags TEXT NOT NULL DEFAULT '[]', cc_json TEXT, message_id TEXT NOT NULL DEFAULT '',
 	size INTEGER NOT NULL DEFAULT 0, has_attachment INTEGER NOT NULL DEFAULT 0,
 	date INTEGER NOT NULL DEFAULT 0, internal_date INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE bodies (
+	message_rowid INTEGER PRIMARY KEY, text TEXT
 );
 CREATE TABLE parts (
 	message_rowid INTEGER NOT NULL, part TEXT NOT NULL, filename TEXT NOT NULL DEFAULT '',

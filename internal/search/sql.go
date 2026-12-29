@@ -1,6 +1,7 @@
 package search
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -61,8 +62,47 @@ func (c Clause) String() string {
 // matches everything in scope, which for the default scope is all mail except
 // junk and trash.
 func (q *Query) SQL() Clause {
-	tree, args := compileNode(stripTopScopes(q.Root))
+	tree, args := compileNode(stripTopScopes(q.Root), guard{})
 
+	return q.scoped(tree, args)
+}
+
+// SQLWithHits compiles the query once the server has answered it: hits are the
+// cache row ids of the server's matches. A row matches when the local predicate
+// does, or when it is a hit that also satisfies the terms only the cache applies
+// (top-level conjuncts with no text term, so has:attachment stays exact and a
+// just-changed flag takes effect). A negated word only matches locally where
+// body text is stored, since the index cannot tell what an uncached body holds.
+func (q *Query) SQLWithHits(hits []int64) Clause {
+	root := stripTopScopes(q.Root)
+	tree, args := compileNode(root, guard{held: true})
+
+	conjuncts := []Node{root}
+	if and, ok := root.(*And); ok {
+		conjuncts = and.Children
+	}
+
+	// Marshalling integers cannot fail; a nil slice must still be an array.
+	ids, _ := json.Marshal(append([]int64{}, hits...))
+
+	hit := "m.id IN (SELECT value FROM json_each(?))"
+	hitArgs := []any{string(ids)}
+
+	for _, n := range conjuncts {
+		if hasTextTerm(n) {
+			continue
+		}
+
+		local, localArgs := compileNode(n, guard{})
+		hit += " AND (" + local + ")"
+		hitArgs = append(hitArgs, localArgs...)
+	}
+
+	return q.scoped("("+tree+") OR ("+hit+")", append(args, hitArgs...))
+}
+
+// scoped narrows a compiled tree to the query's folder scope.
+func (q *Query) scoped(tree string, args []any) Clause {
 	scope, scopeArgs := q.scopeSQL()
 
 	switch {
@@ -219,18 +259,32 @@ func liftsJunkTrash(n Node) bool {
 	return false
 }
 
+// guard tracks whether a server answer is held and whether a node sits under an
+// odd number of negations.
+type guard struct{ held, negated bool }
+
+// hasStoredText is true for a row whose body text the index holds.
+const hasStoredText = "EXISTS (SELECT 1 FROM bodies b " +
+	"WHERE b.message_rowid = m.id AND b.text IS NOT NULL)"
+
 // compileNode renders one node as a SQL predicate and its arguments.
-func compileNode(n Node) (string, []any) {
+func compileNode(n Node, g guard) (string, []any) {
 	switch v := n.(type) {
 	case *And:
-		return compileAll(v.Children, " AND ", "1=1")
+		return compileAll(v.Children, " AND ", "1=1", g)
 	case *Or:
-		return compileAll(v.Children, " OR ", "1=0")
+		return compileAll(v.Children, " OR ", "1=0", g)
 	case *Not:
-		inner, args := compileNode(v.Child)
+		g.negated = !g.negated
+		inner, args := compileNode(v.Child, g)
 
 		return "NOT (" + inner + ")", args
 	case *Text:
+		if g.held && g.negated {
+			// The enclosing NOT then requires both no match and stored text.
+			return ftsSQL + " OR NOT " + hasStoredText, []any{ftsPhrase("", v.Value)}
+		}
+
 		return ftsSQL, []any{ftsPhrase("", v.Value)}
 	case *Field:
 		return fieldSQL(v)
@@ -267,7 +321,7 @@ func compileNode(n Node) (string, []any) {
 // compileAll joins children with sep, wrapping each child in parentheses. An
 // empty child list is emptySQL: "1=1" for AND (nothing to require) and "1=0" for
 // OR (nothing to match).
-func compileAll(children []Node, sep, emptySQL string) (string, []any) {
+func compileAll(children []Node, sep, emptySQL string, g guard) (string, []any) {
 	if len(children) == 0 {
 		return emptySQL, nil
 	}
@@ -277,7 +331,7 @@ func compileAll(children []Node, sep, emptySQL string) (string, []any) {
 	var args []any
 
 	for _, child := range children {
-		s, a := compileNode(child)
+		s, a := compileNode(child, g)
 		parts = append(parts, "("+s+")")
 		args = append(args, a...)
 	}
@@ -302,7 +356,7 @@ func fieldSQL(f *Field) (string, []any) {
 	case FieldBcc:
 		// Nothing: bcc is not cached (SPEC §12.2), so no local row can prove a
 		// match and the query needs the server pass.
-		return compileNode(&Nothing{Reason: "bcc is not cached"})
+		return "1=0", nil
 	default:
 		return "1=0", nil
 	}

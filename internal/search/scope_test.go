@@ -130,3 +130,36 @@ func TestScopeLabels(t *testing.T) {
 		})
 	}
 }
+
+// TestCacheCanAnswer proves only bare words and bcc: require the server.
+func TestCacheCanAnswer(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		query string
+		want  bool
+	}{
+		{"", true},
+		{"from:ann to:bob cc:carol subject:x", true},
+		{"has:attachment filename:pdf is:unread larger:1M before:2026/01/02 in:inbox", true},
+		{"-from:ann OR subject:x", true},
+		{"rfc822msgid:abc@x", true},
+		{"invoice", false},
+		{`"exact phrase"`, false},
+		{"from:ann invoice", false},
+		{"-invoice", false},
+		{"from:ann OR invoice", false},
+		{"bcc:dave", false},
+		{"-(subject:x OR bcc:dave)", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.query, func(t *testing.T) {
+			t.Parallel()
+
+			if got := search.Parse(tc.query, fixedOptions()).CacheCanAnswer(); got != tc.want {
+				t.Errorf("CacheCanAnswer(%q) = %v, want %v", tc.query, got, tc.want)
+			}
+		})
+	}
+}
