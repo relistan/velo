@@ -215,8 +215,17 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 	// A `label:` naming a junk/trash folder reaches it just as `in:junk` does,
 	// so the display exclusion lifts here where the folder roles are known
 	// (029 review B2).
+	var serverSearch, serverHeld bool
+
 	if searchQuery != nil {
 		if err := s.applyLabelLift(r.Context(), c, &view, searchQuery); err != nil {
+			s.writeInternal(w, r, err)
+
+			return
+		}
+
+		serverSearch, serverHeld, err = s.useServer(r.Context(), c, user.ID, &view, searchQuery)
+		if err != nil {
 			s.writeInternal(w, r, err)
 
 			return
@@ -257,8 +266,12 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 		resp := threadsResponse{Total: page.Total, Items: items}
 		var launchSearch func()
 		if searchQuery != nil {
-			resp.Searching, launchSearch = s.submitSearchPass(user, sess, searchQuery)
 			resp.Query = searchQuery.Input()
+		}
+
+		if serverSearch {
+			resp.Searching = !serverHeld
+			launchSearch = s.submitSearchPass(user, sess, searchQuery)
 		}
 
 		s.schedulePrefetch(user, sess, prefetchIDs(threadRefs(page.Items)))
@@ -285,8 +298,12 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 	resp := threadsResponse{Total: pageMsgs.Total, Items: items}
 	var launchSearch func()
 	if searchQuery != nil {
-		resp.Searching, launchSearch = s.submitSearchPass(user, sess, searchQuery)
 		resp.Query = searchQuery.Input()
+	}
+
+	if serverSearch {
+		resp.Searching = !serverHeld
+		launchSearch = s.submitSearchPass(user, sess, searchQuery)
 	}
 
 	s.schedulePrefetch(user, sess, prefetchIDs(refs))

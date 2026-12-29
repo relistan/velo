@@ -625,3 +625,47 @@ func TestSearchDetailLiftsJunkTrash(t *testing.T) {
 		t.Fatalf("action rows = %d, want 1", len(rows))
 	}
 }
+
+// TestBackfillComplete proves a folder is incomplete until its cursor finishes,
+// unless it is empty, and that a zero total over cached mail is not empty.
+func TestBackfillComplete(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		total  int
+		cursor uint32
+		cached bool
+		want   bool
+	}{
+		{"finished cursor", 3, 1, true, true},
+		{"cursor short", 3, 40, true, false},
+		{"not started", 3, 0, false, false},
+		{"empty", 0, 0, false, true},
+		{"failed STATUS over cached mail", 0, 0, true, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			c := openTestCache(t)
+
+			folder := seedIngestFolder(t, c, "INBOX", RoleInbox)
+			if tc.cached {
+				seedViewMessage(t, c, folder, 1, "a@test", "A", "[REDACTED_EMAIL]", 1, nil)
+			}
+
+			if _, err := c.db.ExecContext(ctx,
+				`UPDATE folders SET total = ?, oldest_synced_uid = ?`, tc.total, tc.cursor); err != nil {
+				t.Fatalf("update folder: %v", err)
+			}
+
+			got, err := c.BackfillComplete(ctx)
+			if err != nil || got != tc.want {
+				t.Errorf("BackfillComplete = %v/%v, want %v", got, err, tc.want)
+			}
+		})
+	}
+}

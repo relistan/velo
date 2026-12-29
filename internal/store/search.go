@@ -10,13 +10,32 @@ import (
 	"velo/internal/thread"
 )
 
-// This file owns the lookup helpers search needs (029, SPEC §11.2): which
-// folder names reach junk or trash, and resolving a stale (merged) thread key to
-// its conversation's current key.
+// This file owns the lookup helpers search needs (029, SPEC §11.2): whether the
+// cache holds every header, which folder names reach junk or trash, and
+// resolving a stale (merged) thread key to its conversation's current key.
 //
 // Matching itself is not here: ListThreads/ListMessages execute a
 // SearchPredicate embedded beside the pending filter, so search rows, ordering,
 // paging and folder chips are identical to a list's (029 plan §1).
+
+// BackfillComplete reports whether every folder's headers are all cached. A
+// failed STATUS stores a zero total, so a zero over cached mail is unknown and
+// only a finished cursor counts.
+func (c *Cache) BackfillComplete(ctx context.Context) (bool, error) {
+	var complete bool
+
+	err := c.db.QueryRowContext(ctx, `
+		SELECT NOT EXISTS (
+			SELECT 1 FROM folders f
+			WHERE f.oldest_synced_uid <> 1
+			  AND (f.total > 0 OR EXISTS (SELECT 1 FROM messages m WHERE m.folder_id = f.id)))`).
+		Scan(&complete)
+	if err != nil {
+		return false, fmt.Errorf("store: backfill complete: %w", err)
+	}
+
+	return complete, nil
+}
 
 // LabelsReachJunkTrash reports whether any of the given folder names (the
 // query's positive `label:` scopes) is a cached folder whose role is junk or

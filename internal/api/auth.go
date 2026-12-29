@@ -63,6 +63,9 @@ type Workers interface {
 	// Enqueue records a job on the worker's queue without waiting for its IMAP
 	// work, so an async delete can answer once the intent is accepted (velo-e1m).
 	Enqueue(ctx context.Context, userID int64, j *worker.Job, ensure func(context.Context) error) error
+	// SearchHits returns the rows the mail server matched for a search query as
+	// typed, or false when no pass has answered it (029, SPEC §11.2).
+	SearchHits(userID int64, query string) ([]int64, bool)
 	// SetSMTPCredentials updates a live worker's SMTP login and password so
 	// PUT/DELETE /api/smtp_credentials takes effect without a restart (025, SPEC
 	// §5.6).

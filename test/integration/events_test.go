@@ -102,6 +102,9 @@ func (sseWorkers) Submit(
 	return worker.JobResult{}, worker.ErrNoWorker
 }
 
+// SearchHits is unused by the events route; it holds none.
+func (sseWorkers) SearchHits(int64, string) ([]int64, bool) { return nil, false }
+
 // Enqueue is unused by the events route; it reports no worker.
 func (sseWorkers) Enqueue(
 	_ context.Context, _ int64, _ *worker.Job, _ func(context.Context) error,

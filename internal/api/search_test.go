@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"sync"
 	"testing"
@@ -321,6 +322,111 @@ func seedSearchRow(t *testing.T, c *store.Cache, folder store.CachedFolder, mess
 		Now:    when,
 	}); err != nil {
 		t.Fatalf("IngestMessage(%s): %v", messageID, err)
+	}
+}
+
+// searchAnswer requests view=search for a query.
+func searchAnswer(t *testing.T, h http.Handler, query string) threadsResponse {
+	t.Helper()
+
+	rec := authedRequest(t, h, http.MethodGet, "/api/threads?view=search&q="+url.QueryEscape(query), "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	var got threadsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	return got
+}
+
+// TestSearchViewHeaderQueryUsesCacheOnceBackfilled proves from: needs the
+// server only while some folder's headers are missing.
+func TestSearchViewHeaderQueryUsesCacheOnceBackfilled(t *testing.T) {
+	t.Parallel()
+
+	for _, complete := range []bool{false, true} {
+		t.Run(strconv.FormatBool(complete), func(t *testing.T) {
+			t.Parallel()
+
+			accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
+			workers := &fakeWorkers{exec: func(*worker.Job) worker.JobResult { return worker.JobResult{} }}
+			h, c := newAPITestServer(t, accounts, workers)
+
+			inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+			seedSearchRow(t, c, inbox, "inbox@test", "Quokka", 1)
+
+			if complete {
+				if err := c.SetOldestSyncedUID(context.Background(), inbox.ID, 1); err != nil {
+					t.Fatalf("SetOldestSyncedUID: %v", err)
+				}
+			}
+
+			got := searchAnswer(t, h, "from:ann")
+			if got.Total != 1 || got.Searching == complete {
+				t.Fatalf("total/searching = %d/%v, want 1/%v", got.Total, got.Searching, !complete)
+			}
+
+			if complete {
+				for _, j := range workers.submittedJobs() {
+					if j.Kind == worker.JobSearch {
+						t.Error("a search job was submitted for a query the cache answers")
+					}
+				}
+
+				return
+			}
+
+			// The search job is launched after the answer.
+			waitForJobs(t, workers, 1)
+		})
+	}
+}
+
+// TestSearchViewShowsHeldAnswer proves a held server answer is in the page, the
+// pass refreshes it without `searching`, in both list shapes.
+func TestSearchViewShowsHeldAnswer(t *testing.T) {
+	t.Parallel()
+
+	for _, conversations := range []bool{false, true} {
+		t.Run(strconv.FormatBool(conversations), func(t *testing.T) {
+			t.Parallel()
+
+			settings := store.DefaultSettings()
+			settings.ConversationView = conversations
+			accounts := &fakeAccounts{settings: settings, paths: store.NewPaths(t.TempDir())}
+			submitted := make(chan string, 8)
+			workers := &fakeWorkers{exec: func(j *worker.Job) worker.JobResult {
+				if j.Kind == worker.JobSearch {
+					submitted <- j.SearchQuery
+				}
+
+				return worker.JobResult{}
+			}}
+			h, c := newAPITestServer(t, accounts, workers)
+
+			inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+			seedSearchRow(t, c, inbox, "inbox@test", "Kept", 1)
+
+			rows, err := c.RowIDsByUIDs(context.Background(), inbox.ID, []uint32{1})
+			if err != nil {
+				t.Fatalf("RowIDsByUIDs: %v", err)
+			}
+
+			workers.searchHits = map[string][]int64{"zebra": {rows[1]}}
+
+			got := searchAnswer(t, h, "zebra")
+			if got.Total != 1 || len(got.Items) != 1 || got.Searching {
+				t.Fatalf("total/items/searching = %d/%d/%v, want 1/1/false",
+					got.Total, len(got.Items), got.Searching)
+			}
+
+			if q := testsupport.Await(t, submitted, testsupport.DefaultTimeout); q != "zebra" {
+				t.Errorf("refresh query = %q, want zebra", q)
+			}
+		})
 	}
 }
 

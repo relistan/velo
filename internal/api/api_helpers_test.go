@@ -255,6 +255,8 @@ type fakeWorkers struct {
 	usernameUpdates int
 	// stops records Stop calls (031, DELETE /api/cache).
 	stops []int64
+	// searchHits is the held server answer per query (029).
+	searchHits map[string][]int64
 }
 
 // SetSMTPCredentials records a live-worker credential change (025).
@@ -369,6 +371,16 @@ func (f *fakeWorkers) Enqueue(
 	go func() { exec(j) }()
 
 	return nil
+}
+
+// SearchHits returns the scripted server answer for query.
+func (f *fakeWorkers) SearchHits(_ int64, query string) ([]int64, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	ids, ok := f.searchHits[query]
+
+	return ids, ok
 }
 
 // touchedCount returns how many Touch calls were made.
