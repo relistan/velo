@@ -18,8 +18,8 @@ export function CacheStatusScreen({ store, api, locale, timeZone }: CacheStatusS
   const [status, setStatus] = useState<CacheStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-  // Refetch when the folder counts move and when a sync finishes, not on every
-  // progress tick.
+  // Refetch when the folders reload and when the first sync starts or ends, not
+  // on every progress tick. Refresh covers the rest.
   const folders = store.folders.value;
   const syncing = store.syncProgress.value !== null;
 

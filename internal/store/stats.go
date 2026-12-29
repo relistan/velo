@@ -124,8 +124,15 @@ func (c *Cache) folderStats(ctx context.Context) ([]FolderStats, error) {
 			f.Role = &role.String
 		}
 
+		// The worker stores zeros when STATUS fails, so a zero total over cached
+		// mail is unknown: count what is held and trust only the cursor.
+		known := f.Total > 0 || f.Cached == 0
+		if !known {
+			f.Total = f.Cached
+		}
+
 		// A cursor of 1 is a finished backfill; an empty folder never writes one.
-		f.Complete = cursor == 1 || f.Cached >= f.Total
+		f.Complete = cursor == 1 || (known && f.Cached >= f.Total)
 
 		out = append(out, f)
 	}

@@ -115,3 +115,34 @@ func TestCacheStatsCountsCachedAgainstServer(t *testing.T) {
 		t.Errorf("inbox after backfill = %+v, want complete", done.Folders[0])
 	}
 }
+
+// A failed STATUS leaves zeros on the folder row, which must not read as done.
+func TestCacheStatsZeroTotalOverCachedMailIsUnknown(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	c := openTestCache(t)
+
+	inbox, err := c.SaveFolder(ctx, CachedFolder{Name: "INBOX"})
+	if err != nil {
+		t.Fatalf("SaveFolder: %v", err)
+	}
+
+	if _, _, err := c.IngestMessage(ctx, IngestMessage{
+		Message: CachedMessage{FolderID: inbox, UID: 9, MessageID: "m", BodyState: "none"},
+		Thread:  Thread{Key: "thread"},
+		New:     true,
+		Now:     testNow(),
+	}); err != nil {
+		t.Fatalf("IngestMessage: %v", err)
+	}
+
+	got, err := c.Stats(ctx)
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+
+	if f := got.Folders[0]; f.Total != 1 || f.Complete {
+		t.Errorf("folder = %+v, want total 1 and incomplete", f)
+	}
+}
