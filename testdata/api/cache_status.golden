@@ -1,0 +1,32 @@
+{
+  "method": "GET",
+  "path": "/api/cache",
+  "request": null,
+  "status": 200,
+  "content_type": "application/json",
+  "response": {
+    "cachedMessages": 1,
+    "serverMessages": 3,
+    "unread": 1,
+    "conversations": 1,
+    "contacts": 0,
+    "mailBytes": 0,
+    "bodies": 0,
+    "bodyBytes": 0,
+    "attachments": 0,
+    "attachmentBytes": 0,
+    "diskBytes": 4096,
+    "oldest": "2023-11-14T22:16:40Z",
+    "newest": "2023-11-14T22:16:40Z",
+    "folders": [
+      {
+        "id": 1,
+        "name": "INBOX",
+        "role": "inbox",
+        "cached": 1,
+        "total": 3,
+        "complete": false
+      }
+    ]
+  }
+}

@@ -1,4 +1,5 @@
 import type {
+  CacheStatus,
   ActionRequest,
   ActionResponse,
   ApiClient,
@@ -67,6 +68,7 @@ export type RecordedCall =
   | { readonly kind: "settings" }
   | { readonly kind: "patchSettings"; readonly patch: SettingsPatch }
   | { readonly kind: "signOut"; readonly others: boolean }
+  | { readonly kind: "cacheStatus" }
   | { readonly kind: "clearCache" }
   | { readonly kind: "setSMTPCredentials"; readonly username: string; readonly password: string | null }
   | { readonly kind: "clearSMTPCredentials" };
@@ -135,6 +137,7 @@ export class FakeApi implements ApiClient {
 
   /** The scripted settings answer, initialized from the default session (031). */
   private settingsData: SettingsSummary = defaultSession.settings;
+  private cacheStatusAnswers: (CacheStatus | ApiError)[] = [];
   /** The next PATCH /api/settings failure (null: succeed) (031). */
   private settingsError: ApiError | null = null;
 
@@ -864,6 +867,26 @@ export class FakeApi implements ApiClient {
 
   async signOut(others: boolean): Promise<void> {
     this.calls.push({ kind: "signOut", others });
+  }
+
+  async cacheStatus(): Promise<CacheStatus> {
+    this.calls.push({ kind: "cacheStatus" });
+    const next = this.cacheStatusAnswers.length > 1 ? this.cacheStatusAnswers.shift() : this.cacheStatusAnswers[0];
+    if (next === undefined) {
+      throw new Error("FakeApi: no cache status scripted");
+    }
+
+    if (next instanceof Error || "code" in next) {
+      throw next;
+    }
+
+    return next;
+  }
+
+  /** onCacheStatus scripts GET /api/cache answers in order; the last repeats. */
+  onCacheStatus(...answers: (CacheStatus | ApiError)[]): this {
+    this.cacheStatusAnswers = answers;
+    return this;
   }
 
   async clearCache(): Promise<void> {

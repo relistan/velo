@@ -32,6 +32,34 @@ export interface UserSummary {
   readonly username: string;
 }
 
+/** One folder's cache coverage: `total` is the server's count at the last sync. */
+export interface CacheFolderStatus {
+  readonly id: number;
+  readonly name: string;
+  readonly role: string | null;
+  readonly cached: number;
+  readonly total: number;
+  readonly complete: boolean;
+}
+
+/** The GET /api/cache answer. Sizes are bytes; dates are RFC 3339. */
+export interface CacheStatus {
+  readonly cachedMessages: number;
+  readonly serverMessages: number;
+  readonly unread: number;
+  readonly conversations: number;
+  readonly contacts: number;
+  readonly mailBytes: number;
+  readonly bodies: number;
+  readonly bodyBytes: number;
+  readonly attachments: number;
+  readonly attachmentBytes: number;
+  readonly diskBytes: number;
+  readonly oldest?: string;
+  readonly newest?: string;
+  readonly folders: readonly CacheFolderStatus[];
+}
+
 /** One user's settings, the whole `store.Settings` read-only (014, plan §2.1). */
 export interface SettingsSummary {
   readonly signature: string;
@@ -292,6 +320,8 @@ export interface ApiClient {
    * other session of the user (031, SPEC §5.5).
    */
   signOut(others: boolean): Promise<void>;
+  /** GET /api/cache: what Velo holds of this user's mail (SPEC §14.2). */
+  cacheStatus(): Promise<CacheStatus>;
   /** DELETE /api/cache: clear Velo's copy of this user's mail (031, SPEC §9.5). */
   clearCache(): Promise<void>;
   /**

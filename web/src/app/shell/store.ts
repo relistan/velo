@@ -38,7 +38,7 @@ import { eventNames, type EventSourceFactory, type EventSourceLike } from "../ev
 import { createToastStore, type Toast, type ToastAction } from "../toast/toasts";
 import { selfAddresses } from "../identity";
 import { strings } from "../strings";
-import { formatRoute, parseRoute, type Route } from "../router/routes";
+import { formatRoute, isScreenView, parseRoute, type Route } from "../router/routes";
 import type { Navigation } from "../router/navigation";
 import {
   isThreadRow,
@@ -1516,7 +1516,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
     await reloadFolders();
 
-    if (signedOutState || route.value.view === "settings") {
+    if (signedOutState || isScreenView(route.value.view)) {
       return;
     }
 
@@ -1659,7 +1659,7 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     }
 
     const current = route.value;
-    if (current.view === "settings") {
+    if (isScreenView(current.view)) {
       return;
     }
 
@@ -1975,8 +1975,8 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       selectionAnchor = null;
     }
 
-    // Settings is a shell screen, not a list: it loads no threads (031).
-    if (next.view === "settings") {
+    // Settings and status are shell screens, not lists: they load no threads.
+    if (isScreenView(next.view)) {
       readyListKey = null;
       listState.value = { kind: "ready", response: { total: 0, items: [] } };
       return;
@@ -3383,6 +3383,8 @@ export function viewLabel(route: Route): string {
       return route.folderName ?? "Folder";
     case "settings":
       return strings.settings.title;
+    case "status":
+      return strings.status.title;
   }
 }
 
@@ -3490,8 +3492,9 @@ function viewCoversFolder(route: Route, folder: FoldersResponse["folders"][numbe
       return true;
     case "folder":
       return false;
+    case "status":
     case "settings":
-      // A settings screen shows no mail, so no folder change affects it (031).
+      // These screens show no mail list, so no folder change affects one.
       return false;
   }
 }

@@ -52,6 +52,12 @@ describe("parseRoute", () => {
     expect(parseRoute("/settings/bogus")).toEqual({ view: "settings", tab: "general", page: 1 });
   });
 
+  it("round-trips the status screen and rejects extra segments", () => {
+    expect(parseRoute("/status")).toEqual({ view: "status", page: 1 });
+    expect(formatRoute({ view: "status", page: 1 })).toBe("/status");
+    expect(parseRoute("/status/key")).toEqual({ view: "inbox", page: 1 });
+  });
+
   it("normalises a settings path with extra segments to the inbox", () => {
     expect(parseRoute("/settings/general/key")).toEqual({ view: "inbox", page: 1 });
   });

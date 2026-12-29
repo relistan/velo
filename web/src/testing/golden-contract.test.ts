@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { FakeApi, type FakeDomainAnswer, type SignInScenario } from "./FakeApi";
 import type {
+  CacheStatus,
   ApiError,
   ContactsResponse,
   DraftSaveRequest,
@@ -400,6 +401,26 @@ describe("FakeApi matches the settings golden", () => {
       // The web shape follows the server's: the same keys and the patched values.
       expect(Object.keys(body).sort()).toEqual(Object.keys(expected).sort());
       expect(body).toEqual(expected);
+    });
+  }
+});
+
+describe("FakeApi matches the cache status golden", () => {
+  const cacheGoldens = loadGoldens("cache_");
+
+  it("found exactly the cache_status golden", () => {
+    expect(cacheGoldens.map((g) => g.name)).toEqual(["cache_status.golden"]);
+  });
+
+  for (const { name, golden } of cacheGoldens) {
+    it(`replays ${name}`, async () => {
+      const expected = golden.response as CacheStatus;
+      const api = new FakeApi().onCacheStatus(expected);
+
+      expect(await api.cacheStatus()).toEqual(expected);
+      expect(Object.keys(expected.folders[0] ?? {}).sort()).toEqual([
+        "cached", "complete", "id", "name", "role", "total",
+      ]);
     });
   }
 });
