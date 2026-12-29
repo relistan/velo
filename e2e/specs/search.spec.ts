@@ -86,7 +86,7 @@ test.describe("search", () => {
     await expect(grid).toContainText("Bulk message");
   });
 
-  test("clears the older-mail notice when a repeated query has nothing left to merge", async ({ page, velo }) => {
+  test("shows a repeated query's held answer without the older-mail notice", async ({ page, velo }) => {
     const releaseSearchMore = await holdSearchMore(page);
     await signIn(page, velo);
     const box = page.getByRole("searchbox", { name: strings.search.label });
@@ -99,14 +99,10 @@ test.describe("search", () => {
     await releaseSearchMore();
     await expect(notice).toHaveCount(0, { timeout: 10_000 });
 
-    // The first pass cached the text of every hit, so a reload's pass has nothing
-    // to merge. It still finishes its scope, which ends the notice well before
-    // the SPA's 30 s deadline (SPEC §11.2).
+    // The server's answer is held, so a reload's request includes it and the
+    // pass only refreshes it (SPEC §11.2).
     await page.reload();
     await expect(grid).toContainText("Bulk message");
-    await expect(notice).toBeVisible();
-    await releaseSearchMore();
-    await expect(notice).toHaveCount(0, { timeout: 10_000 });
-    await expect(grid).toContainText("Bulk message");
+    await expect(notice).toHaveCount(0);
   });
 });
