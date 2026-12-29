@@ -525,7 +525,8 @@ worker: three fixed lanes and a bounded set of part-fetch connections.
 
 - **Idle** — `SELECT INBOX` and `IDLE`, re-issued every 25 minutes.
 - **Foreground** — user-driven work: opening a message, actions, drafts,
-  live search. Never waits behind background work.
+  and the headers of search hits the cache has never seen. Never waits
+  behind background work.
 - **Background** — initial sync, backfill, body fetching.
 - **Part fetch** — up to six connections, each fetching one MIME part (an
   inline `cid:` image, an attachment, or the raw message) at a time. A
@@ -536,7 +537,8 @@ worker: three fixed lanes and a bounded set of part-fetch connections.
   it. These connections are dialled on demand, reused while part fetches
   keep coming, closed after 30 seconds without one, and all closed when
   the worker stops. If the server refuses an extra connection, the fetch
-  falls back to the foreground lane, one at a time.
+  falls back to the foreground lane, one at a time. A search's server pass
+  (§11.2) uses these connections the same way, one folder at a time.
 
 SMTP connections are opened per send and closed afterwards. Mail servers
 commonly limit connections per user and IP (Dovecot defaults to 10). Three
@@ -924,20 +926,35 @@ everything else as `WHERE` clauses, grouped into conversations and
 sorted by date. This covers every cached header and every message whose
 body text is cached.
 
-When a query has text terms and some messages in scope have no cached
-body (older than `body_days`, evicted by `body_disk_mb`, or not yet
-backfilled), the worker also translates the tree to IMAP `UID SEARCH`
-for those folders on the foreground connection. Only what IMAP can
-express goes server-side — text terms, `from:`/`to:`/`subject:`,
-dates, sizes and flags (`has:attachment` and `filename:` cannot be
-expressed and are evaluated locally against `parts` after the server
-returns candidates). Local results return at once; the SPA shows
-"Searching older mail…" and merges server hits as they arrive
-(`search_more`). Server hits are messages the cache has not seen, so
-the worker fetches their headers, threads them, and only then are they
-added to the result set, deduplicated against local rows. When the
-server pass finishes, the SPA drops the notice; results are then
-guaranteed complete for the query's scope (P1, P6).
+A search also asks the mail server, unless it has no text term, or the
+cache can answer it: only `from:` `to:` `cc:` `subject:` terms (plus
+dates, size, flags, attachment and folder terms) **and** every folder's
+headers backfilled. A bare word or phrase, and `bcc:`, always go to the
+server.
+
+The server pass translates the tree to IMAP `UID SEARCH` for each folder
+in scope and **downloads no message bodies**. Only what IMAP can express
+goes server-side (`has:attachment` and `filename:` cannot be expressed
+and are evaluated locally against `parts`). It runs outside the worker's
+job loop on a part connection (§6.5), so it never delays opening a
+message; opening a result fetches that one message. Hits the cache has
+never seen (new mail, or mail not yet backfilled) have their headers
+fetched and threaded by the loop, 50 at a time and at most 500 per pass.
+There is one pass per user: the same query joins it and a different one
+cancels it.
+
+The worker keeps the matching row ids in memory for the eight most recent
+queries. The page is the local query, or any held hit that also satisfies
+the terms with no text in them (dates, size, flags, attachments). The
+local index cannot tell whether an uncached body contains a word, so once
+a server answer is held, a negated word matches locally only where body
+text is stored.
+
+With no answer held, the SPA shows "Searching older mail…"; with one, the
+pass refreshes it quietly. `search_more` is published once every folder
+has answered, with `merged` true when the set differs from the one held.
+A failed, cancelled or capped pass publishes nothing and keeps the
+previous set.
 
 ### 11.3 Search form
 
@@ -1821,7 +1838,8 @@ can be revisited.
   at 100 messages (§10).
 - **Conversation keys fixed at thread creation**, stable across merges
   and late parents (§10).
-- **Search merges server results** for mail without cached bodies (§11.2).
+- **Search merges server results** without downloading bodies, and asks the
+  server only for what the cache cannot answer (§11.2).
 - **Draft autosave size-gated**; attachments join the server copy on
   full saves only (§12.1). A duplicate draft is preferred over deleting
   another client's edit (§12.1).
