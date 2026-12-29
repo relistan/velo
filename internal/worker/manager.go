@@ -368,12 +368,16 @@ func (m *Manager) lookup(userID int64) *worker {
 // A part fetch (JobFetchPart) does not join the worker's queue: it runs on the
 // caller's goroutine over a bounded set of part connections (up to
 // imapc.MaxPartConns per user), so a page of inline images fetches in parallel
-// and neither waits for nor delays the loop's other work (SPEC §6.5).
+// and neither waits for nor delays the loop's other work (SPEC §6.5). A search
+// pass (JobSearch) runs the same way.
 func (m *Manager) Submit(
 	ctx context.Context, userID int64, j *Job, ensure func(context.Context) error,
 ) (JobResult, error) {
-	if j.Kind == JobFetchPart {
-		return m.submitPart(ctx, userID, j, ensure)
+	switch j.Kind {
+	case JobFetchPart:
+		return m.submitOffLoop(ctx, userID, j, ensure, (*worker).runPart)
+	case JobSearch:
+		return m.submitOffLoop(ctx, userID, j, ensure, (*worker).runSearch)
 	}
 
 	for attempt := 0; attempt < 2; attempt++ {
@@ -414,10 +418,11 @@ func (m *Manager) Submit(
 	return JobResult{}, ErrNoWorker
 }
 
-// submitPart runs a part fetch off the job loop. Like Submit it starts a worker
+// submitOffLoop runs a job off the job loop. Like Submit it starts a worker
 // when none is live and retries once when the worker stopped in between.
-func (m *Manager) submitPart(
+func (m *Manager) submitOffLoop(
 	ctx context.Context, userID int64, j *Job, ensure func(context.Context) error,
+	run func(*worker, context.Context, *Job) (JobResult, error),
 ) (JobResult, error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		w := m.liveWorker(userID)
@@ -437,7 +442,7 @@ func (m *Manager) submitPart(
 			}
 		}
 
-		res, err := w.runPart(ctx, j)
+		res, err := run(w, ctx, j)
 		if errors.Is(err, errWorkerStopped) {
 			continue
 		}

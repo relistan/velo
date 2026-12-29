@@ -74,10 +74,11 @@
 // locally), so ServerPlan.Dropped lists them and Complete is false. Under OR or
 // a negation, dropping would narrow or mislead, so ServerPass is false and 029
 // must not run a server pass. `bcc:` is IMAP-expressible (HEADER Bcc) but is not
-// cached, so its SQL predicate matches nothing and the query is incomplete
-// locally: 029's pass finds and caches such hits, but its never-matching local
-// predicate still hides them until 030 merges server hits into the local page,
-// so `bcc:` alone shows no results in 029 (a known, recorded limitation).
+// cached, so its SQL predicate matches nothing on its own.
+//
+// SQLWithHits combines that predicate with the rows the server matched, which is
+// how a body-only word or `bcc:` shows results. CacheCanAnswer says when no
+// server pass is needed at all.
 //
 // # Decisions the spec leaves open
 //

@@ -23,17 +23,13 @@ import (
 // uncached by the caller, never a 500. bodies.text is untouched by
 // PutRawMessage, so 029's body-text work is not clobbered by a later open.
 //
-// bodies.text has three states, and 029's pass depends on the difference: NULL
-// means "this body has never been searched for text" (a header-only sync row,
-// or a row an open cached raw bytes for), the empty string means "searched and
-// there is no text part" (MarkSearchChecked), and any other value is the
-// extracted text the local FTS query matches. PutRawMessage/PutTextBody
-// therefore insert NULL, not the empty string, so opening a message never makes
-// it look already searched and hides it from search for good.
+// bodies.text NULL means no text was extracted, and search relies on that: a
+// negated word only matches a row whose text the index holds.
+// PutRawMessage/PutTextBody therefore insert NULL, not the empty string.
 
 // Body-state values recorded in messages.body_state. "none" is the ingest
 // default (spec'd by the schema); "full" means a complete raw message is cached
-// (SPEC §9.4); "text" marks a text-only body stored by the search path (029).
+// (SPEC §9.4); "text" marks a text-only body (PutTextBody).
 const (
 	BodyStateNone = "none"
 	BodyStateText = "text"

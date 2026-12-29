@@ -394,27 +394,43 @@ func scanActionMessage(s interface{ Scan(...any) error }) (ActionMessage, error)
 
 // RowIDsByUIDs maps each UID in folderID to its cache row id. UIDs with no row
 // are omitted. It is the executor's way to translate a planned op's UIDs into
-// the rows its cache write targets.
+// the rows its cache write targets, and a search's way to match a server
+// answer, so it is one query however many UIDs there are.
 func (c *Cache) RowIDsByUIDs(ctx context.Context, folderID int64, uids []uint32) (map[uint32]int64, error) {
 	out := make(map[uint32]int64, len(uids))
 	if len(uids) == 0 {
 		return out, nil
 	}
 
-	for _, uid := range uids {
-		var id int64
+	list, err := json.Marshal(uids)
+	if err != nil {
+		return nil, fmt.Errorf("store: row ids for uids: %w", err)
+	}
 
-		err := c.db.QueryRowContext(ctx,
-			`SELECT id FROM messages WHERE folder_id = ? AND uid = ?`, folderID, uid).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
+	rows, err := c.db.QueryContext(ctx, `
+		SELECT uid, id FROM messages
+		WHERE folder_id = ? AND uid IN (SELECT value FROM json_each(?))`, folderID, string(list))
+	if err != nil {
+		return nil, fmt.Errorf("store: row ids for uids: %w", err)
+	}
 
-		if err != nil {
-			return nil, fmt.Errorf("store: row id for uid: %w", err)
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var (
+			uid uint32
+			id  int64
+		)
+
+		if err := rows.Scan(&uid, &id); err != nil {
+			return nil, fmt.Errorf("store: scan row id: %w", err)
 		}
 
 		out[uid] = id
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: row ids for uids: %w", err)
 	}
 
 	return out, nil

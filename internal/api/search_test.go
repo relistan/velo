@@ -62,8 +62,8 @@ func buildSearchInbox(t *testing.T, c *store.Cache) struct{} {
 		t.Fatalf("IngestMessage: %v", err)
 	}
 
-	if err := c.PutSearchText(context.Background(), id, "a quokka in the garden", "quokka"); err != nil {
-		t.Fatalf("PutSearchText: %v", err)
+	if err := c.PutBody(context.Background(), id, store.Body{Text: "a quokka in the garden"}); err != nil {
+		t.Fatalf("PutBody: %v", err)
 	}
 
 	return struct{}{}
@@ -579,8 +579,8 @@ func TestSearchViewLabelJunkShowsRows(t *testing.T) {
 				t.Fatalf("IngestMessage(junk): %v", err)
 			}
 
-			if err := c.PutSearchText(context.Background(), junkID, "a quokka in the bin", "quokka"); err != nil {
-				t.Fatalf("PutSearchText: %v", err)
+			if err := c.PutBody(context.Background(), junkID, store.Body{Text: "a quokka in the bin"}); err != nil {
+				t.Fatalf("PutBody: %v", err)
 			}
 
 			return struct{}{}
@@ -653,8 +653,8 @@ func TestSearchViewJunkRowIsOpenableAndActionable(t *testing.T) {
 				t.Fatalf("IngestMessage(junk): %v", err)
 			}
 
-			if err := c.PutSearchText(context.Background(), junkID, "a quokka in the bin", "quokka"); err != nil {
-				t.Fatalf("PutSearchText: %v", err)
+			if err := c.PutBody(context.Background(), junkID, store.Body{Text: "a quokka in the bin"}); err != nil {
+				t.Fatalf("PutBody: %v", err)
 			}
 
 			return struct{}{}

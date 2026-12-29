@@ -43,12 +43,12 @@ func TestSearchViewMatchesOperatorClasses(t *testing.T) {
 	junkID, _ := seedViewMessage(t, c, junk, 1, "spam@test", "Cheap watches", spamSender, 2, nil)
 
 	// Body text for the FTS text terms.
-	if err := c.PutSearchText(ctx, invoiceID, "please pay the invoice total", "please pay"); err != nil {
-		t.Fatalf("PutSearchText: %v", err)
+	if err := c.PutBody(ctx, invoiceID, Body{Text: "please pay the invoice total"}); err != nil {
+		t.Fatalf("PutBody: %v", err)
 	}
 
-	if err := c.PutSearchText(ctx, newsID, "the weekly digest of events", "the weekly"); err != nil {
-		t.Fatalf("PutSearchText: %v", err)
+	if err := c.PutBody(ctx, newsID, Body{Text: "the weekly digest of events"}); err != nil {
+		t.Fatalf("PutBody: %v", err)
 	}
 
 	if err := c.PutPart(ctx, Part{
@@ -238,18 +238,18 @@ func TestSearchViewFTSSubqueryCountsEachConversationOnce(t *testing.T) {
 			t.Fatalf("IngestMessage(thread reply %d): %v", i, err)
 		}
 
-		if err := c.PutSearchText(ctx, id, "the quokka report", "quokka"); err != nil {
-			t.Fatalf("PutSearchText(reply %d): %v", i, err)
+		if err := c.PutBody(ctx, id, Body{Text: "the quokka report"}); err != nil {
+			t.Fatalf("PutBody(reply %d): %v", i, err)
 		}
 	}
 
-	if err := c.PutSearchText(ctx, firstID, "the quokka report", "quokka"); err != nil {
-		t.Fatalf("PutSearchText(first): %v", err)
+	if err := c.PutBody(ctx, firstID, Body{Text: "the quokka report"}); err != nil {
+		t.Fatalf("PutBody(first): %v", err)
 	}
 
 	otherID, _ := seedViewMessage(t, c, inbox, 9, "thread-b@test", "Wombat plans", "[REDACTED_EMAIL]", 2, nil)
-	if err := c.PutSearchText(ctx, otherID, "the wombat report", "wombat"); err != nil {
-		t.Fatalf("PutSearchText(other): %v", err)
+	if err := c.PutBody(ctx, otherID, Body{Text: "the wombat report"}); err != nil {
+		t.Fatalf("PutBody(other): %v", err)
 	}
 
 	// The exact predicate internal/search emits for a bare text term.
@@ -354,121 +354,6 @@ func TestSearchViewExcludesPendingRows(t *testing.T) {
 
 	if page.Total != 0 {
 		t.Errorf("total = %d, want 0 (pending row hidden)", page.Total)
-	}
-}
-
-// TestPutSearchTextKeepsRawAndFullBody proves a text write never erases a cached
-// raw message or downgrades body_state full, and that the stored text makes the
-// message match a text query (plan §3, §5).
-func TestPutSearchTextKeepsRawAndFullBody(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	c := openTestCache(t)
-
-	inbox := seedIngestFolder(t, c, "INBOX", RoleInbox)
-	id, _ := seedViewMessage(t, c, inbox, 1, "cache@test", "Cached", "[REDACTED_EMAIL]", 1, nil)
-
-	raw := []byte("Subject: Cached\r\n\r\nraw body bytes")
-	if err := c.PutRawMessage(ctx, id, raw); err != nil {
-		t.Fatalf("PutRawMessage: %v", err)
-	}
-
-	if err := c.PutSearchText(ctx, id, "quokka sighting", "quokka"); err != nil {
-		t.Fatalf("PutSearchText: %v", err)
-	}
-
-	got, ok, err := c.RawMessage(ctx, id)
-	if err != nil || !ok {
-		t.Fatalf("RawMessage = %q/%v/%v, want the cached raw message", got, ok, err)
-	}
-
-	if string(got) != string(raw) {
-		t.Errorf("raw message = %q, want it preserved", got)
-	}
-
-	m, err := c.Message(ctx, id)
-	if err != nil {
-		t.Fatalf("Message: %v", err)
-	}
-
-	if m.BodyState != BodyStateFull {
-		t.Errorf("body_state = %q, want full (not downgraded)", m.BodyState)
-	}
-
-	if m.Snippet != "quokka" {
-		t.Errorf("snippet = %q, want quokka", m.Snippet)
-	}
-
-	// The text is now in the FTS index.
-	n, err := c.FTSCount(ctx, "quokka")
-	if err != nil {
-		t.Fatalf("FTSCount: %v", err)
-	}
-
-	if n != 1 {
-		t.Errorf("fts matches = %d, want 1", n)
-	}
-
-	// A text-only message is marked text.
-	id2, _ := seedViewMessage(t, c, inbox, 2, "textonly@test", "Text only", "[REDACTED_EMAIL]", 1, nil)
-
-	if err := c.PutSearchText(ctx, id2, "wombat", "wombat"); err != nil {
-		t.Fatalf("PutSearchText(text): %v", err)
-	}
-
-	m2, err := c.Message(ctx, id2)
-	if err != nil {
-		t.Fatalf("Message: %v", err)
-	}
-
-	if m2.BodyState != BodyStateText {
-		t.Errorf("body_state = %q, want text", m2.BodyState)
-	}
-}
-
-// TestPutSearchTextUnknownMessage proves an unknown row is ErrNotFound.
-func TestPutSearchTextUnknownMessage(t *testing.T) {
-	t.Parallel()
-
-	c := openTestCache(t)
-
-	if err := c.PutSearchText(context.Background(), 9999, "x", "x"); err == nil {
-		t.Fatal("PutSearchText(unknown) = nil, want ErrNotFound")
-	}
-}
-
-// TestCachedUIDSet proves the cached-UID set matches the folder's rows only.
-func TestCachedUIDSet(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	c := openTestCache(t)
-
-	inbox := seedIngestFolder(t, c, "INBOX", RoleInbox)
-	sent := seedIngestFolder(t, c, "Sent", RoleSent)
-
-	seedViewMessage(t, c, inbox, 3, "a@test", "A", "[REDACTED_EMAIL]", 1, nil)
-	seedViewMessage(t, c, inbox, 9, "b@test", "B", "[REDACTED_EMAIL]", 1, nil)
-	seedViewMessage(t, c, sent, 4, "c@test", "C", "[REDACTED_EMAIL]", 1, nil)
-
-	set, err := c.CachedUIDSet(ctx, inbox.ID)
-	if err != nil {
-		t.Fatalf("CachedUIDSet: %v", err)
-	}
-
-	if len(set) != 2 {
-		t.Fatalf("set = %v, want two UIDs", set)
-	}
-
-	for _, uid := range []uint32{3, 9} {
-		if _, ok := set[uid]; !ok {
-			t.Errorf("uid %d missing from %v", uid, set)
-		}
-	}
-
-	if _, ok := set[4]; ok {
-		t.Errorf("Sent uid 4 leaked into the INBOX set")
 	}
 }
 
@@ -655,8 +540,8 @@ func TestSearchViewLabelJunkShowsRows(t *testing.T) {
 	seedViewMessage(t, c, inbox, 1, "inbox@test", "Kept", "[REDACTED_EMAIL]", 2, nil)
 	junkID, _ := seedViewMessage(t, c, junk, 1, "spam@test", "Quokka spam", "[REDACTED_EMAIL]", 1, nil)
 
-	if err := c.PutSearchText(ctx, junkID, "quokka body", "quokka"); err != nil {
-		t.Fatalf("PutSearchText: %v", err)
+	if err := c.PutBody(ctx, junkID, Body{Text: "quokka body"}); err != nil {
+		t.Fatalf("PutBody: %v", err)
 	}
 
 	// The compiled predicate narrows to the Junk folder by name, matching what
@@ -698,164 +583,6 @@ func TestSearchViewLabelJunkShowsRows(t *testing.T) {
 
 	if withLift.Items[0].Subject != "Quokka spam" {
 		t.Errorf("row subject = %q, want Quokka spam", withLift.Items[0].Subject)
-	}
-}
-
-// TestCachedMissingTextListsUnsearchedRows proves the pass's "cached but no
-// searchable text" lookup lists both ways a cached row can still be unsearchable
-// (029 review B3/B6): a row sync cached as a header only, and a row an open
-// cached raw bytes for without extracting text. A row whose bodies text is set —
-// by PutSearchText or by MarkSearchChecked's empty marker — drops out, so a
-// processed hit is not retried forever; EvictBodies (which deletes the bodies
-// row) puts a row back in reach, so an evicted body is re-searched later.
-func TestCachedMissingTextListsUnsearchedRows(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	c := openTestCache(t)
-
-	inbox := seedIngestFolder(t, c, "INBOX", RoleInbox)
-	sent := seedIngestFolder(t, c, "Sent", RoleSent)
-
-	headerOnlyID, _ := seedViewMessage(t, c, inbox, 1, "h@test", "Header only", "[REDACTED_EMAIL]", 1, nil)
-	cachedTextID, _ := seedViewMessage(t, c, inbox, 2, "t@test", "Cached text", "[REDACTED_EMAIL]", 1, nil)
-	checkedID, _ := seedViewMessage(t, c, inbox, 3, "c@test", "Checked", "[REDACTED_EMAIL]", 1, nil)
-	openedID, _ := seedViewMessage(t, c, inbox, 4, "o@test", "Opened", "[REDACTED_EMAIL]", 1, nil)
-
-	if _, err := seedViewMessage2(ctx, t, c, sent, 5, "s@test", "Sent header only"); err != nil {
-		t.Fatalf("seed sent: %v", err)
-	}
-
-	if err := c.PutSearchText(ctx, cachedTextID, "already searchable", "already"); err != nil {
-		t.Fatalf("PutSearchText: %v", err)
-	}
-
-	if err := c.MarkSearchChecked(ctx, checkedID); err != nil {
-		t.Fatalf("MarkSearchChecked: %v", err)
-	}
-
-	// The open path: raw bytes cached, body_state full, no extracted text. This
-	// is the row a user creates themselves by opening a message (B6).
-	if err := c.PutRawMessage(ctx, openedID, []byte("Subject: Opened\r\n\r\nbody")); err != nil {
-		t.Fatalf("PutRawMessage: %v", err)
-	}
-
-	opened, err := c.Message(ctx, openedID)
-	if err != nil {
-		t.Fatalf("Message: %v", err)
-	}
-
-	if opened.BodyState != BodyStateFull {
-		t.Fatalf("opened body_state = %q, want full", opened.BodyState)
-	}
-
-	got, err := c.CachedMissingText(ctx, inbox.ID)
-	if err != nil {
-		t.Fatalf("CachedMissingText: %v", err)
-	}
-
-	if len(got) != 2 {
-		t.Fatalf("missing = %v, want the header-only and the opened row", got)
-	}
-
-	if rowID, ok := got[1]; !ok || rowID != headerOnlyID {
-		t.Errorf("missing[uid 1] = %d/%v, want row %d", rowID, ok, headerOnlyID)
-	}
-
-	if rowID, ok := got[4]; !ok || rowID != openedID {
-		t.Errorf("missing[uid 4] = %d/%v, want the opened row %d (B6)", rowID, ok, openedID)
-	}
-
-	if _, ok := got[2]; ok {
-		t.Error("a row with a text body must not be listed as missing text")
-	}
-
-	if _, ok := got[3]; ok {
-		t.Error("a row marked checked must not be re-listed as missing text")
-	}
-
-	// The Sent folder's header-only row is that folder's, not INBOX's.
-	sentMissing, err := c.CachedMissingText(ctx, sent.ID)
-	if err != nil {
-		t.Fatalf("CachedMissingText(sent): %v", err)
-	}
-
-	if len(sentMissing) != 1 {
-		t.Errorf("sent missing = %v, want its own header-only row", sentMissing)
-	}
-
-	// An evicted body takes the text with it, so the row becomes a target again
-	// and a later pass can restore its searchable text.
-	if _, err := c.EvictBodies(ctx, 0); err != nil {
-		t.Fatalf("EvictBodies: %v", err)
-	}
-
-	afterEvict, err := c.CachedMissingText(ctx, inbox.ID)
-	if err != nil {
-		t.Fatalf("CachedMissingText after evict: %v", err)
-	}
-
-	for _, uid := range []uint32{1, 2, 3, 4} {
-		if _, ok := afterEvict[uid]; !ok {
-			t.Errorf("uid %d not a target after evicting every body (%v)", uid, afterEvict)
-		}
-	}
-}
-
-// seedViewMessage2 is seedViewMessage without a flag set, for a folder other than
-// the test's convenience inbox.
-func seedViewMessage2(
-	ctx context.Context, t *testing.T, c *Cache, folder CachedFolder, uid uint32, messageID, subject string,
-) (int64, error) {
-	t.Helper()
-
-	id, _, err := c.IngestMessage(ctx, IngestMessage{
-		Message: CachedMessage{
-			FolderID: folder.ID, UID: uid, MessageID: messageID, Subject: subject,
-			FromName: "Sender", FromAddr: "[REDACTED_EMAIL]",
-			InternalDate: testNow(), Date: testNow(), BodyState: "none",
-		},
-		Thread: Thread{Key: "key-" + messageID, SubjectNorm: subject},
-		New:    true,
-		Now:    testNow(),
-	})
-
-	return id, err
-}
-
-// TestMarkSearchCheckedLeavesBodyState proves marking a text-less hit checked
-// writes no demotion: a full body stays full and keeps its raw message, and a
-// header-only row is not left re-listed as missing text (029 review B4).
-func TestMarkSearchCheckedLeavesBodyState(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	c := openTestCache(t)
-
-	inbox := seedIngestFolder(t, c, "INBOX", RoleInbox)
-	id, _ := seedViewMessage(t, c, inbox, 1, "full@test", "Full", "[REDACTED_EMAIL]", 1, nil)
-
-	raw := []byte("Subject: Full\r\n\r\nraw body")
-	if err := c.PutRawMessage(ctx, id, raw); err != nil {
-		t.Fatalf("PutRawMessage: %v", err)
-	}
-
-	if err := c.MarkSearchChecked(ctx, id); err != nil {
-		t.Fatalf("MarkSearchChecked: %v", err)
-	}
-
-	m, err := c.Message(ctx, id)
-	if err != nil {
-		t.Fatalf("Message: %v", err)
-	}
-
-	if m.BodyState != BodyStateFull {
-		t.Errorf("body_state = %q, want full (not downgraded)", m.BodyState)
-	}
-
-	got, ok, err := c.RawMessage(ctx, id)
-	if err != nil || !ok || string(got) != string(raw) {
-		t.Errorf("raw message = %q/%v/%v, want it preserved", got, ok, err)
 	}
 }
 
