@@ -64,7 +64,7 @@ test-go:
 test-web:
 	@if [ -f web/package.json ]; then \
 		if [ ! -d web/node_modules ]; then \
-			( cd web && $(NPM) ci ); \
+			( cd web && $(NPM) ci ) || exit 1; \
 		fi; \
 		marker=$$(mktemp "$${TMPDIR:-/tmp}/velo-web-budget.XXXXXX") || exit 1; \
 		trap 'rm -f "$$marker"' EXIT; \
@@ -164,10 +164,13 @@ lint:
 	$(GO) tool golangci-lint run --build-tags integration,interop,perf ./...
 	@if [ -f web/package.json ]; then \
 		if [ ! -d web/node_modules ]; then \
-			( cd web && $(NPM) ci ); \
+			( cd web && $(NPM) ci ) || exit 1; \
 		fi; \
-		cd web && $(NPM) run lint && npx tsc --noEmit && npx vite build; \
+		cd web || exit 1; \
+		rc=0; \
+		{ $(NPM) run lint && npx tsc --noEmit && npx vite build; } || rc=$$?; \
 		touch dist/.gitkeep; \
+		exit $$rc; \
 	else \
 		echo "make lint: skipped web lint, web/package.json does not exist yet" >&2; \
 	fi
@@ -180,8 +183,11 @@ fmt:
 ## web builds the SPA, or skips until it exists.
 web:
 	@if [ -f web/package.json ]; then \
-		cd web && $(NPM) ci && npx vite build; \
+		cd web || exit 1; \
+		rc=0; \
+		{ $(NPM) ci && npx vite build; } || rc=$$?; \
 		touch dist/.gitkeep; \
+		exit $$rc; \
 	else \
 		echo "make web: skipped, web/package.json does not exist yet" >&2; \
 	fi
