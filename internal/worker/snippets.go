@@ -23,7 +23,7 @@ const (
 	// usual for HTML mail that opens with a large style block.
 	snippetRetryBytes = 32 << 10
 	// snippetChunk bounds one step, so user jobs run between steps.
-	snippetChunk      = 50
+	snippetChunk      = 10
 	snippetMaxPending = 200
 )
 
@@ -37,6 +37,10 @@ type blankKey struct {
 
 // queueSnippets puts ids ahead of those already waiting.
 func (w *worker) queueSnippets(ids []int64) {
+	if len(w.snippetPending) == 0 {
+		w.snippetFailures = snippetFailureBudget
+	}
+
 	merged := make([]int64, 0, len(ids)+len(w.snippetPending))
 	seen := make(map[int64]struct{}, cap(merged))
 
@@ -91,8 +95,9 @@ func (w *worker) takeSnippetChunk() (store.CachedFolder, []store.CachedMessage) 
 	return folder, chunk
 }
 
-// snippetFailureBudget is enough to isolate two bad messages in a full chunk.
-const snippetFailureBudget = 12
+// snippetFailureBudget bounds the reconnects spent halving around unreadable
+// structures, per queued page. It is enough to isolate two bad messages in 50.
+const snippetFailureBudget = 13
 
 // runNextSnippets fills one folder's chunk of waiting snippets. It reports
 // whether there was anything waiting. A failure drops the queue: the next list
@@ -124,15 +129,18 @@ func (w *worker) runNextSnippets() bool {
 	}
 
 	if len(remote) > 0 {
-		failures := snippetFailureBudget
-		if err := w.fetchRemoteSnippets(w.ctx, folder, remote, found, &failures); err != nil {
+		if err := w.fetchRemoteSnippets(w.ctx, folder, remote, found, &w.snippetFailures); err != nil {
 			w.log.Warn("worker: snippet fetch failed", "user_hash", w.hash, "error", err)
 			w.snippetPending = nil
 		}
 	}
 
 	w.saveSnippets(w.ctx, folder.ID, found)
-	w.publishSnippets()
+
+	// Once for the whole queue, so the browser refetches its list once.
+	if len(w.snippetPending) == 0 {
+		w.publishSnippets()
+	}
 
 	return true
 }
@@ -143,14 +151,6 @@ func (w *worker) runNextSnippets() bool {
 func (w *worker) fetchRemoteSnippets(
 	ctx context.Context, folder store.CachedFolder, uids []imapc.UID, found map[uint32]string, failures *int,
 ) error {
-	if *failures <= 0 {
-		for _, uid := range uids {
-			w.markBlank(folder, uint32(uid))
-		}
-
-		return nil
-	}
-
 	err := w.withForeground(ctx, func(sess imapc.Session) error {
 		sel, err := sess.Select(ctx, folder.Name, nil)
 		if err != nil {
@@ -186,13 +186,17 @@ func (w *worker) fetchRemoteSnippets(
 	case errors.Is(err, imapc.ErrMalformedResponse):
 		// One unparseable BODYSTRUCTURE spoils the whole response (velo-4og), so
 		// halve until the message that causes it is alone.
-		*failures--
-
-		if len(uids) == 1 {
-			w.markBlank(folder, uint32(uids[0]))
+		// With the budget spent, give up on this chunk; readable ones still
+		// cost a single fetch each.
+		if len(uids) == 1 || *failures <= 0 {
+			for _, uid := range uids {
+				w.markBlank(folder, uint32(uid))
+			}
 
 			return nil
 		}
+
+		*failures--
 
 		half := len(uids) / 2
 		if err := w.fetchRemoteSnippets(ctx, folder, uids[:half], found, failures); err != nil {

@@ -127,9 +127,10 @@ type worker struct {
 	// snippetPending holds the messages list pages want snippets for,
 	// blankSnippets those found to have no text, and snippetChanges the saved
 	// snippets not yet announced (snippets.go). Loop goroutine only.
-	snippetPending []int64
-	blankSnippets  map[blankKey]struct{}
-	snippetChanges *passTracker
+	snippetPending  []int64
+	snippetFailures int
+	blankSnippets   map[blankKey]struct{}
+	snippetChanges  *passTracker
 	// bodyHorizon is the newest internal date the body cap has evicted
 	// (bodylimit.go). It is written only on the loop goroutine.
 	bodyHorizon time.Time
