@@ -470,6 +470,8 @@ func newAPITestServerSeeded(
 		Accounts: accounts,
 		Workers:  workers,
 		Rand:     rnd,
+
+		BodyDiskBytes: 512 << 20,
 	})
 
 	return h, c

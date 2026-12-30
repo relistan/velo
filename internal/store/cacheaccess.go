@@ -428,6 +428,8 @@ func (c *Cache) PutBody(ctx context.Context, messageRowID int64, body Body) erro
 		return fmt.Errorf("store: put body: %w", err)
 	}
 
+	c.noteBodyWrite(len(body.Text) + len(body.Mime))
+
 	c.log.Info("store: cache body saved", "user_hash", c.hash.prefix())
 
 	return nil
@@ -463,81 +465,6 @@ func (c *Cache) DeleteBody(ctx context.Context, messageRowID int64) error {
 	}
 
 	return nil
-}
-
-// EvictBodies deletes cached bodies oldest-first until their combined text and
-// raw MIME size is at most maxBytes. "Oldest" is the owning message's
-// internal_date, tie-broken by rowid; headers, threads and parts are never
-// touched (SPEC §9.2, "metadata outranks bytes"). It returns how many bodies
-// were evicted. A non-positive maxBytes evicts every body.
-func (c *Cache) EvictBodies(ctx context.Context, maxBytes int64) (int, error) {
-	rows, err := c.db.QueryContext(ctx, `
-		SELECT b.message_rowid,
-		       COALESCE(length(CAST(b.text AS BLOB)), 0) + COALESCE(length(b.mime), 0) AS sz
-		FROM bodies b
-		JOIN messages m ON m.id = b.message_rowid
-		ORDER BY m.internal_date ASC, b.message_rowid ASC`)
-	if err != nil {
-		return 0, fmt.Errorf("store: list bodies for eviction: %w", err)
-	}
-
-	type candidate struct {
-		rowid int64
-		size  int64
-	}
-
-	var (
-		candidates []candidate
-		total      int64
-	)
-
-	for rows.Next() {
-		var cand candidate
-		if err := rows.Scan(&cand.rowid, &cand.size); err != nil {
-			_ = rows.Close()
-
-			return 0, fmt.Errorf("store: scan body size: %w", err)
-		}
-
-		candidates = append(candidates, cand)
-		total += cand.size
-	}
-
-	if err := rows.Close(); err != nil {
-		return 0, fmt.Errorf("store: list bodies for eviction: %w", err)
-	}
-
-	var evicted int
-
-	tx, err := c.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("store: begin eviction: %w", err)
-	}
-
-	defer func() { _ = tx.Rollback() }()
-
-	for _, cand := range candidates {
-		if total <= maxBytes {
-			break
-		}
-
-		if _, err := tx.ExecContext(ctx, `DELETE FROM bodies WHERE message_rowid = ?`, cand.rowid); err != nil {
-			return 0, fmt.Errorf("store: evict body: %w", err)
-		}
-
-		total -= cand.size
-		evicted++
-	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("store: commit eviction: %w", err)
-	}
-
-	if evicted > 0 {
-		c.log.Info("store: cache bodies evicted", "user_hash", c.hash.prefix(), "count", evicted)
-	}
-
-	return evicted, nil
 }
 
 // PutPart stores or replaces one message part listing.

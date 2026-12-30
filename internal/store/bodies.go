@@ -75,6 +75,8 @@ func (c *Cache) PutRawMessage(ctx context.Context, messageRowID int64, raw []byt
 		return fmt.Errorf("store: put raw message: %w", err)
 	}
 
+	c.noteBodyWrite(len(deflated))
+
 	c.log.Info("store: cache raw message saved", "user_hash", c.hash.prefix())
 
 	return nil
@@ -146,6 +148,8 @@ func (c *Cache) PutTextBody(ctx context.Context, messageRowID int64, raw []byte)
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: put text body: %w", err)
 	}
+
+	c.noteBodyWrite(len(deflated))
 
 	c.log.Info("store: cache text body saved", "user_hash", c.hash.prefix())
 

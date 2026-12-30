@@ -119,6 +119,9 @@ type worker struct {
 	// goroutine.
 	prefetch     *prefetchQueue
 	prefetchWake chan struct{}
+	// bodyHorizon is the newest internal date the body cap has evicted
+	// (bodylimit.go). It is written only on the loop goroutine.
+	bodyHorizon time.Time
 
 	// parkCh is closed while the loop is parked in wait() and replaced with an
 	// open channel when it wakes, guarded by parkMu. A test waits on it to know
@@ -517,6 +520,8 @@ func (w *worker) drainJobs() bool {
 		select {
 		case j := <-w.jobs:
 			j.result <- w.executeJob(w.ctx, j)
+			// After the reply, so no reader waits for an eviction.
+			w.holdBodyCapAfter(j)
 			drained = true
 		default:
 			return drained
@@ -681,6 +686,9 @@ func (w *worker) notify(err error) {
 // success, imapc.ErrAuthFailed for a credential refusal (§5.5), and any other
 // error as retryable (transport or a server NO, plan-review note 1).
 func (w *worker) syncOnce(ctx context.Context, pool *imapc.Pool) error {
+	// Before connecting: the limits hold whether or not the server answers.
+	w.trimBodies(ctx)
+
 	// The first dial or a redial has no deadline of its own, so bound it: a dead
 	// server must not pin the loop while user work waits in the queue.
 	acquireCtx, cancelAcquire := boundedContext(ctx, w.cfg.Clock, syncRecoveryBudget)

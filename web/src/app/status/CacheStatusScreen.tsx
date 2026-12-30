@@ -47,6 +47,8 @@ export function CacheStatusScreen({ store, api, locale, timeZone }: CacheStatusS
   const count = (n: number): string => formatCount(n, locale);
   const coverage = (cached: number, total: number): string =>
     strings.status.coverage.replace("{cached}", count(cached)).replace("{total}", count(total));
+  const usage = (used: number, limit: number): string =>
+    strings.status.bodyUsage.replace("{used}", attachmentSize(used)).replace("{limit}", attachmentSize(limit));
   const date = (iso: string): string => formatFullDate(iso, { locale, timeZone });
 
   return (
@@ -78,7 +80,7 @@ export function CacheStatusScreen({ store, api, locale, timeZone }: CacheStatusS
               <Tile label={strings.status.contacts} value={count(status.contacts)} />
               <Tile label={strings.status.mailBytes} value={attachmentSize(status.mailBytes)} />
               <Tile label={strings.status.bodies} value={count(status.bodies)} />
-              <Tile label={strings.status.bodyBytes} value={attachmentSize(status.bodyBytes)} />
+              <Tile label={strings.status.bodyBytes} value={usage(status.bodyBytes, status.bodyLimitBytes)} />
               <Tile label={strings.status.attachments} value={count(status.attachments)} />
               <Tile label={strings.status.attachmentBytes} value={attachmentSize(status.attachmentBytes)} />
               <Tile label={strings.status.diskBytes} value={attachmentSize(status.diskBytes)} />

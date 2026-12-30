@@ -101,6 +101,10 @@ and is never sent twice.
   any active draft are swept after 24 hours.
 - **Body retention (`limits.body_days`, `limits.body_disk_mb`):** headers,
   threads, and attachment metadata are kept for the full synced mailbox, while
-  cached message bodies and raw `.eml` payloads are bounded to `body_days`
-  (default `90`) and `body_disk_mb` (default `512`), evicting oldest bodies
-  first. Older mail remains searchable via transparent IMAP search merging.
+  cached message bodies and raw `.eml` payloads are bounded per user. Bodies of
+  mail older than `body_days` (default `90`) are removed at each sync. Crossing
+  `body_disk_mb` (default `512`) evicts the oldest bodies until nine tenths of
+  the cap remain. Evicted mail still opens and is still searchable, both from
+  the mail server. Freed space is reused inside `cache.db`; the file does not
+  shrink. The `body_disk_mb` cap does not count headers or the search index, so
+  size the disk for more than the cap.

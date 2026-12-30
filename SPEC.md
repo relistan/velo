@@ -181,8 +181,8 @@ draft_autosave_mb   = 1                    # above this, autosave skips attachme
 session_days        = 30                   # "stay signed in" lifetime, sliding
 session_idle_hours  = 12                   # browser-session lifetime, sliding
 cache_idle_days     = 30                   # cache deleted after this long unused
-body_days           = 90                   # bodies fetched for search within this window
-body_disk_mb        = 512                  # cap on cached bodies and raw messages
+body_days           = 90                   # older bodies are not prefetched or kept (§9.2)
+body_disk_mb        = 512                  # per-user cap on cached bodies and raw messages
 image_redirect_hops = 2                    # extra image redirects followed; 0 disables them
 
 [tls_trust]
@@ -766,12 +766,22 @@ anyway and headers are re-indexed from source rows on rebuild.
 **Metadata outranks bytes.** Headers, envelopes, threading data and
 parts listings are small and are never evicted while a folder is synced,
 so lists, folder chips and search-by-header stay fast on a wholly backfilled
-mailbox regardless of `body_days`. Only `bodies` (text and raw MIME)
-and, already today, attachment bytes are bounded by `body_days` and
-`body_disk_mb`: the worker fetches the newest bodies first, and evicts
-oldest-first to hold the cap. A message whose body has been evicted is
-fully functional — it is simply fetched from the server when opened,
-and its text terms are searched server-side (§11.2).
+mailbox regardless of `body_days`. Only `bodies` (text and raw MIME) is
+bounded, by age and by size; attachment bytes downloaded on their own are
+never stored. A message whose body has been evicted is fully functional —
+it is simply fetched from the server when opened, and its text terms are
+searched server-side (§11.2).
+
+- **`body_disk_mb`** caps each user's stored text and raw MIME, as stored
+  (compressed). The write that crosses it evicts oldest-first (by
+  `internal_date`) until nine tenths remain, sparing the message being
+  opened. It counts body bytes only, not the rest of `cache.db`; SQLite
+  reuses the freed pages rather than shrinking the file.
+- **`body_days`**: bodies of older messages are not prefetched, and each
+  sync pass removes any that are cached.
+
+Neither limit delays or refuses an open: the reply to the body fetch carries
+the message, whether or not the cache goes on to keep it.
 
 Schema changes do not migrate: a cache with an old schema version is
 deleted and rebuilt, because the cache is disposable (P1, P8). `velo.db`
@@ -800,10 +810,10 @@ On worker start, and then on every trigger, the worker syncs folders:
    `addresses`.
 5. **Backfill.** Older messages are fetched the same way, newest first,
    on the background connection, until every folder is complete.
-6. **Bodies.** For messages within `body_days`, the text parts are
-   fetched in the background for search and snippets, newest first, and
-   only while the total stays under `body_disk_mb`; above it, the oldest
-   bodies are evicted. Metadata is never subject to either limit.
+6. **Bodies.** Each pass starts by applying `body_days` and `body_disk_mb`
+   (§9.2). It downloads no bodies: they are cached only by opening a
+   message or by the list-page prefetch (§9.4), and search asks the server
+   about the rest (§11.2).
 
 Order matters for first sign-in: the newest 50 Inbox headers and their
 snippets are fetched before anything else, so the inbox appears within
@@ -831,6 +841,10 @@ retries the folder it died in, and a restarted worker does one full pass.
 
 - A list page whose rows lack snippets triggers a foreground fetch of the
   first 2 KiB of each first text part.
+- A list page also prefetches up to its first 25 uncached messages. It
+  skips mail older than `body_days`, and mail no newer than what
+  `body_disk_mb` has already evicted since the worker started, so a full
+  cache does not fetch the same messages over and over.
 - Opening a message fetches the full message if it is not cached, stores
   it (up to 2 MiB raw, deflated), and parses it. Larger messages store
   only text parts; their attachments are streamed from the server on
@@ -1246,7 +1260,7 @@ Each message body is shown in an `iframe` loaded from
 | `PUT /api/smtp_credentials` · `DELETE /api/smtp_credentials` | Set (`{username, password}`, either may be blank but not both; an omitted `password` keeps the saved one and changes only the username) or clear the separate SMTP username and password, for the session and for the user (§5.6) |
 | `POST /api/senders/{addr}/images` | Always display images from this sender |
 | `DELETE /api/senders/{addr}/images` | Stop always displaying images from this sender |
-| `GET /api/cache` | Cache status: cached messages against the server's counts at the last sync, overall and per folder, with conversation, contact, body, attachment and size totals |
+| `GET /api/cache` | Cache status: cached messages against the server's counts at the last sync, overall and per folder, with conversation, contact, body, attachment and size totals, and the `body_disk_mb` cap |
 | `DELETE /api/cache` | Clear Velo's copy of my mail (§9.5) |
 | `GET /api/img?u=&s=` | Image proxy (§13.3) |
 | `GET /api/events` | Event stream (§14.3) |

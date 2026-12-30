@@ -60,6 +60,10 @@ type Config struct {
 	// autosave whose built message would exceed it appends without attachments.
 	// Zero uses the 1 MiB default.
 	DraftAutosaveBytes int64
+	// BodyDays and BodyDiskBytes bound the cached bodies (SPEC §9.2); they come
+	// from limits.body_days and limits.body_disk_mb. Zero means no bound.
+	BodyDays      int
+	BodyDiskBytes int64
 	// OnAuthFailure is called once when a worker's credentials are refused
 	// (§5.5). cmd/velo uses it to delete the user's sessions. It runs on the
 	// worker goroutine and must not block.

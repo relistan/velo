@@ -44,8 +44,8 @@ draft_autosave_mb  = 1                    # above this, autosave skips attachmen
 session_days       = 30                   # "stay signed in" lifetime, sliding
 session_idle_hours = 12                   # browser-session lifetime, sliding
 cache_idle_days    = 30                   # cache deleted after this long unused
-body_days          = 90                   # bodies fetched for search within this window
-body_disk_mb       = 512                  # cap on cached bodies and raw messages
+body_days          = 90                   # older bodies are not prefetched or kept
+body_disk_mb       = 512                  # per-user cap on cached bodies and raw messages
 image_redirect_hops = 2                   # extra image redirects followed; 0 disables them
 
 [tls_trust]

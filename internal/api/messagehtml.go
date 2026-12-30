@@ -191,13 +191,9 @@ func (s *server) loadRawMessage(
 		}
 	}
 
-	if !s.fetchBody(w, r, user, authed, id) {
-		return nil, store.CachedMessage{}, false
-	}
-
-	// Re-open the read handle so the just-committed write is observed (WAL), so
-	// the first open never races the store write it just waited for (plan §3).
-	raw, ok := s.readRawAfterFetch(w, r, user, id)
+	// The reply's bytes, not the cache: the body cap may evict the stored copy
+	// before this goroutine could read it back.
+	raw, ok := s.fetchBody(w, r, user, authed, id)
 	if !ok {
 		return nil, store.CachedMessage{}, false
 	}
@@ -270,23 +266,10 @@ func (s *server) readRaw(w http.ResponseWriter, r *http.Request, user store.User
 	return c.RawMessage(r.Context(), id)
 }
 
-// readRawAfterFetch opens a fresh read handle and returns the raw message the
-// worker just stored, writing an error document when it is still missing.
-func (s *server) readRawAfterFetch(w http.ResponseWriter, r *http.Request, user store.User, id int64) ([]byte, bool) {
-	raw, ok, err := s.readRaw(w, r, user, id)
-	if err != nil || !ok {
-		s.writeHTMLDocument(w, r, errUnavailable())
-
-		return nil, false
-	}
-
-	return raw, true
-}
-
-// fetchBody submits an on-open body fetch job and maps its outcome.
+// fetchBody submits an on-open body fetch job, returning the fetched message.
 func (s *server) fetchBody(
 	w http.ResponseWriter, r *http.Request, user store.User, authed auth.Authenticated, id int64,
-) bool {
+) ([]byte, bool) {
 	j := worker.NewFetchBodyJob(id)
 
 	ensure := func(ctx context.Context) error {
@@ -298,7 +281,7 @@ func (s *server) fetchBody(
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			// The client went away: the store write still runs, but there is
 			// nobody to answer.
-			return false
+			return nil, false
 		}
 
 		// Any other submission failure (ErrNoWorker, an ensure error, …) still
@@ -306,16 +289,16 @@ func (s *server) fetchBody(
 		// 200 would hide the syncing state from the SPA.
 		s.writeHTMLDocument(w, r, workerErrorDoc(err))
 
-		return false
+		return nil, false
 	}
 
 	if res.Err != nil {
 		s.writeHTMLDocument(w, r, workerErrorDoc(res.Err))
 
-		return false
+		return nil, false
 	}
 
-	return true
+	return res.Bytes, true
 }
 
 // imagesAllowed applies the server-side image policy (plan §2.2): ?images=1

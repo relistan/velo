@@ -1,11 +1,6 @@
 package worker
 
-import (
-	"context"
-	"errors"
-
-	"velo/internal/store"
-)
+import "errors"
 
 // Prefetch bounds (velo-c25, velo-qin, velo-39k). One queue serves the visible
 // uncached messages of any list page: at most one page (25 messages) queued.
@@ -130,23 +125,12 @@ func (w *worker) queuePrefetch(ids []int64) {
 		w.prefetch = newPrefetchQueue(prefetchMaxPending)
 	}
 
-	w.prefetch.replace(ids, w.bodyAlreadyCached)
+	w.prefetch.replace(ids, w.skipPrefetch)
 
 	select {
 	case w.prefetchWake <- struct{}{}:
 	default:
 	}
-}
-
-// bodyAlreadyCached reports whether a message already has a stored body, so
-// prefetch skips it (velo-qin).
-func (w *worker) bodyAlreadyCached(id int64) bool {
-	msg, err := w.cache.Message(context.Background(), id)
-	if err != nil {
-		return true
-	}
-
-	return msg.BodyState == store.BodyStateFull || msg.BodyState == store.BodyStateText
 }
 
 // promotePrefetch moves an opened message to the front of the pending prefetch
@@ -172,11 +156,13 @@ func (w *worker) runNextPrefetch() bool {
 		return false
 	}
 
-	if w.bodyAlreadyCached(id) {
+	if w.skipPrefetch(id) {
 		return true
 	}
 
 	res := w.fetchBody(w.ctx, id)
+	w.holdBodyCap(w.ctx, 0)
+
 	if res.Err != nil &&
 		!errors.Is(res.Err, ErrMessageGone) &&
 		!errors.Is(res.Err, ErrMessageNotFound) &&

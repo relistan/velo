@@ -27,7 +27,8 @@ const maxRawMessageBytes = 2 << 20 // 2 MiB
 // classified into the closed sentinel set the API maps to an HTML error
 // document. The store write is finished even if the caller's request was
 // cancelled: runJob writes the reply, and nothing here reads the request
-// context's deadline beyond the IMAP call itself.
+// context's deadline beyond the IMAP call itself. The reply carries the message,
+// so the reader never depends on the body cap leaving it in the cache.
 func (w *worker) fetchBody(ctx context.Context, messageID int64) JobResult {
 	// Opening a message whose body is still queued promotes it ahead of older
 	// prefetch work (velo-39k).
@@ -59,7 +60,7 @@ func (w *worker) fetchBody(ctx context.Context, messageID int64) JobResult {
 			return JobResult{Err: fmt.Errorf("worker: store text body: %w", serr)}
 		}
 
-		return JobResult{}
+		return JobResult{Bytes: raw}
 	}
 
 	var raw []byte
@@ -110,14 +111,14 @@ func (w *worker) fetchBody(ctx context.Context, messageID int64) JobResult {
 			return JobResult{Err: fmt.Errorf("worker: store text body: %w", serr)}
 		}
 
-		return JobResult{}
+		return JobResult{Bytes: reduced}
 	}
 
 	if err := w.cache.PutRawMessage(ctx, messageID, raw); err != nil {
 		return JobResult{Err: fmt.Errorf("worker: store raw message: %w", err)}
 	}
 
-	return JobResult{}
+	return JobResult{Bytes: raw}
 }
 
 // fetchTextOnly fetches a message's header and non-attachment text parts and

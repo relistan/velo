@@ -38,6 +38,13 @@ type Cache struct {
 	// reading or inserting the map, never while a statement executes.
 	stmtsMu sync.Mutex
 	stmts   map[string]*sql.Stmt
+
+	// bodyBytes is an upper bound on the bytes cached bodies occupy, so a write
+	// that stays under body_disk_mb costs no scan. It is unknown until the first
+	// EvictBodies; deletes and overwrites leave it high until the next scan.
+	bodyMu    sync.Mutex
+	bodyBytes int64
+	bodyKnown bool
 }
 
 // OpenCache opens or creates a user's cache.db and returns a ready handle: the
