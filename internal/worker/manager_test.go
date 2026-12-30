@@ -6,8 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jonboulle/clockwork"
+
 	"velo/internal/imapc"
 	"velo/internal/store"
+	"velo/internal/testsupport"
 )
 
 // TestManagerStartsOneWorker proves two Ensures for a user coalesce to one
@@ -393,6 +396,103 @@ func TestQueuedWakeIsNotParked(t *testing.T) {
 				t.Error("parked on entering wait with a wake queued")
 			}
 		})
+	}
+}
+
+// deafClock arms timers that the fake clock fires but that never deliver, which
+// holds the loop between its wait timer firing and it waking.
+type deafClock struct{ *clockwork.FakeClock }
+
+func (c deafClock) NewTimer(d time.Duration) clockwork.Timer {
+	return deafTimer{c.FakeClock.NewTimer(d)}
+}
+
+type deafTimer struct{ clockwork.Timer }
+
+func (deafTimer) Chan() <-chan time.Time { return nil }
+
+// TestFiredWaitTimerIsNotParked proves a worker whose wait timer has fired does
+// not read as idle before it wakes, so a test cannot settle before the due work.
+func TestFiredWaitTimerIsNotParked(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mgr.cfg.Clock = deafClock{h.clock}
+	h.start()
+
+	w := h.mgr.lookup(h.userID)
+	if w == nil {
+		t.Fatal("no worker after Ensure")
+	}
+
+	isParked := func() bool {
+		select {
+		case <-w.parked():
+			return true
+		default:
+			return false
+		}
+	}
+
+	h.clock.Advance(pollInterval - time.Nanosecond)
+
+	if !isParked() {
+		t.Fatal("not parked with the wait timer still pending")
+	}
+
+	h.clock.Advance(time.Nanosecond)
+
+	if isParked() {
+		t.Fatal("still parked after the wait timer fired")
+	}
+
+	// Waking the loop by hand lets it park again, which settle must see.
+	h.mgr.Touch(h.userID)
+	h.settle()
+}
+
+// lateClock moves the clock just before arming, as an advance that lands between
+// the loop reading Now() and arming its timer does.
+type lateClock struct {
+	*clockwork.FakeClock
+	late time.Duration
+}
+
+func (c lateClock) NewTimer(d time.Duration) clockwork.Timer {
+	c.Advance(c.late)
+
+	return c.FakeClock.NewTimer(d)
+}
+
+// TestLateArmedWaitStaysParked proves a timer armed late reads as parked until
+// it fires, not until the deadline it was meant for, so settle cannot hang.
+func TestLateArmedWaitStaysParked(t *testing.T) {
+	t.Parallel()
+
+	const late = 10 * time.Second
+
+	h := newHarness(t)
+	w := mustWorker(t, h)
+	w.cfg.Clock = lateClock{h.clock, late}
+
+	woke := make(chan wake, 1)
+	wakeAt := h.clock.Now().Add(time.Minute)
+
+	go func() { woke <- w.wait(wakeAt) }()
+
+	testsupport.Await(t, w.parked(), testsupport.DefaultTimeout)
+	h.clock.Advance(wakeAt.Sub(h.clock.Now()))
+
+	select {
+	case <-w.parked():
+	default:
+		t.Fatal("not parked at the deadline with the late timer still pending")
+	}
+
+	h.clock.Advance(late)
+
+	if got := testsupport.Await(t, woke, testsupport.DefaultTimeout); got != wakeTimer {
+		t.Errorf("wait = %v, want wakeTimer", got)
 	}
 }
 
