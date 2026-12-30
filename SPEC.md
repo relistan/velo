@@ -1279,7 +1279,7 @@ costs at most a stale screen until the next one:
 | Event | Data | SPA does |
 |---|---|---|
 | `counts` | `{folders: [{id, total, unread}]}` | Updates navigation and tab title |
-| `changed` | `{threads: [key], folders: [id]}` | Drops affected cached pages and conversations; refetches the visible one if affected. A star, unstar or their undo publishes it as soon as the cache is updated, ahead of the `STORE`. Mark read, mark unread, their undo and mark-read-on-open publish it after the `STORE`. Re-reading the conversation on screen does not mark it read, except for mail that has arrived since it was shown |
+| `changed` | `{threads: [key], folders: [id]}` | Drops affected cached pages and conversations; refetches the visible one if affected. A star, unstar or their undo publishes it as soon as the cache is updated, ahead of the `STORE`. Mark read, mark unread, their undo and mark-read-on-open publish it after the `STORE`. Re-reading the conversation on screen does not mark it read, except for mail that has arrived since it was shown, and not even then while a message already shown is unread |
 | `sync` | `{phase, done, total}` | Shows first-sync progress quietly in the list footer |
 | `action_failed` | `{action_id, message}` | Toast, refetch |
 | `send` | `{send_id, state, message?, code?, draft?}` | Toast on `failed`, worded from `code` (§18); "View message" link on `sent` |

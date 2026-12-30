@@ -122,6 +122,22 @@ describe("revalidating the open conversation", () => {
     store.dispose();
   });
 
+  it("leaves a Mark unread in place when new mail then arrives", async () => {
+    const { api, store, events } = await openConversation();
+    api.onThreadDetail("a", detail([true]));
+    events.last()?.push("changed", { threads: ["a"], folders: [1] });
+    await flush();
+    const before = marking(api);
+
+    api.onThreadDetail("a", detail([true, true]));
+    events.last()?.push("changed", { threads: ["a"], folders: [1] });
+    await flush();
+
+    expect(openUnread(store)).toEqual([true, true]);
+    expect(marking(api)).toBe(before);
+    store.dispose();
+  });
+
   it("marks it read when reopened after being left unread", async () => {
     const { api, store, events } = await openConversation();
 
