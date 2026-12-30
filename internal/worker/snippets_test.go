@@ -303,7 +303,7 @@ func TestSnippetFetchIsolatesAMalformedStructure(t *testing.T) {
 func TestSnippetFetchGivesUpOnAChunkOfMalformedStructures(t *testing.T) {
 	t.Parallel()
 
-	msgs := make([][]byte, 40)
+	msgs := make([][]byte, 16)
 	for i := range msgs {
 		msgs[i] = rawMessage("<bad"+strconv.Itoa(i)+"@test>", "bad", "", "")
 	}

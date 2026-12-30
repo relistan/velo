@@ -200,6 +200,11 @@ func TestServeEventsTouchesWorkerWhileStreamOpen(t *testing.T) {
 	}
 
 	for i := range 2 {
+		// The handler re-arms after writing the frame: wait, or the advance is lost.
+		if err := clock.BlockUntilContext(ctx, 1); err != nil {
+			t.Fatalf("BlockUntil re-armed timer: %v", err)
+		}
+
 		clock.Advance(keepAliveInterval)
 
 		if frame := awaitFrame(t, w.ch); frame != ": keep-alive\n\n" {
