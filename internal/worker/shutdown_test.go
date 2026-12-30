@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -448,5 +449,62 @@ func TestSearchIngestRefusedByStoppedWorker(t *testing.T) {
 
 	if err := testsupport.Await(t, done, testsupport.DefaultTimeout); !errors.Is(err, errWorkerStopped) {
 		t.Fatalf("err = %v, want errWorkerStopped", err)
+	}
+}
+
+// raceClock runs hook on the loop's next Now() once armed, then reads past the
+// idle deadline: a job queued between the loop's check and its decision to stop.
+type raceClock struct {
+	Clock
+
+	armed atomic.Bool
+	skew  atomic.Int64
+	hook  func()
+}
+
+func (c *raceClock) Now() time.Time {
+	if c.armed.CompareAndSwap(true, false) {
+		c.hook()
+		c.skew.Store(int64(defaultIdleStop))
+	}
+
+	return c.Clock.Now().Add(time.Duration(c.skew.Load()))
+}
+
+// TestSendQueuedAtIdleStopKeepsItsUndoWindow proves a send that lands as the
+// worker is about to idle-stop is armed as usual, not flushed at once.
+func TestSendQueuedAtIdleStopKeepsItsUndoWindow(t *testing.T) {
+	t.Parallel()
+
+	var clock *raceClock
+
+	h, smtp := sendHarness(t, sendOptions{seed: func(h *harness) {
+		clock = &raceClock{Clock: h.mgr.cfg.Clock}
+		h.mgr.cfg.Clock = clock
+	}})
+	h.settle()
+	w := h.mgr.lookup(h.userID)
+
+	j := NewSendJob(&DraftSave{Key: "k1", Message: sendDraftMessage(), Full: true}, 5*time.Second)
+	clock.hook = func() {
+		if err := w.enqueue(context.Background(), j); err != nil {
+			t.Errorf("enqueue: %v", err)
+		}
+	}
+	clock.armed.Store(true)
+	w.signal(w.touchCh)
+
+	res := testsupport.Await(t, j.result, testsupport.DefaultTimeout)
+	if res.Err != nil || res.Send == nil {
+		t.Fatalf("send = %+v", res)
+	}
+
+	undo, err := h.mgr.Submit(context.Background(), h.userID, NewSendUndoJob(res.Send.SendID), nil)
+	if err != nil || undo.Err != nil {
+		t.Fatalf("undo = %v / %v, want the send still undoable", err, undo.Err)
+	}
+
+	if n := len(smtp.Sent()); n != 0 {
+		t.Errorf("SMTP received %d messages, want none", n)
 	}
 }

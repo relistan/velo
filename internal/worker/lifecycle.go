@@ -408,10 +408,9 @@ func (w *worker) run() {
 
 		w.finishJobs(ctx)
 
-		// One of those jobs may have armed a send.
-		if len(w.pendingSends()) > 0 {
-			w.flushSendsNow(ctx)
-		}
+		// One of those jobs may have armed a send, and its sender must be
+		// joined even if the Undo window has already ended.
+		w.flushSendsNow(ctx)
 
 		w.stopArmed()
 	}()
@@ -441,7 +440,13 @@ func (w *worker) run() {
 		// Idle stop wins: ten minutes after the last activity the worker exits,
 		// ending any pending retry (SPEC §7).
 		if !now.Before(idleDeadline) {
-			return
+			if w.sealIdle() {
+				return
+			}
+
+			w.markActivity()
+
+			continue
 		}
 
 		// Part connections that have sat idle long enough are closed (SPEC §6.5).

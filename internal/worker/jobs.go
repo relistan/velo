@@ -353,13 +353,37 @@ func (w *worker) enqueue(ctx context.Context, j *Job) error {
 }
 
 // seal stops the queue taking jobs. Once it returns, w.jobs holds every job
-// enqueue accepted and nothing more arrives. It is called once, by the loop.
+// enqueue accepted and nothing more arrives. Only the loop calls it.
 func (w *worker) seal() {
+	select {
+	case <-w.sealed:
+		return
+	default:
+	}
+
 	// Closed before the lock, to release senders waiting for room.
 	close(w.sealed)
 
 	w.sealMu.Lock()
 	defer w.sealMu.Unlock()
+}
+
+// sealIdle seals the queue for an idle stop, refusing when a job is queued or
+// being queued. Such a job runs as normal: run at shutdown instead, a send
+// would leave with no Undo window.
+func (w *worker) sealIdle() bool {
+	if !w.sealMu.TryLock() {
+		return false
+	}
+	defer w.sealMu.Unlock()
+
+	if len(w.jobs) > 0 {
+		return false
+	}
+
+	close(w.sealed)
+
+	return true
 }
 
 // awaitDone waits for a worker that refused a job to finish, so the retry finds
