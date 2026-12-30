@@ -303,7 +303,7 @@ func TestSnippetFetchIsolatesAMalformedStructure(t *testing.T) {
 func TestSnippetFetchGivesUpOnMalformedStructures(t *testing.T) {
 	t.Parallel()
 
-	const count = 30
+	const count = 12
 
 	msgs := make([][]byte, count)
 	for i := range msgs {
@@ -323,10 +323,15 @@ func TestSnippetFetchGivesUpOnMalformedStructures(t *testing.T) {
 		return nil
 	}
 
-	r.fill(r.ids...)
+	// A small budget: unbounded, 12 bad messages cost a fetch for every halving.
+	r.w.queueSnippets(r.ids)
+	r.w.snippetFailures = 2
 
-	// The budget, plus one for each half and chunk still unasked when it ran out.
-	if failed > snippetFailureBudget+8 {
+	for r.w.runNextSnippets() {
+	}
+
+	// Two from the budget, then one for the other half and the other chunk.
+	if failed > 4 {
 		t.Errorf("failed fetches = %d for %d messages", failed, count)
 	}
 
