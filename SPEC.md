@@ -843,8 +843,11 @@ retries the folder it died in, and a restarted worker does one full pass.
   triggers a foreground fetch of the first 2 KiB of each first inline text part
   (`BODY.PEEK`, batched by folder and part), ahead of the body prefetch. Where
   those bytes hold no text (HTML that opens with a large style block), up to
-  32 KiB is read, then the other text type. A message found to have no text is
-  not asked for again while the worker runs. A body fetched anyway fills the
+  32 KiB is read, then the other text type. Messages are read ten at a time,
+  so an open waits for at most one such step. A message found to have no text
+  is not asked for again while the worker runs, and neither are those left
+  over when a page holds more unreadable structures than the worker will
+  reconnect to isolate. A body fetched anyway fills the
   snippet itself. A snippet is metadata (§9.2): it survives body eviction and
   header re-syncs, and goes only with its row.
 - A list page also prefetches up to its first 25 uncached messages. It

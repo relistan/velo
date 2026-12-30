@@ -23,8 +23,7 @@ import (
 // uncached by the caller, never a 500. bodies.text is untouched by
 // PutRawMessage, so a second store does not clobber the search text.
 //
-// bodies.text NULL means no text was extracted, and search relies on that: a
-// negated word only matches a row whose text the index holds.
+// bodies.text NULL means not yet indexed; UnindexedBodies relies on that.
 // PutRawMessage/PutTextBody therefore insert NULL, not the empty string. The
 // worker fills it afterwards with SetBodyText, where the empty string means the
 // body holds no words.

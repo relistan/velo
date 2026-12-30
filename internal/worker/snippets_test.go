@@ -300,10 +300,12 @@ func TestSnippetFetchIsolatesAMalformedStructure(t *testing.T) {
 
 // A server whose every BODYSTRUCTURE is unreadable must not be reconnected to
 // once per message.
-func TestSnippetFetchGivesUpOnAChunkOfMalformedStructures(t *testing.T) {
+func TestSnippetFetchGivesUpOnMalformedStructures(t *testing.T) {
 	t.Parallel()
 
-	msgs := make([][]byte, 16)
+	const count = 30
+
+	msgs := make([][]byte, count)
 	for i := range msgs {
 		msgs[i] = rawMessage("<bad"+strconv.Itoa(i)+"@test>", "bad", "", "")
 	}
@@ -323,8 +325,8 @@ func TestSnippetFetchGivesUpOnAChunkOfMalformedStructures(t *testing.T) {
 
 	r.fill(r.ids...)
 
-	if failed != snippetFailureBudget {
-		t.Errorf("failed fetches = %d, want %d", failed, snippetFailureBudget)
+	if failed >= count {
+		t.Errorf("failed fetches = %d for %d messages", failed, count)
 	}
 
 	before := failed
@@ -332,6 +334,39 @@ func TestSnippetFetchGivesUpOnAChunkOfMalformedStructures(t *testing.T) {
 
 	if failed != before {
 		t.Errorf("asked again for messages already given up on: %d more", failed-before)
+	}
+}
+
+// Two unreadable messages in a page must not cost the others their snippets.
+func TestSnippetFetchSparesHealthyMessagesAroundTwoBadOnes(t *testing.T) {
+	t.Parallel()
+
+	const count = 20
+
+	msgs := make([][]byte, count)
+	for i := range msgs {
+		msgs[i] = rawMessage("<m"+strconv.Itoa(i)+"@test>", "mixed", "", "")
+	}
+
+	r := newSnippetRig(t, msgs...)
+	r.spy.fail = func(uids imapc.UIDSet, opts *imapc.FetchOptions) error {
+		if opts.BodyStructure && (uids.Contains(3) || uids.Contains(8)) {
+			return imapc.ErrMalformedResponse
+		}
+
+		return nil
+	}
+
+	r.fill(r.ids...)
+
+	for i, got := range r.snippets() {
+		if bad := i == 2 || i == 7; bad != (got == "") {
+			t.Errorf("uid %d snippet = %q", i+1, got)
+		}
+	}
+
+	if n := len(r.pub.byName(events.NameChanged)); n != 1 {
+		t.Errorf("changed events = %d, want one for the whole page", n)
 	}
 }
 
