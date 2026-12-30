@@ -5,16 +5,21 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jonboulle/clockwork"
 
 	"velo/internal/config"
 	"velo/internal/imapc"
+	"velo/internal/netguard"
+	"velo/internal/netguard/netguardtest"
 	"velo/internal/signin"
 	"velo/internal/store"
+	"velo/internal/testsupport"
 	"velo/internal/testsupport/testca"
 )
 
@@ -204,10 +209,25 @@ func TestSigninMigrations(t *testing.T) {
 	}
 }
 
-// TestNewAppWiresWorkers proves newApp builds a worker Manager and that its
-// sign-in hook starts a worker for the user (SPEC §7, §5.2). The worker's first
-// sync fails against the refusing unit-test dialer, which is fine: Ensure returns
-// before the sync and the worker cleans up on Close.
+// signalResolver reports the first host looked up through it.
+type signalResolver struct {
+	netguard.Resolver
+	hosts chan string
+}
+
+func (r signalResolver) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	select {
+	case r.hosts <- host:
+	default:
+	}
+
+	return r.Resolver.LookupNetIP(ctx, network, host)
+}
+
+// TestNewAppWiresWorkers proves newApp builds a worker Manager, that its sign-in
+// hook starts a worker for the user (SPEC §7, §5.2), and that the worker looks
+// its server up through the injected resolver. The first sync then fails against
+// the refusing unit-test dialer, which is fine: the worker cleans up on Close.
 func TestNewAppWiresWorkers(t *testing.T) {
 	t.Parallel()
 
@@ -225,7 +245,12 @@ func TestNewAppWiresWorkers(t *testing.T) {
 
 	clock := clockwork.NewFakeClock()
 
-	app, err := newApp(&cfg, st, clock)
+	resolver := signalResolver{
+		Resolver: netguardtest.NewFakeResolver().Set("imap.example.com", netip.MustParseAddr("93.184.216.34")),
+		hosts:    make(chan string, 1),
+	}
+
+	app, err := newApp(&cfg, st, clock, resolver)
 	if err != nil {
 		t.Fatalf("newApp: %v", err)
 	}
@@ -247,6 +272,10 @@ func TestNewAppWiresWorkers(t *testing.T) {
 		IMAPPassword: "canary-password",
 		IMAPTrusted:  true,
 	})
+
+	if host := testsupport.Await(t, resolver.hosts, 5*time.Second); host != "imap.example.com" {
+		t.Errorf("resolved %q, want imap.example.com", host)
+	}
 }
 
 // TestStartParamsTrustFollowsEvent proves the cmd seam maps the sign-in event's
@@ -372,7 +401,7 @@ func TestEdgeDepsFillsCacheAPI(t *testing.T) {
 
 	clock := clockwork.NewFakeClock()
 
-	app, err := newApp(&cfg, st, clock)
+	app, err := newApp(&cfg, st, clock, netguardtest.NewFakeResolver())
 	if err != nil {
 		t.Fatalf("newApp: %v", err)
 	}
@@ -414,7 +443,7 @@ func TestNewAppWiresEventHub(t *testing.T) {
 
 	clock := clockwork.NewFakeClock()
 
-	app, err := newApp(&cfg, st, clock)
+	app, err := newApp(&cfg, st, clock, netguardtest.NewFakeResolver())
 	if err != nil {
 		t.Fatalf("newApp: %v", err)
 	}

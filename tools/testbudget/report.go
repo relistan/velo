@@ -25,6 +25,8 @@ type testEvent struct {
 	Time       time.Time
 	Output     string
 	ImportPath string
+	// FailedBuild names the build that failed a package's "fail" event.
+	FailedBuild string
 }
 
 // testResult is one test's aggregated timing.
@@ -35,27 +37,48 @@ type testResult struct {
 	action  string // pass | fail | skip
 }
 
+// testKey identifies a test across packages.
+type testKey struct {
+	pkg  string
+	name string
+}
+
+// failedTest is a failed test and its output.
+type failedTest struct {
+	testKey
+	text *excerpt
+}
+
 // aggregate accumulates events into a summary.
 type aggregate struct {
 	results     []testResult
-	failures    []string
+	failures    []failedTest
 	pkgFailures []string
 	pkgElapsed  map[string]time.Duration
 	buildFails  []string
-	buildOutput strings.Builder
-	sawEvent    bool
 	firstTime   time.Time
 	lastTime    time.Time
+
+	// Output is held until its owner passes, and dropped then.
+	open           map[testKey]*excerpt // tests with no result yet
+	started        []testKey            // the order open tests began in
+	pkgOutput      map[string]*excerpt
+	buildOutput    map[string]*excerpt
+	pkgBuildFailed map[string]bool
 }
 
 func newAggregate() *aggregate {
-	return &aggregate{pkgElapsed: map[string]time.Duration{}}
+	return &aggregate{
+		pkgElapsed:     map[string]time.Duration{},
+		open:           map[testKey]*excerpt{},
+		pkgOutput:      map[string]*excerpt{},
+		buildOutput:    map[string]*excerpt{},
+		pkgBuildFailed: map[string]bool{},
+	}
 }
 
 // add folds one decoded event into the aggregate.
 func (a *aggregate) add(ev testEvent) {
-	a.sawEvent = true
-
 	if !ev.Time.IsZero() {
 		if a.firstTime.IsZero() || ev.Time.Before(a.firstTime) {
 			a.firstTime = ev.Time
@@ -67,34 +90,85 @@ func (a *aggregate) add(ev testEvent) {
 
 	switch ev.Action {
 	case "build-fail":
-		// A real `go test -json` build failure keys the package in ImportPath
-		// and leaves Package empty; fall back to Package for hand-built streams.
-		pkg := ev.ImportPath
-		if pkg == "" {
-			pkg = ev.Package
-		}
-		a.buildFails = append(a.buildFails, pkg)
+		a.buildFails = append(a.buildFails, buildKey(ev))
 	case "build-output":
-		a.buildOutput.WriteString(ev.Output)
+		excerptFor(a.buildOutput, buildKey(ev)).add(ev.Output)
+	case "run":
+		key := testKey{ev.Package, ev.Test}
+		a.open[key] = &excerpt{}
+		a.started = append(a.started, key)
+	case "output":
+		a.addOutput(ev)
 	case "pass", "fail", "skip":
 		if ev.Test != "" {
-			a.results = append(a.results, testResult{
-				name:    ev.Test,
-				pkg:     ev.Package,
-				elapsed: time.Duration(ev.Elapsed * float64(time.Second)),
-				action:  ev.Action,
-			})
-			if ev.Action == "fail" {
-				a.failures = append(a.failures, ev.Package+"/"+ev.Test)
-			}
+			a.addResult(ev)
 		} else {
-			if ev.Action == "fail" && ev.Package != "" {
-				a.pkgFailures = append(a.pkgFailures, ev.Package)
-			}
-			if ev.Elapsed > 0 {
-				a.pkgElapsed[ev.Package] += time.Duration(ev.Elapsed * float64(time.Second))
-			}
+			a.addPackageResult(ev)
 		}
+	}
+}
+
+// buildKey names the package of a build event. A real `go test -json` stream
+// keys it in ImportPath and leaves Package empty; Package covers hand-built
+// streams.
+func buildKey(ev testEvent) string {
+	if ev.ImportPath != "" {
+		return ev.ImportPath
+	}
+
+	return ev.Package
+}
+
+func excerptFor(m map[string]*excerpt, key string) *excerpt {
+	if m[key] == nil {
+		m[key] = &excerpt{}
+	}
+
+	return m[key]
+}
+
+func (a *aggregate) addOutput(ev testEvent) {
+	// "=== RUN" and friends only repeat the test's name.
+	if strings.HasPrefix(ev.Output, "=== ") {
+		return
+	}
+
+	if text := a.open[testKey{ev.Package, ev.Test}]; text != nil {
+		text.add(ev.Output)
+
+		return
+	}
+
+	excerptFor(a.pkgOutput, ev.Package).add(ev.Output)
+}
+
+func (a *aggregate) addResult(ev testEvent) {
+	key := testKey{ev.Package, ev.Test}
+
+	a.results = append(a.results, testResult{
+		name:    ev.Test,
+		pkg:     ev.Package,
+		elapsed: time.Duration(ev.Elapsed * float64(time.Second)),
+		action:  ev.Action,
+	})
+
+	if ev.Action == "fail" {
+		a.failures = append(a.failures, failedTest{key, a.open[key]})
+	}
+
+	delete(a.open, key)
+}
+
+func (a *aggregate) addPackageResult(ev testEvent) {
+	if ev.Action != "fail" {
+		delete(a.pkgOutput, ev.Package)
+	} else if ev.Package != "" {
+		a.pkgFailures = append(a.pkgFailures, ev.Package)
+		a.pkgBuildFailed[ev.Package] = ev.FailedBuild != ""
+	}
+
+	if ev.Elapsed > 0 {
+		a.pkgElapsed[ev.Package] += time.Duration(ev.Elapsed * float64(time.Second))
 	}
 }
 
@@ -102,7 +176,7 @@ func (a *aggregate) add(ev testEvent) {
 // arrive without a per-test fail event for timeouts, panics outside a test,
 // and TestMain errors, so both signals must be considered.
 func (a *aggregate) failed() bool {
-	return len(a.failures) > 0 || len(a.pkgFailures) > 0
+	return len(a.failures) > 0 || len(a.pkgFailures) > 0 || len(a.buildFails) > 0
 }
 
 // tierTotal is the wall span of the run (last event time minus first), or the

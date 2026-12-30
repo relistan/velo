@@ -48,18 +48,8 @@ func run(stdin io.Reader, out, errOut io.Writer, opts Options) int {
 		agg.add(ev)
 	}
 
-	// Build failures are reported before anything else: there are no test
-	// events to summarize.
-	if len(agg.buildFails) > 0 {
-		_, _ = io.WriteString(out, agg.buildOutput.String())
-		for _, pkg := range agg.buildFails {
-			printf(out, "build failed in %s\n", pkg)
-		}
-
-		return exitTestFail
-	}
-
-	if !agg.sawEvent || len(agg.results) == 0 {
+	// A build failure or an empty run has no timing worth summarizing.
+	if len(agg.buildFails) > 0 || len(agg.results) == 0 {
 		if agg.failed() {
 			reportFailures(out, agg)
 
@@ -96,14 +86,5 @@ func run(stdin io.Reader, out, errOut io.Writer, opts Options) int {
 		return exitBudget
 	default:
 		return exitGreen
-	}
-}
-
-func reportFailures(out io.Writer, agg *aggregate) {
-	if len(agg.failures) > 0 {
-		printf(out, "failing tests: %s\n", strings.Join(agg.failures, ", "))
-	}
-	if len(agg.pkgFailures) > 0 {
-		printf(out, "failing packages: %s\n", strings.Join(agg.pkgFailures, ", "))
 	}
 }
