@@ -177,6 +177,56 @@ func TestFullQueueAcceptsOnceRoomOpens(t *testing.T) {
 	}
 }
 
+// TestFullQueueKeepsDraftSave proves a draft save is not dropped when its
+// caller goes away while the queue is full.
+func TestFullQueueKeepsDraftSave(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.mail.SeedFolder("Drafts", "\\Drafts")
+	release := fillQueue(t, h)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = h.mgr.Submit(ctx, h.userID, NewDraftSaveJob(&DraftSave{Key: "k1", Message: draftMessage(), Full: true}), nil)
+	}()
+
+	release()
+	testsupport.Await(t, done, testsupport.DefaultTimeout)
+
+	if res, err := h.mgr.Submit(t.Context(), h.userID, createJob("After"), nil); err != nil || res.Err != nil {
+		t.Fatalf("Submit after release: %v / %v", err, res.Err)
+	}
+
+	if !slices.ContainsFunc(h.mail.Commands(), func(c string) bool { return strings.HasPrefix(c, "APPEND") }) {
+		t.Errorf("the draft never reached the server: %q", h.mail.Commands())
+	}
+}
+
+// TestSendUndoDoesNotWaitForTheQueue proves an Undo Send is answered while the
+// loop is stuck and the queue full, so it cannot miss the send's deadline.
+func TestSendUndoDoesNotWaitForTheQueue(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	release := fillQueue(t, h)
+	defer release()
+
+	done := make(chan error, 1)
+	go func() {
+		res, err := h.mgr.Submit(context.Background(), h.userID, NewSendUndoJob("unknown"), nil)
+		done <- errors.Join(err, res.Err)
+	}()
+
+	if err := testsupport.Await(t, done, testsupport.DefaultTimeout); !errors.Is(err, ErrSendNotFound) {
+		t.Fatalf("err = %v, want ErrSendNotFound", err)
+	}
+}
+
 // TestEnqueueRefusesStoppedWorker proves a stopped worker takes no job even
 // though its queue has room, so Manager starts a fresh one instead.
 func TestEnqueueRefusesStoppedWorker(t *testing.T) {

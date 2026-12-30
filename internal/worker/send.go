@@ -219,6 +219,17 @@ func (w *worker) undoSend(sendID string) JobResult {
 	return JobResult{Send: &SendResult{SendID: sendID}, DraftIdentity: &entry.draft}
 }
 
+// runSendUndo is undoSend on the caller's goroutine.
+func (w *worker) runSendUndo(_ context.Context, j *Job) (JobResult, error) {
+	select {
+	case <-w.done:
+		return JobResult{}, errWorkerStopped
+	default:
+	}
+
+	return w.undoSend(j.SendID), nil
+}
+
 // buildMessage builds one representation with the shared identity and clock. The
 // draft uses IncludeBcc and carries the forward-origin header; the wire copy drops
 // Bcc; the Sent copy keeps Bcc but drops the draft-only forward header.

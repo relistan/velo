@@ -368,13 +368,16 @@ func (m *Manager) lookup(userID int64) *worker {
 // the worker stopped between Ensure and submission (the idle-stop race, plan
 // §3). It returns ctx.Err() when the caller gives up: a job already queued still
 // runs to completion and its buffered reply is discarded, while one still
-// waiting for room in a full queue is dropped and never runs.
+// waiting for room in a full queue is dropped and never runs, except a send or
+// draft save, which waits for room regardless.
 //
 // A part fetch (JobFetchPart) does not join the worker's queue: it runs on the
 // caller's goroutine over a bounded set of part connections (up to
 // imapc.MaxPartConns per user), so a page of inline images fetches in parallel
 // and neither waits for nor delays the loop's other work (SPEC §6.5). A search
-// pass (JobSearch) runs the same way.
+// pass (JobSearch) runs the same way, and so does an Undo Send, which touches
+// only the outbox: queued behind a stuck loop it could miss the deadline and let
+// the message go.
 func (m *Manager) Submit(
 	ctx context.Context, userID int64, j *Job, ensure func(context.Context) error,
 ) (JobResult, error) {
@@ -383,6 +386,8 @@ func (m *Manager) Submit(
 		return m.submitOffLoop(ctx, userID, j, ensure, (*worker).runPart)
 	case JobSearch:
 		return m.submitOffLoop(ctx, userID, j, ensure, (*worker).runSearch)
+	case JobSendUndo:
+		return m.submitOffLoop(ctx, userID, j, ensure, (*worker).runSendUndo)
 	}
 
 	for attempt := 0; attempt < 2; attempt++ {
