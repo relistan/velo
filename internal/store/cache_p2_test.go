@@ -74,6 +74,10 @@ func TestCacheDisposable(t *testing.T) {
 	paths, hash := newCachePaths(t)
 
 	// A velo.db with a user and settings, to prove the cache is separate.
+	if err := SeedVelo(ctx, paths.DataDir()); err != nil {
+		t.Fatalf("SeedVelo: %v", err)
+	}
+
 	velo, err := Open(ctx, paths.DataDir(), nil)
 	if err != nil {
 		t.Fatalf("Open velo: %v", err)
@@ -94,6 +98,10 @@ func TestCacheDisposable(t *testing.T) {
 	}
 
 	// Populate the cache, then delete it.
+	if err := SeedCache(ctx, paths, hash); err != nil {
+		t.Fatalf("SeedCache: %v", err)
+	}
+
 	c, err := OpenCache(ctx, paths, hash, nil, testNow())
 	if err != nil {
 		t.Fatalf("OpenCache: %v", err)

@@ -174,6 +174,10 @@ func TestOpenCacheRebuildsOnVersionMismatch(t *testing.T) {
 	ctx := context.Background()
 	paths, hash := newCachePaths(t)
 
+	if err := SeedCache(ctx, paths, hash); err != nil {
+		t.Fatalf("SeedCache: %v", err)
+	}
+
 	c, err := OpenCache(ctx, paths, hash, nil, testNow())
 	if err != nil {
 		t.Fatalf("OpenCache: %v", err)
@@ -225,6 +229,10 @@ func TestOpenCacheRebuildsOnDroppedTable(t *testing.T) {
 
 	ctx := context.Background()
 	paths, hash := newCachePaths(t)
+
+	if err := SeedCache(ctx, paths, hash); err != nil {
+		t.Fatalf("SeedCache: %v", err)
+	}
 
 	c, err := OpenCache(ctx, paths, hash, nil, testNow())
 	if err != nil {
@@ -561,6 +569,10 @@ func TestOpenCacheRebuildsOnMissingVersionRow(t *testing.T) {
 	ctx := context.Background()
 	paths, hash := newCachePaths(t)
 
+	if err := SeedCache(ctx, paths, hash); err != nil {
+		t.Fatalf("SeedCache: %v", err)
+	}
+
 	c, err := OpenCache(ctx, paths, hash, nil, testNow())
 	if err != nil {
 		t.Fatalf("OpenCache: %v", err)
@@ -610,6 +622,10 @@ func TestOpenCacheRebuildsOnDowngrade(t *testing.T) {
 
 	ctx := context.Background()
 	paths, hash := newCachePaths(t)
+
+	if err := SeedCache(ctx, paths, hash); err != nil {
+		t.Fatalf("SeedCache: %v", err)
+	}
 
 	c, err := OpenCache(ctx, paths, hash, nil, testNow())
 	if err != nil {
