@@ -29,6 +29,7 @@ type cacheStatusResponse struct {
 	MailBytes       int64             `json:"mailBytes"`
 	Bodies          int               `json:"bodies"`
 	BodyBytes       int64             `json:"bodyBytes"`
+	BodyLimitBytes  int64             `json:"bodyLimitBytes"`
 	Attachments     int               `json:"attachments"`
 	AttachmentBytes int64             `json:"attachmentBytes"`
 	DiskBytes       int64             `json:"diskBytes"`
@@ -76,7 +77,10 @@ func (s *server) serveCacheStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, s.apiLogger(), http.StatusOK, cacheStatus(stats))
+	out := cacheStatus(stats)
+	out.BodyLimitBytes = s.deps.BodyDiskBytes
+
+	writeJSON(w, s.apiLogger(), http.StatusOK, out)
 }
 
 // cacheStatus maps the store counters onto the wire, summing the folder counts.

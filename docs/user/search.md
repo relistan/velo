@@ -63,14 +63,16 @@ malformed values) are treated as plain text rather than causing errors.
 
 ## "Searching older mail…"
 
-Velo caches message headers for your whole mailbox and caches recent message
-bodies up to your operator's configured limits (`limits.body_days`, 90 days by
-default, and `limits.body_disk_mb`, 512 MiB by default).
+Velo caches message headers for your whole mailbox. It keeps the bodies of
+recent messages you have opened or had on screen, up to your operator's limits
+(`limits.body_days`, 90 days by default, and `limits.body_disk_mb`, 512 MiB by
+default), and does not download the rest in order to search it: your mail
+server searches message text.
 
 - When you run a search, Velo searches its local index and shows results
   immediately.
-- If your query includes text terms and some folders contain messages without
-  locally cached bodies, Velo automatically queries your IMAP server in the
-  background and displays **`Searching older mail…`**.
-- Any older server matches are fetched, threaded, and merged into the visible
-  results without duplicates, and the notice disappears when the check finishes.
+- If the cached headers cannot settle your query (a plain word or phrase, for
+  instance), Velo queries your IMAP server in the background and displays
+  **`Searching older mail…`**.
+- The server's matches are merged into the visible results without duplicates,
+  and the notice disappears when the check finishes.

@@ -52,6 +52,7 @@ export interface CacheStatus {
   readonly mailBytes: number;
   readonly bodies: number;
   readonly bodyBytes: number;
+  readonly bodyLimitBytes: number;
   readonly attachments: number;
   readonly attachmentBytes: number;
   readonly diskBytes: number;

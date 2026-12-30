@@ -79,6 +79,8 @@ type Deps struct {
 	// bodies are 1 MiB "except uploads (attachment_mb)"). Zero uses a 25 MiB
 	// default; tests set a tiny value to assert the boundary cheaply.
 	UploadMaxBytes int64
+	// BodyDiskBytes is limits.body_disk_mb in bytes, reported by GET /api/cache.
+	BodyDiskBytes int64
 	// Rand mints upload ids (024, TESTING §3.4) and the action ids async deletes
 	// return before dispatch (velo-e1m). nil refuses either with a 500 rather
 	// than reaching crypto/rand below cmd/velo.

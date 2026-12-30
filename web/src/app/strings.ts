@@ -387,6 +387,7 @@ export const strings = {
     attachmentBytes: "Attachment size",
     bodies: "Messages with text stored",
     bodyBytes: "Stored text and messages",
+    bodyUsage: "{used} of {limit}",
     mailBytes: "Size of cached mail on server",
     diskBytes: "Cache size on disk",
     oldest: "Oldest message",

@@ -75,8 +75,8 @@ file.
 | `limits.session_days` | `30` | "Stay signed in" session lifetime in days (sliding, refreshed at most once every 24 hours). |
 | `limits.session_idle_hours` | `12` | Browser-session cookie idle lifetime in hours (sliding). |
 | `limits.cache_idle_days` | `30` | Delete a user's `cache.db` after this many unused days. |
-| `limits.body_days` | `90` | Fetch and locally cache message bodies newer than this many days for instant search. |
-| `limits.body_disk_mb` | `512` | Per-user cap (MiB) on cached bodies and raw `.eml` cache; oldest bodies are evicted first while headers and threads remain. |
+| `limits.body_days` | `90` | Message bodies older than this many days are not prefetched, and are removed from the cache at the next sync. They still open, straight from the mail server. |
+| `limits.body_disk_mb` | `512` | Per-user cap (MiB) on cached bodies and raw `.eml` messages, as stored (compressed); oldest bodies are evicted first while headers and threads remain. `cache.db` also holds headers and the search index, so the file is larger than this. |
 | `limits.image_redirect_hops` | `2` | Extra same-scheme redirect hops the guarded image proxy may follow; `0` refuses redirects. |
 | `tls_trust.ca_file` | `""` | Path to an extra PEM CA bundle trusted alongside system roots for IMAP/SMTP servers. |
 | `[[user_migration]]` | none | Array of `{ from = "old:port", to = "new:port" }` pairs to carry user settings across an IMAP server move. |

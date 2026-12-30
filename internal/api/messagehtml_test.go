@@ -432,18 +432,19 @@ func TestMessageHTMLFirstOpenFetchesOnce(t *testing.T) {
 
 	msg := seedBodyInCache(t, c, store.BodyStateNone, annAddress(), nil)
 
-	// The fake worker's exec simulates the real fetch by writing the body the
-	// handler then re-reads from a fresh handle.
+	// The fake worker's exec simulates the real fetch: it stores the body and
+	// replies with it.
 	fetches := 0
 
 	workers.exec = func(j *worker.Job) worker.JobResult {
 		fetches++
 
-		if err := c.PutRawMessage(context.Background(), j.MessageID, rawHTMLMessage("<p>Fetched</p>")); err != nil {
+		raw := rawHTMLMessage("<p>Fetched</p>")
+		if err := c.PutRawMessage(context.Background(), j.MessageID, raw); err != nil {
 			return worker.JobResult{Err: err}
 		}
 
-		return worker.JobResult{}
+		return worker.JobResult{Bytes: raw}
 	}
 
 	h := newTestServer(Deps{Auth: &fakeAuth{userID: 42}, Accounts: accounts, Workers: workers})
@@ -468,6 +469,27 @@ func TestMessageHTMLFirstOpenFetchesOnce(t *testing.T) {
 
 	if fetches != 1 {
 		t.Errorf("second open refetched; total fetches = %d, want 1", fetches)
+	}
+}
+
+// TestMessageHTMLRendersABodyTheCacheDidNotKeep proves an open shows the fetched
+// message even when the body cap has already evicted it from the cache.
+func TestMessageHTMLRendersABodyTheCacheDidNotKeep(t *testing.T) {
+	t.Parallel()
+
+	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
+	workers := &fakeWorkers{}
+	h, c := newAPITestServer(t, accounts, workers)
+
+	msg := seedBodyInCache(t, c, store.BodyStateNone, annAddress(), nil)
+
+	workers.exec = func(*worker.Job) worker.JobResult {
+		return worker.JobResult{Bytes: rawHTMLMessage("<p>Fetched</p>")}
+	}
+
+	rec := authedRequest(t, h, http.MethodGet, htmlMessagePath(msg.ID, ""), "", nil)
+	if !strings.Contains(rec.Body.String(), "Fetched") {
+		t.Errorf("open did not render the replied body: %s", rec.Body.String())
 	}
 }
 

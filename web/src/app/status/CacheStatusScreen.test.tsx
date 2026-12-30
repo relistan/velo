@@ -16,6 +16,7 @@ const status: CacheStatus = {
   mailBytes: 3 * 1024 * 1024,
   bodies: 12,
   bodyBytes: 2048,
+  bodyLimitBytes: 536870912,
   attachments: 4,
   attachmentBytes: 512,
   diskBytes: 5 * 1024 * 1024,
@@ -66,6 +67,7 @@ describe("cache status screen", () => {
     const widths = [...document.querySelectorAll<HTMLElement>(".status__meter-fill")].map((el) => el.style.width);
     expect(widths).toEqual(["25%", "25%"]);
     expect(screen.getByText("3.0 MB")).toBeTruthy();
+    expect(screen.getByText("2 KB of 512.0 MB")).toBeTruthy();
     expect(screen.queryByText(strings.status.newest)).toBeNull();
   });
 

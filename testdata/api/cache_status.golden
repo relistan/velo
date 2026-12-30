@@ -13,6 +13,7 @@
     "mailBytes": 0,
     "bodies": 0,
     "bodyBytes": 0,
+    "bodyLimitBytes": 536870912,
     "attachments": 0,
     "attachmentBytes": 0,
     "diskBytes": 4096,
