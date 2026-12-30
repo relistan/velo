@@ -3,413 +3,776 @@ package worker
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"velo/internal/events"
 	"velo/internal/imapc"
 	"velo/internal/search"
 	"velo/internal/store"
+	"velo/internal/testsupport"
 )
 
-// This file drives 029's server pass over the unit-tier fake mail server (plan
-// §5): a hit the cache never saw is ingested and threaded, its text makes a
-// local query match, `search_more` carries the query as typed, a refused plan
-// runs no pass, a refused folder is skipped, a transport failure ends the pass,
-// and a duplicate submission is coalesced.
+// searchGate wraps the fake mail server to record what was fetched and to hold
+// or fail the commands a search test needs to control.
+type searchGate struct {
+	imapc.Opener
 
-// runSearchPass executes one search job directly over the harness's worker, so
-// the test controls the pool and needs no loop.
-func (h *harness) runSearchPass(query string) JobResult {
-	h.t.Helper()
+	// entered receives one value as each held command reaches the server, and
+	// release frees them all when closed.
+	entered chan struct{}
+	release chan struct{}
 
-	w := mustWorker(h.t, h)
-	w.pool = imapc.NewPool(h.mail, h.params().IMAP, "[REDACTED_EMAIL]", "canary-password")
+	holdSearch atomic.Bool
+	holdBody   atomic.Bool
+	failSearch atomic.Bool
 
-	return w.executeJob(context.Background(), NewSearchJob(query))
+	mu           sync.Mutex
+	fetches      []imapc.FetchOptions
+	refuseSelect string
 }
 
-// localMatches runs the local half of a query against the caller's cache and
-// returns the matching thread keys.
-func (h *harness) localMatches(query string, view store.View) []string {
-	h.t.Helper()
+func (g *searchGate) Open(ctx context.Context, cfg imapc.Config) (imapc.Session, error) {
+	s, err := g.Opener.Open(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
 
-	q := search.Parse(query, search.Options{Now: h.clock.Now()})
+	return &searchGateSession{Session: s, g: g}, nil
+}
+
+func (g *searchGate) hold(ctx context.Context) error {
+	g.entered <- struct{}{}
+
+	select {
+	case <-g.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// bodyFetches counts the recorded fetches that asked for a whole message.
+func (g *searchGate) bodyFetches() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	n := 0
+
+	for _, o := range g.fetches {
+		if o.Body {
+			n++
+		}
+	}
+
+	return n
+}
+
+func (g *searchGate) resetFetches() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.fetches = nil
+}
+
+type searchGateSession struct {
+	imapc.Session
+	g *searchGate
+}
+
+func (s *searchGateSession) Select(
+	ctx context.Context, name string, opts *imapc.SelectOptions,
+) (imapc.SelectData, error) {
+	s.g.mu.Lock()
+	refuse := name == s.g.refuseSelect
+	s.g.mu.Unlock()
+
+	if refuse {
+		return imapc.SelectData{}, imapc.ErrServerRefused
+	}
+
+	return s.Session.Select(ctx, name, opts)
+}
+
+func (s *searchGateSession) Search(ctx context.Context, c *imapc.SearchCriteria) (imapc.UIDSet, error) {
+	if s.g.failSearch.Load() {
+		return nil, errors.New("searchGate: transport failure")
+	}
+
+	if s.g.holdSearch.Load() {
+		if err := s.g.hold(ctx); err != nil {
+			return nil, err
+		}
+	}
+
+	return s.Session.Search(ctx, c)
+}
+
+func (s *searchGateSession) Fetch(
+	ctx context.Context, uids imapc.UIDSet, opts *imapc.FetchOptions,
+) ([]imapc.Message, error) {
+	if opts != nil {
+		s.g.mu.Lock()
+		s.g.fetches = append(s.g.fetches, *opts)
+		s.g.mu.Unlock()
+
+		if opts.Body && s.g.holdBody.Load() {
+			if err := s.g.hold(ctx); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	return s.Session.Fetch(ctx, uids, opts)
+}
+
+// searchFixture is a harness whose worker dials through a searchGate and
+// publishes to a recorder. Seed the mailbox, then call start.
+type searchFixture struct {
+	*harness
+	gate *searchGate
+	pub  *fakePublisher
+}
+
+func newSearchFixture(t *testing.T) *searchFixture {
+	t.Helper()
+
+	h := newHarness(t)
+	f := &searchFixture{
+		harness: h,
+		gate: &searchGate{
+			Opener:  h.mail,
+			entered: make(chan struct{}, 8),
+			release: make(chan struct{}),
+		},
+		pub: &fakePublisher{},
+	}
+	h.mgr.cfg.Opener = f.gate
+	h.mgr.cfg.Publisher = f.pub
+	h.mail.SeedFolder("INBOX")
+
+	return f
+}
+
+func (f *searchFixture) search(query string) (JobResult, error) {
+	return f.mgr.Submit(context.Background(), f.userID, NewSearchJob(query), nil)
+}
+
+func (f *searchFixture) mustSearch(query string) {
+	f.t.Helper()
+
+	res, err := f.search(query)
+	if err != nil || res.Err != nil {
+		f.t.Fatalf("search %q: %v / %v", query, err, res.Err)
+	}
+}
+
+type searchReply struct {
+	res JobResult
+	err error
+}
+
+// goSearch runs a search from another goroutine.
+func (f *searchFixture) goSearch(query string) <-chan searchReply {
+	done := make(chan searchReply, 1)
+
+	go func() {
+		res, err := f.search(query)
+		done <- searchReply{res, err}
+	}()
+
+	return done
+}
+
+func (f *searchFixture) awaitHeld() {
+	f.t.Helper()
+
+	testsupport.Await(f.t, f.gate.entered, testsupport.DefaultTimeout)
+}
+
+func (f *searchFixture) published() []events.SearchMore {
+	f.t.Helper()
+
+	var out []events.SearchMore
+
+	for _, ev := range f.pub.byName(events.NameSearchMore) {
+		more, ok := ev.Data.(events.SearchMore)
+		if !ok {
+			f.t.Fatalf("search_more payload = %T", ev.Data)
+		}
+
+		out = append(out, more)
+	}
+
+	return out
+}
+
+// forget drops the cached rows whose subject contains word, so the server's
+// answer holds hits the cache has never seen.
+func (f *searchFixture) forget(folder, word string) {
+	f.t.Helper()
+
+	msgs := f.cacheMessages(folder)
+
+	f.readCache(func(c *store.Cache) {
+		for _, m := range msgs {
+			if !strings.Contains(m.Subject, word) {
+				continue
+			}
+
+			if err := c.DeleteMessage(context.Background(), m.ID); err != nil {
+				f.t.Fatalf("DeleteMessage: %v", err)
+			}
+		}
+	})
+}
+
+// subjects lists what query shows: the local predicate, combined with the
+// server's answer when one is held.
+func (f *searchFixture) subjects(query string) []string {
+	f.t.Helper()
+
+	q := search.Parse(query, search.Options{Now: f.clock.Now()})
+
 	clause := q.SQL()
+	if hits, ok := f.mgr.SearchHits(f.userID, query); ok {
+		clause = q.SQLWithHits(hits)
+	}
 
-	view.Kind = store.ViewSearch
-	view.Search = &store.SearchPredicate{SQL: clause.SQL, Args: clause.Args}
-	view.LiftJunkTrash = q.LiftsJunkTrash()
+	var out []string
 
-	var keys []string
-
-	h.readCache(func(c *store.Cache) {
-		page, err := c.ListThreads(context.Background(), view, 1, 50)
+	f.readCache(func(c *store.Cache) {
+		page, err := c.ListThreads(context.Background(), store.View{
+			Kind:          store.ViewSearch,
+			Search:        &store.SearchPredicate{SQL: clause.SQL, Args: clause.Args},
+			LiftJunkTrash: q.LiftsJunkTrash(),
+		}, 1, 50)
 		if err != nil {
-			h.t.Fatalf("ListThreads(search): %v", err)
+			f.t.Fatalf("ListThreads: %v", err)
 		}
 
 		for _, row := range page.Items {
-			keys = append(keys, row.Key)
+			out = append(out, row.Subject)
 		}
 	})
 
-	return keys
+	slices.Sort(out)
+
+	return out
 }
 
-// TestSearchPassIngestsUnknownHit proves a pass ingests a hit the cache never
-// saw, threads it, stores its text, and a following local search finds it (029
-// plan §5).
-func TestSearchPassIngestsUnknownHit(t *testing.T) {
+// bodyWordMessage builds a message whose only mention of word is in its body.
+func bodyWordMessage(messageID, subject, word string) []byte {
+	return []byte("From: Ann Lee <ann@example.test>\r\n" +
+		"To: Bob Stone <bob@example.test>\r\n" +
+		"Subject: " + subject + "\r\n" +
+		"Date: Mon, 01 Jan 2024 10:00:00 +0000\r\n" +
+		"Message-ID: " + messageID + "\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n\r\n" +
+		"The body mentions " + word + " once.\r\n")
+}
+
+func attachmentMessage(messageID, subject, word string) []byte {
+	return []byte("From: Ann Lee <ann@example.test>\r\n" +
+		"To: Bob Stone <bob@example.test>\r\n" +
+		"Subject: " + subject + "\r\n" +
+		"Date: Mon, 01 Jan 2024 10:00:00 +0000\r\n" +
+		"Message-ID: " + messageID + "\r\n" +
+		"Content-Type: multipart/mixed; boundary=b\r\n\r\n" +
+		"--b\r\nContent-Type: text/plain\r\n\r\nThe body mentions " + word + " once.\r\n" +
+		"--b\r\nContent-Type: application/pdf\r\n" +
+		"Content-Disposition: attachment; filename=report.pdf\r\n\r\ndata\r\n--b--\r\n")
+}
+
+// TestOpenMessageDuringSearch is velo-t16: opening a message must not wait for
+// the server pass.
+func TestOpenMessageDuringSearch(t *testing.T) {
 	t.Parallel()
 
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
+	f := newSearchFixture(t)
+	f.mail.Append("INBOX", rawMessage("<a@test>", "Quokka report", "", ""))
+	f.start()
 
-	// One message the sync caches, one only the pass can find.
-	h.mail.Append("INBOX", rawMessage("<known@test>", "Known message", "", ""))
-	h.mail.Append("INBOX", rawMessage("<hidden@test>", "Hidden quokka report", "", ""))
+	id := f.cacheMessages("INBOX")[0].ID
 
-	// Start with the sync off the way, so the hit is genuinely uncached: drive
-	// a worker whose window cannot see the mailbox yet by syncing only the
-	// newer message via a tiny window.
-	h.start()
+	f.gate.holdSearch.Store(true)
+	searched := f.goSearch("quokka")
+	f.awaitHeld()
 
-	if got := len(h.cacheMessages("INBOX")); got != 2 {
-		t.Fatalf("cached %d messages, want 2 after sync", got)
+	opened := make(chan searchReply, 1)
+
+	go func() {
+		res, err := f.mgr.Submit(context.Background(), f.userID, NewFetchBodyJob(id), nil)
+		opened <- searchReply{res, err}
+	}()
+
+	reply := testsupport.Await(t, opened, testsupport.DefaultTimeout)
+	if reply.err != nil || reply.res.Err != nil {
+		t.Fatalf("open during search: %v / %v", reply.err, reply.res.Err)
 	}
 
-	// Remove the hit's cache row so the pass sees the server-side hit as one the
-	// cache has not seen (the production case: mail older than body_days).
-	h.readCache(func(c *store.Cache) {
-		msgs, err := c.Messages(context.Background(), folderIDOf(h, c, "INBOX"))
-		if err != nil {
-			h.t.Fatalf("Messages: %v", err)
-		}
-
-		for _, m := range msgs {
-			if strings.Contains(m.Subject, "Hidden") {
-				if derr := c.DeleteMessage(context.Background(), m.ID); derr != nil {
-					h.t.Fatalf("DeleteMessage: %v", derr)
-				}
-			}
-		}
-	})
-
-	if got := len(h.cacheMessages("INBOX")); got != 1 {
-		t.Fatalf("cached %d messages, want 1 after removing the hit", got)
+	select {
+	case <-searched:
+		t.Fatal("search finished while its SEARCH was held")
+	default:
 	}
 
-	res := h.runSearchPass("quokka")
-	if res.Err != nil {
-		t.Fatalf("search pass error = %v", res.Err)
+	close(f.gate.release)
+	testsupport.Await(t, searched, testsupport.DefaultTimeout)
+}
+
+// TestSearchPassDownloadsNoBodies proves a body-only word shows both a cached
+// row and a hit the cache never saw, without fetching either body.
+func TestSearchPassDownloadsNoBodies(t *testing.T) {
+	t.Parallel()
+
+	f := newSearchFixture(t)
+	f.mail.Append("INBOX", bodyWordMessage("<c@test>", "Cached", "zebra"))
+	f.mail.Append("INBOX", bodyWordMessage("<u@test>", "Unseen", "zebra"))
+	f.start()
+	f.forget("INBOX", "Unseen")
+	f.gate.resetFetches()
+
+	if got := f.subjects("zebra"); len(got) != 0 {
+		t.Fatalf("local matches before the pass = %v, want none", got)
 	}
 
-	msgs := h.cacheMessages("INBOX")
-	if len(msgs) != 2 {
-		t.Fatalf("cached %d messages after the pass, want 2", len(msgs))
+	f.mustSearch("zebra")
+
+	if n := f.gate.bodyFetches(); n != 0 {
+		t.Errorf("body fetches = %d, want 0", n)
 	}
 
-	// The hit's text is stored, so the local query matches it now.
-	keys := h.localMatches("quokka", store.View{})
-	if len(keys) != 1 {
-		t.Fatalf("local search matched %d conversations, want 1 (%v)", len(keys), keys)
+	if got, want := f.subjects("zebra"), []string{"Cached", "Unseen"}; !slices.Equal(got, want) {
+		t.Errorf("matches = %v, want %v", got, want)
 	}
 
-	// And the hit is threaded, not duplicated: the two messages have distinct
-	// Message-IDs and subjects, so they are two conversations, not three rows of
-	// one duplicated hit.
-	if n := h.ftsMatches("quokka"); n != 1 {
-		t.Errorf("fts matches for the hit's text = %d, want 1", n)
+	want := []events.SearchMore{{Query: "zebra", Merged: true}}
+	if got := f.published(); !slices.Equal(got, want) {
+		t.Errorf("search_more = %+v, want %+v", got, want)
 	}
 }
 
-// TestSearchPassThreadsHitIntoExistingConversation proves a hit that belongs to a
-// cached conversation joins it rather than starting a new one (plan §1).
+// TestSearchPassRepeatedQueryIsNotMerged proves an unchanged answer ends the
+// SPA's refetch loop.
+func TestSearchPassRepeatedQueryIsNotMerged(t *testing.T) {
+	t.Parallel()
+
+	f := newSearchFixture(t)
+	f.mail.Append("INBOX", bodyWordMessage("<a@test>", "One", "zebra"))
+	f.start()
+
+	typed := `"mentions zebra"`
+	f.mustSearch(typed)
+	f.mustSearch(typed)
+
+	want := []events.SearchMore{{Query: typed, Merged: true}, {Query: typed, Merged: false}}
+	if got := f.published(); !slices.Equal(got, want) {
+		t.Errorf("search_more = %+v, want %+v", got, want)
+	}
+}
+
+// TestSearchPassThreadsHitIntoExistingConversation proves an unseen hit joins
+// its cached conversation.
 func TestSearchPassThreadsHitIntoExistingConversation(t *testing.T) {
 	t.Parallel()
 
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
+	f := newSearchFixture(t)
+	f.mail.Append("INBOX", rawMessage("<reply@test>", "Re: Budget", "<parent@test>", "<parent@test>"))
+	f.mail.Append("INBOX", rawMessage("<parent@test>", "Budget", "", ""))
+	f.start()
 
-	// The reply is cached by sync; the parent arrives later through the pass.
-	h.mail.Append("INBOX", rawMessage("<reply@test>", "Re: Budget", "<parent@test>", "<parent@test>"))
-	h.start()
-
-	h.mail.Append("INBOX", rawMessage("<parent@test>", "Budget", "", ""))
-
-	// The parent is already on the server, so the pass sees it as unknown only
-	// when the cache lacks it; Appending after the sync leaves exactly that.
-	h.readCache(func(c *store.Cache) {
-		msgs, err := c.Messages(context.Background(), folderIDOf(h, c, "INBOX"))
+	f.readCache(func(c *store.Cache) {
+		msgs, err := c.Messages(context.Background(), folderIDOf(f.harness, c, "INBOX"))
 		if err != nil {
-			h.t.Fatalf("Messages: %v", err)
+			t.Fatalf("Messages: %v", err)
 		}
 
 		for _, m := range msgs {
-			if m.MessageID == "parent@test" {
-				if derr := c.DeleteMessage(context.Background(), m.ID); derr != nil {
-					h.t.Fatalf("DeleteMessage: %v", derr)
-				}
+			if m.MessageID != "parent@test" {
+				continue
+			}
+
+			if err := c.DeleteMessage(context.Background(), m.ID); err != nil {
+				t.Fatalf("DeleteMessage: %v", err)
 			}
 		}
 	})
 
-	before := h.cacheMessages("INBOX")
+	f.mustSearch("budget")
 
-	var parentThread int64
-
-	if len(before) > 0 && before[0].ThreadID != nil {
-		parentThread = *before[0].ThreadID
+	msgs := f.cacheMessages("INBOX")
+	if len(msgs) != 2 || msgs[0].ThreadID == nil || msgs[1].ThreadID == nil {
+		t.Fatalf("messages = %+v, want two threaded rows", msgs)
 	}
 
-	res := h.runSearchPass("budget")
-	if res.Err != nil {
-		t.Fatalf("search pass error = %v", res.Err)
-	}
-
-	msgs := h.cacheMessages("INBOX")
-	if len(msgs) != 2 {
-		t.Fatalf("cached %d messages, want 2", len(msgs))
-	}
-
-	for _, m := range msgs {
-		if m.ThreadID == nil {
-			t.Fatalf("message %s was not threaded", m.MessageID)
-		}
-
-		if parentThread != 0 && *m.ThreadID != parentThread {
-			t.Errorf("message %s joined thread %d, want the existing %d",
-				m.MessageID, *m.ThreadID, parentThread)
-		}
+	if *msgs[0].ThreadID != *msgs[1].ThreadID {
+		t.Errorf("threads = %d and %d, want one", *msgs[0].ThreadID, *msgs[1].ThreadID)
 	}
 }
 
-// TestSearchPassPublishesSearchMore proves a pass that finishes its scope after
-// merging hits publishes `search_more` with the query as typed and merged true
-// (plan §2.6). The hit is appended after the sync, so the pass genuinely does
-// work; a pass with nothing to merge says merged false (029 review B9,
-// TestSearchPassNoOpDoesNotAskForRefetch).
-func TestSearchPassPublishesSearchMore(t *testing.T) {
+// TestSearchPassFiltersHits proves the cache's own terms still apply to the
+// server's answer, and that a negated word is answered by the server.
+func TestSearchPassFiltersHits(t *testing.T) {
 	t.Parallel()
 
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-	h.mail.Append("INBOX", rawMessage("<s@test>", "Anything", "", ""))
-	h.start()
+	f := newSearchFixture(t)
+	f.mail.Append("INBOX", attachmentMessage("<a@test>", "With", "zebra"))
+	f.mail.Append("INBOX", bodyWordMessage("<b@test>", "Without", "zebra"))
+	f.mail.Append("INBOX", bodyWordMessage("<c@test>", "Other", "wombat"))
+	f.start()
 
-	// Appended after the sync, so the pass sees it as a hit the cache has not
-	// seen and has work to do.
-	h.mail.Append("INBOX", bodyWordMessage("<more@test>", "Report", "exact phrase quokka"))
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{"has:attachment zebra", []string{"With"}},
+		{"-zebra", []string{"Other"}},
+	} {
+		f.mustSearch(tc.query)
 
-	w := mustWorker(t, h)
-	pub := &fakePublisher{}
-	w.cfg.Publisher = pub
-	w.pool = imapc.NewPool(h.mail, h.params().IMAP, "[REDACTED_EMAIL]", "canary-password")
-
-	typed := `"exact phrase" quokka`
-
-	res := w.executeJob(context.Background(), NewSearchJob(typed))
-	if res.Err != nil {
-		t.Fatalf("search pass error = %v", res.Err)
-	}
-
-	got := pub.byName(events.NameSearchMore)
-	if len(got) != 1 {
-		t.Fatalf("search_more events = %d, want 1", len(got))
-	}
-
-	more, ok := got[0].Data.(events.SearchMore)
-	if !ok {
-		t.Fatalf("search_more payload = %T, want events.SearchMore", got[0].Data)
-	}
-
-	if more.Query != typed {
-		t.Errorf("search_more query = %q, want the query as typed %q", more.Query, typed)
-	}
-
-	if !more.Merged {
-		t.Error("search_more merged = false, want true for a pass that merged a hit")
+		if got := f.subjects(tc.query); !slices.Equal(got, tc.want) {
+			t.Errorf("%q matched %v, want %v", tc.query, got, tc.want)
+		}
 	}
 }
 
-// TestSearchPassSkipsRefusedPlan proves a query with no sound server plan runs no
-// pass (028's ServerPass false), so cached results stand alone.
+// TestSearchPassSkipsRefusedPlan proves a query with no sound server plan, or no
+// text term, sends no SEARCH.
 func TestSearchPassSkipsRefusedPlan(t *testing.T) {
 	t.Parallel()
 
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-	h.mail.Append("INBOX", rawMessage("<s@test>", "Anything", "", ""))
-	h.start()
+	f := newSearchFixture(t)
+	f.mail.Append("INBOX", rawMessage("<s@test>", "Anything", "", ""))
+	f.start()
+	f.gate.failSearch.Store(true)
 
-	w := mustWorker(t, h)
-	pub := &fakePublisher{}
-	w.cfg.Publisher = pub
+	f.mustSearch("has:attachment OR quokka")
+	f.mustSearch("is:unread")
 
-	// has:attachment OR text is refused by the IMAP translator, and a query of
-	// only flags has no text term, so neither runs a pass.
-	for _, query := range []string{"has:attachment OR quokka", "is:unread"} {
-		res := w.executeJob(context.Background(), NewSearchJob(query))
-		if res.Err != nil {
-			t.Fatalf("%q: search pass error = %v", query, res.Err)
-		}
-	}
-
-	if n := len(pub.byName(events.NameSearchMore)); n != 0 {
-		t.Errorf("search_more events = %d, want 0 for refused plans", n)
+	if got := f.published(); len(got) != 0 {
+		t.Errorf("search_more = %+v, want none", got)
 	}
 }
 
-// TestSearchPassSkipsRefusedFolder proves one folder the server refuses to SELECT
-// is skipped while the rest of the pass runs (plan §3).
+// TestSearchPassSkipsRefusedFolder proves one refused folder does not cost the
+// rest of the scope.
 func TestSearchPassSkipsRefusedFolder(t *testing.T) {
 	t.Parallel()
 
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-	h.mail.SeedFolder("Archive", "\\Archive")
-	h.mail.Append("INBOX", rawMessage("<a@test>", "quokka inbox", "", ""))
-	h.mail.Append("Archive", rawMessage("<b@test>", "quokka archive", "", ""))
-	h.start()
+	f := newSearchFixture(t)
+	f.mail.SeedFolder("Archive", "\\Archive")
+	f.mail.Append("INBOX", bodyWordMessage("<a@test>", "In inbox", "zebra"))
+	f.mail.Append("Archive", bodyWordMessage("<b@test>", "In archive", "zebra"))
+	f.start()
 
-	w := mustWorker(t, h)
-	pub := &fakePublisher{}
-	w.cfg.Publisher = pub
+	f.gate.mu.Lock()
+	f.gate.refuseSelect = "Archive"
+	f.gate.mu.Unlock()
 
-	// Refuse Archive's SELECT: the INBOX hit still lands, and the pass finishes.
-	inner := openSession(t, h)
-	w.pool = imapc.NewPool(&refusingSelectOpener{inner: inner, refuse: "Archive"},
-		h.params().IMAP, "[REDACTED_EMAIL]", "canary-password")
+	f.mustSearch("zebra")
 
-	// Drop the cached hits so both are unknown to the pass.
-	h.readCache(func(c *store.Cache) {
-		for _, name := range []string{"INBOX", "Archive"} {
-			msgs, err := c.Messages(context.Background(), folderIDOf(h, c, name))
-			if err != nil {
-				h.t.Fatalf("Messages: %v", err)
-			}
-
-			for _, m := range msgs {
-				if derr := c.DeleteMessage(context.Background(), m.ID); derr != nil {
-					h.t.Fatalf("DeleteMessage: %v", derr)
-				}
-			}
-		}
-	})
-
-	res := w.executeJob(context.Background(), NewSearchJob("quokka"))
-	if res.Err != nil {
-		t.Fatalf("search pass error = %v, want a skipped folder, not a failure", res.Err)
+	if got, want := f.subjects("zebra"), []string{"In inbox"}; !slices.Equal(got, want) {
+		t.Errorf("matches = %v, want %v", got, want)
 	}
 
-	if n := len(pub.byName(events.NameSearchMore)); n != 1 {
-		t.Errorf("search_more events = %d, want 1 even with a skipped folder", n)
-	}
-
-	if got := len(h.cacheMessages("INBOX")); got != 1 {
-		t.Errorf("INBOX cached %d after the pass, want the hit", got)
-	}
-
-	if got := len(h.cacheMessages("Archive")); got != 0 {
-		t.Errorf("Archive cached %d after a refused SELECT, want 0", got)
+	if got := f.published(); len(got) != 1 {
+		t.Errorf("search_more = %+v, want one", got)
 	}
 }
 
-// TestSearchPassTransportFailureEndsPass proves a transport failure stops the
-// pass without publishing `search_more`, so the client's notice drops (plan §3).
-func TestSearchPassTransportFailureEndsPass(t *testing.T) {
+// TestSearchPassFailureKeepsPreviousSet proves a failed pass publishes nothing.
+func TestSearchPassFailureKeepsPreviousSet(t *testing.T) {
 	t.Parallel()
 
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-	h.mail.Append("INBOX", rawMessage("<t@test>", "quokka", "", ""))
-	h.start()
+	f := newSearchFixture(t)
+	f.mail.Append("INBOX", bodyWordMessage("<a@test>", "One", "zebra"))
+	f.start()
+	f.mustSearch("zebra")
 
-	w := mustWorker(t, h)
-	pub := &fakePublisher{}
-	w.cfg.Publisher = pub
-	w.pool = imapc.NewPool(&failingSearchOpener{inner: openSession(t, h)},
-		h.params().IMAP, "[REDACTED_EMAIL]", "canary-password")
+	before, _ := f.mgr.SearchHits(f.userID, "zebra")
 
-	res := w.executeJob(context.Background(), NewSearchJob("quokka"))
-	if res.Err == nil {
-		t.Fatal("search pass = nil, want the transport failure surfaced")
+	f.gate.failSearch.Store(true)
+
+	res, err := f.search("zebra")
+	if err != nil || !errors.Is(res.Err, ErrMailServer) {
+		t.Fatalf("search = %v / %v, want ErrMailServer", err, res.Err)
 	}
 
-	if n := len(pub.byName(events.NameSearchMore)); n != 0 {
-		t.Errorf("search_more events = %d, want 0 after a transport failure", n)
+	after, ok := f.mgr.SearchHits(f.userID, "zebra")
+	if !ok || !slices.Equal(before, after) {
+		t.Errorf("held set = %v/%v, want %v", after, ok, before)
+	}
+
+	if got := f.published(); len(got) != 1 {
+		t.Errorf("search_more = %+v, want only the first pass", got)
 	}
 }
 
-// TestDrainJobsCoalescesDuplicateSearch proves a burst of identical search jobs
-// runs one pass (plan §5): the others are answered without a second UID SEARCH.
-func TestDrainJobsCoalescesDuplicateSearch(t *testing.T) {
+// TestSearchPassCapPublishesNothing proves a pass that hits the unseen cap does
+// not claim completeness, and that the next one finishes.
+func TestSearchPassCapPublishesNothing(t *testing.T) {
 	t.Parallel()
 
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-	h.mail.Append("INBOX", rawMessage("<c@test>", "quokka", "", ""))
-	h.start()
-
-	w := mustWorker(t, h)
-	w.pool = imapc.NewPool(h.mail, h.params().IMAP, "[REDACTED_EMAIL]", "canary-password")
-
-	jobs := []*Job{NewSearchJob("quokka"), NewSearchJob("quokka"), NewSearchJob("quokka")}
-
-	for _, j := range jobs {
-		if !w.enqueue(j) {
-			t.Fatal("enqueue = false")
-		}
+	f := newSearchFixture(t)
+	for i := range 2 {
+		f.mail.Append("INBOX", bodyWordMessage("<"+strconv.Itoa(i)+"@test>", "Hit "+strconv.Itoa(i), "zebra"))
 	}
 
-	w.drainJobs()
+	f.start()
+	f.forget("INBOX", "Hit")
+	f.mgr.lookup(f.userID).searchHits = 1
 
-	for i, j := range jobs {
-		select {
-		case res := <-j.result:
-			if res.Err != nil {
-				t.Errorf("job %d error = %v", i, res.Err)
-			}
-		default:
-			t.Fatalf("job %d has no reply", i)
-		}
+	f.mustSearch("zebra")
+
+	if got := f.published(); len(got) != 0 {
+		t.Errorf("search_more = %+v, want none for a capped pass", got)
 	}
 
-	// The coalesced jobs still answered, and the fake saw one SEARCH.
+	if _, ok := f.mgr.SearchHits(f.userID, "zebra"); ok {
+		t.Error("a capped pass stored a set")
+	}
+
+	if got := len(f.cacheMessages("INBOX")); got != 1 {
+		t.Errorf("cached %d, want the one hit under the cap", got)
+	}
+
+	f.mustSearch("zebra")
+
+	if got := len(f.subjects("zebra")); got != 2 {
+		t.Errorf("matches = %d, want 2", got)
+	}
+
+	if got := f.published(); len(got) != 1 {
+		t.Errorf("search_more = %+v, want one once complete", got)
+	}
+}
+
+// TestNewerSearchSupersedesOlder proves only the newer query's pass publishes.
+func TestNewerSearchSupersedesOlder(t *testing.T) {
+	t.Parallel()
+
+	f := newSearchFixture(t)
+	f.mail.SeedFolder("Work")
+	f.start()
+
+	f.gate.holdSearch.Store(true)
+	older := f.goSearch("alpha")
+	f.awaitHeld()
+	newer := f.goSearch("beta")
+	f.awaitHeld()
+	f.mail.ResetCommands()
+	close(f.gate.release)
+
+	testsupport.Await(t, older, testsupport.DefaultTimeout)
+	testsupport.Await(t, newer, testsupport.DefaultTimeout)
+
+	want := []events.SearchMore{{Query: "beta", Merged: true}}
+	if got := f.published(); !slices.Equal(got, want) {
+		t.Errorf("search_more = %+v, want %+v", got, want)
+	}
+
+	if _, ok := f.mgr.SearchHits(f.userID, "alpha"); ok {
+		t.Error("the superseded pass stored a set")
+	}
+
+	// Each pass had one SEARCH held; only the newer one goes on to the second
+	// folder.
 	searches := 0
 
-	for _, cmd := range h.mail.Commands() {
-		if strings.Contains(strings.ToUpper(cmd), "SEARCH") {
+	for _, cmd := range f.mail.Commands() {
+		if cmd == "SEARCH" {
 			searches++
 		}
 	}
 
-	if searches != 1 {
-		t.Errorf("SEARCH commands = %d, want 1 for a coalesced burst", searches)
+	if searches != 3 {
+		t.Errorf("SEARCH commands = %d, want 3", searches)
 	}
 }
 
-// failingSearchOpener hands out a session whose SEARCH fails with a transport
-// error.
-type failingSearchOpener struct {
-	inner imapc.Session
+// TestSameSearchJoinsRunningPass proves a repeated query waits for the pass in
+// flight rather than starting another.
+func TestSameSearchJoinsRunningPass(t *testing.T) {
+	t.Parallel()
+
+	f := newSearchFixture(t)
+	f.start()
+
+	// A finished run still registered: only a caller that joins it sees its
+	// result.
+	sentinel := errors.New("joined")
+	run, _ := f.mgr.lookup(f.userID).search.start("zebra")
+	run.result = JobResult{Err: sentinel}
+	close(run.done)
+
+	res, err := f.search("zebra")
+	if err != nil || !errors.Is(res.Err, sentinel) {
+		t.Fatalf("search = %v / %v, want the running pass's result", err, res.Err)
+	}
 }
 
-// Open returns the failing wrapper.
-func (o *failingSearchOpener) Open(context.Context, imapc.Config) (imapc.Session, error) {
-	return &failingSearchSession{Session: o.inner}, nil
+// TestJoinedSearchCallerCanGiveUp proves a joiner does not outwait its caller.
+func TestJoinedSearchCallerCanGiveUp(t *testing.T) {
+	t.Parallel()
+
+	f := newSearchFixture(t)
+	f.start()
+	f.mgr.lookup(f.userID).search.start("zebra")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := f.mgr.Submit(ctx, f.userID, NewSearchJob("zebra"), nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
 }
 
-// failingSearchSession fails SEARCH.
-type failingSearchSession struct {
-	imapc.Session
+// TestSearchStateKeepsRecentSets proves only the latest queries are held.
+func TestSearchStateKeepsRecentSets(t *testing.T) {
+	t.Parallel()
+
+	var s searchState
+
+	for i := range searchHeldSets + 1 {
+		run, _ := s.start(strconv.Itoa(i))
+		s.store(run, []int64{2, 1, 2})
+		s.finish(run)
+	}
+
+	if _, ok := s.hits("0"); ok {
+		t.Error("the oldest set is still held")
+	}
+
+	got, ok := s.hits("1")
+	if !ok || !slices.Equal(got, []int64{1, 2}) {
+		t.Errorf("hits = %v/%v, want the sorted set", got, ok)
+	}
 }
 
-// Search returns a transport-class failure.
-func (s *failingSearchSession) Search(context.Context, *imapc.SearchCriteria) (imapc.UIDSet, error) {
-	return nil, errors.New("worker: transport test failure")
+// TestSearchHitsWithoutWorker proves no worker means no held answer.
+func TestSearchHitsWithoutWorker(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	if _, ok := h.mgr.SearchHits(h.userID, "zebra"); ok {
+		t.Error("SearchHits = ok with no worker")
+	}
+}
+
+// TestCloseDuringBlockedSearch proves shutdown ends a held SEARCH.
+func TestCloseDuringBlockedSearch(t *testing.T) {
+	t.Parallel()
+
+	f := newSearchFixture(t)
+	f.start()
+	f.gate.holdSearch.Store(true)
+
+	searched := f.goSearch("zebra")
+	f.awaitHeld()
+
+	if err := f.mgr.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reply := testsupport.Await(t, searched, testsupport.DefaultTimeout)
+	if !errors.Is(reply.err, ErrNoWorker) {
+		t.Errorf("search = %v / %v, want ErrNoWorker", reply.err, reply.res.Err)
+	}
+}
+
+// TestCloseDuringPendingIngest proves shutdown releases a pass that is waiting
+// for the loop to ingest its hits.
+func TestCloseDuringPendingIngest(t *testing.T) {
+	t.Parallel()
+
+	f := newSearchFixture(t)
+	f.mail.Append("INBOX", rawMessage("<a@test>", "Kept", "", ""))
+	f.mail.Append("INBOX", rawMessage("<b@test>", "zebra", "", ""))
+	f.start()
+
+	kept := f.cacheMessages("INBOX")
+	f.forget("INBOX", "zebra")
+
+	w := f.mgr.lookup(f.userID)
+
+	// Hold the loop inside a body fetch.
+	f.gate.holdBody.Store(true)
+
+	for _, m := range kept {
+		if m.Subject == "Kept" && !w.enqueue(NewFetchBodyJob(m.ID)) {
+			t.Fatal("enqueue = false")
+		}
+	}
+
+	f.awaitHeld()
+
+	// The loop is busy, so the next wake signal is the pass queueing its ingest.
+	select {
+	case <-w.jobNotify:
+	default:
+	}
+
+	searched := f.goSearch("zebra")
+	testsupport.Await(t, w.jobNotify, testsupport.DefaultTimeout)
+
+	if err := f.mgr.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	testsupport.Await(t, searched, testsupport.DefaultTimeout)
+
+	if got := f.published(); len(got) != 0 {
+		t.Errorf("search_more = %+v, want none", got)
+	}
+}
+
+// TestIngestOnStoppedLoopReturns proves a pass never waits for a loop that will
+// not answer, whether or not the queue has room.
+func TestIngestOnStoppedLoopReturns(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	w := mustWorker(t, h)
+	w.cancel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for range cap(w.jobs) + 1 {
+		if _, err := w.ingestOnLoop(ctx, 1, []uint32{1}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	}
+}
+
+// TestIngestSearchHitsSkipsKnownRows proves the ingest job fetches nothing for
+// rows a sync cached meanwhile, or for a folder that has gone.
+func TestIngestSearchHitsSkipsKnownRows(t *testing.T) {
+	t.Parallel()
+
+	f := newSearchFixture(t)
+	f.mail.Append("INBOX", rawMessage("<a@test>", "One", "", ""))
+	f.start()
+
+	msg := f.cacheMessages("INBOX")[0]
+	w := mustWorker(t, f.harness)
+
+	res := w.ingestSearchHits(context.Background(), msg.FolderID, []uint32{msg.UID})
+	if res.Err != nil || !slices.Equal(res.RowIDs, []int64{msg.ID}) {
+		t.Errorf("ingest = %v / %v, want the cached row", res.RowIDs, res.Err)
+	}
+
+	res = w.ingestSearchHits(context.Background(), msg.FolderID+100, []uint32{msg.UID})
+	if res.Err != nil || len(res.RowIDs) != 0 {
+		t.Errorf("ingest into a missing folder = %v / %v, want nothing", res.RowIDs, res.Err)
+	}
 }
 
 // folderIDOf returns a folder's row id by name.
@@ -428,933 +791,4 @@ func folderIDOf(h *harness, c *store.Cache, name string) int64 {
 	h.t.Fatalf("folder %q not cached", name)
 
 	return 0
-}
-
-// attachmentOnlyMessage builds a message with an attachment and no text part, so
-// its body yields no searchable text while its Subject still matches IMAP TEXT
-// (029 review B1).
-func attachmentOnlyMessage(messageID, subject string) []byte {
-	var b strings.Builder
-
-	b.WriteString("From: Ann Lee <[REDACTED_EMAIL]>\r\n")
-	b.WriteString("To: Bob Stone <[REDACTED_EMAIL]>\r\n")
-	b.WriteString("Subject: " + subject + "\r\n")
-	b.WriteString("Date: Mon, 01 Jan 2024 10:00:00 +0000\r\n")
-	b.WriteString("Message-ID: " + messageID + "\r\n")
-	b.WriteString("MIME-Version: 1.0\r\n")
-	b.WriteString("Content-Type: multipart/mixed; boundary=BOUND\r\n")
-	b.WriteString("\r\n")
-	b.WriteString("--BOUND\r\n")
-	b.WriteString("Content-Type: application/pdf; name=\"report.pdf\"\r\n")
-	b.WriteString("Content-Disposition: attachment; filename=\"report.pdf\"\r\n")
-	b.WriteString("Content-Transfer-Encoding: base64\r\n")
-	b.WriteString("\r\n")
-	b.WriteString("JVBERi0xLjQK\r\n")
-	b.WriteString("--BOUND--\r\n")
-
-	return []byte(b.String())
-}
-
-// TestSearchPassHitCapCountsTextlessHits proves a hit with no text part still
-// spends the per-pass hit cap, so a run of attachment-only hits matched by their
-// Subject cannot be ingested without bound (029 review B1). The subject the query
-// names is in the header, which IMAP TEXT matches even though the body yields no
-// text.
-func TestSearchPassHitCapCountsTextlessHits(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-
-	// Three text-less hits seeded so the folder is cached by the initial sync,
-	// then their cache rows removed so the pass sees each as one the cache has
-	// never seen (the production case).
-	const seeded = 3
-
-	for i := range seeded {
-		h.mail.Append("INBOX", attachmentOnlyMessage(
-			"quokka"+strconv.Itoa(i)+"@test", "Quokka attachment "+strconv.Itoa(i)))
-	}
-
-	h.start()
-
-	h.readCache(func(c *store.Cache) {
-		msgs, err := c.Messages(context.Background(), folderIDOf(h, c, "INBOX"))
-		if err != nil {
-			h.t.Fatalf("Messages: %v", err)
-		}
-
-		for _, m := range msgs {
-			if derr := c.DeleteMessage(context.Background(), m.ID); derr != nil {
-				h.t.Fatalf("DeleteMessage: %v", derr)
-			}
-		}
-	})
-
-	if got := len(h.cacheMessages("INBOX")); got != 0 {
-		t.Fatalf("cached %d after removing the hits, want 0", got)
-	}
-
-	// A hit cap of two: the pass must stop at two even though every hit is
-	// text-less.
-	w := mustWorker(t, h)
-	w.pool = imapc.NewPool(h.mail, h.params().IMAP, "[REDACTED_EMAIL]", "canary-password")
-	w.searchHits = 2
-
-	res := w.executeJob(context.Background(), NewSearchJob("quokka"))
-	if res.Err != nil {
-		t.Fatalf("search pass error = %v", res.Err)
-	}
-
-	got := len(h.cacheMessages("INBOX"))
-	if got != 2 {
-		t.Fatalf("cached %d text-less hits, want exactly the cap (2)", got)
-	}
-}
-
-// TestSearchPassFetchesTextForCachedHeaderHit proves a hit the sync already
-// cached as a header (body_state none, no bodies row) whose *body* holds the only
-// match still gets its text stored, so the local query finds it after one pass
-// (029 review B3). This is the common real case: sync caches headers only.
-func TestSearchPassFetchesTextForCachedHeaderHit(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-
-	// One message whose header does not contain the query word but whose body
-	// does, plus one that does not match at all.
-	h.mail.Append("INBOX", bodyWordMessage("<bodyhit@test>", "Weekly report", "zanzibar"))
-	h.mail.Append("INBOX", rawMessage("<other@test>", "Something else", "", ""))
-
-	// Sync caches both headers (body_state none).
-	h.start()
-
-	msgs := h.cacheMessages("INBOX")
-	if len(msgs) != 2 {
-		t.Fatalf("cached %d messages, want 2 after sync", len(msgs))
-	}
-
-	for _, m := range msgs {
-		if m.BodyState != store.BodyStateNone {
-			t.Fatalf("message %s body_state = %q, want none (headers only)", m.MessageID, m.BodyState)
-		}
-	}
-
-	// Before the pass the local query matches nothing: no body text is cached.
-	if keys := h.localMatches("zanzibar", store.View{}); len(keys) != 0 {
-		t.Fatalf("local search matched %d before the pass, want 0", len(keys))
-	}
-
-	res := h.runSearchPass("zanzibar")
-	if res.Err != nil {
-		t.Fatalf("search pass error = %v", res.Err)
-	}
-
-	// The cached hit's text is now stored, so the local query finds it.
-	keys := h.localMatches("zanzibar", store.View{})
-	if len(keys) != 1 {
-		t.Fatalf("local search matched %d conversations after the pass, want 1 (%v)", len(keys), keys)
-	}
-
-	// The row is the same one, not re-ingested: still two cached messages.
-	if n := len(h.cacheMessages("INBOX")); n != 2 {
-		t.Errorf("cached %d messages after the pass, want 2 (no duplicate)", n)
-	}
-}
-
-// bodyWordMessage builds a message whose Subject lacks word but whose body has it,
-// so only a body-aware search can find it.
-func bodyWordMessage(messageID, subject, word string) []byte {
-	var b strings.Builder
-
-	b.WriteString("From: Ann Lee <[REDACTED_EMAIL]>\r\n")
-	b.WriteString("To: Bob Stone <[REDACTED_EMAIL]>\r\n")
-	b.WriteString("Subject: " + subject + "\r\n")
-	b.WriteString("Date: Mon, 01 Jan 2024 10:00:00 +0000\r\n")
-	b.WriteString("Message-ID: " + messageID + "\r\n")
-	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
-	b.WriteString("\r\n")
-	b.WriteString("The body mentions " + word + " once.\r\n")
-
-	return []byte(b.String())
-}
-
-// TestSearchPassTextBudgetLeavesHitForNextPass proves a hit whose text does not
-// fit the pass's remaining text budget is not ingested headers-only, so a later
-// pass (with a fresh budget) still finds it (029 review B4). The hits are made
-// genuinely unknown to the cache so this isolates the budget bug from B3.
-func TestSearchPassTextBudgetLeavesHitForNextPass(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-
-	// Two messages whose bodies match: the first spends the budget, the second
-	// does not fit, so it is left for a later pass.
-	for i := range 2 {
-		h.mail.Append("INBOX", bodyWordMessage(
-			"zebra"+strconv.Itoa(i)+"@test", "Report "+strconv.Itoa(i), "zebra"))
-	}
-
-	h.start()
-
-	// Remove the hits' cache rows so the pass sees each as unknown (the review's
-	// reproduction), isolating B4 from B3.
-	h.readCache(func(c *store.Cache) {
-		msgs, err := c.Messages(context.Background(), folderIDOf(h, c, "INBOX"))
-		if err != nil {
-			h.t.Fatalf("Messages: %v", err)
-		}
-
-		for _, m := range msgs {
-			if derr := c.DeleteMessage(context.Background(), m.ID); derr != nil {
-				h.t.Fatalf("DeleteMessage: %v", derr)
-			}
-		}
-	})
-
-	// Shrink the pass text budget to a single small body so it stops after one.
-	w := mustWorker(t, h)
-	w.pool = imapc.NewPool(h.mail, h.params().IMAP, "[REDACTED_EMAIL]", "canary-password")
-	w.searchTextBytes = len("The body mentions zebra once.")
-
-	if res := w.executeJob(context.Background(), NewSearchJob("zebra")); res.Err != nil {
-		t.Fatalf("first pass error = %v", res.Err)
-	}
-
-	// One message got its text; the other is not stranded headers-only.
-	if n := len(h.localMatches("zebra", store.View{})); n != 1 {
-		t.Fatalf("after the first pass %d conversations match, want 1", n)
-	}
-
-	// A second pass with the full budget stores the rest: the stranded hit was
-	// left unknown, so the pass revisits it. Reuse the worker (and its cache
-	// handle) rather than paying for another open; only the budget changes.
-	w.searchTextBytes = searchPassTextBytes
-
-	if res := w.executeJob(context.Background(), NewSearchJob("zebra")); res.Err != nil {
-		t.Fatalf("second pass error = %v", res.Err)
-	}
-
-	if n := len(h.localMatches("zebra", store.View{})); n != 2 {
-		t.Fatalf("after the second pass %d conversations match, want 2 (no hit stranded)", n)
-	}
-}
-
-// openCachedBody drives the real on-open body job for a cached message, so the
-// row ends up exactly as opening a message leaves it (raw bytes cached,
-// body_state full, no extracted text) — the shape 029 review B6 is about.
-func (h *harness) openCachedBody(messageID int64) {
-	h.t.Helper()
-
-	res, err := h.mgr.Submit(context.Background(), h.userID, NewFetchBodyJob(messageID), func(ctx context.Context) error {
-		return h.mgr.Ensure(ctx, h.params())
-	})
-	if err != nil {
-		h.t.Fatalf("Submit(fetch body): %v", err)
-	}
-
-	if res.Err != nil {
-		h.t.Fatalf("fetch body error = %v", res.Err)
-	}
-}
-
-// TestSearchPassFindsOpenedMessageBody proves a message the user has opened is
-// still searchable by its body text (029 review B6). An open caches the raw
-// bytes but extracts no text, so before the fix the row was neither "unknown"
-// nor "missing text" (body_state was full and it had a bodies row), and its body
-// match was dropped for good while search_more claimed completeness.
-func TestSearchPassFindsOpenedMessageBody(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-
-	h.mail.Append("INBOX", bodyWordMessage("<opened@test>", "Quarterly report", "zanzibar"))
-	h.start()
-
-	msgs := h.cacheMessages("INBOX")
-	if len(msgs) != 1 {
-		t.Fatalf("cached %d messages, want 1 after sync", len(msgs))
-	}
-
-	// Open the message: the production path stores raw bytes, body_state full,
-	// and leaves the extracted text unset.
-	h.openCachedBody(msgs[0].ID)
-
-	h.readCache(func(c *store.Cache) {
-		m, err := c.Message(context.Background(), msgs[0].ID)
-		if err != nil {
-			t.Fatalf("Message: %v", err)
-		}
-
-		if m.BodyState != store.BodyStateFull {
-			t.Fatalf("body_state after open = %q, want full", m.BodyState)
-		}
-	})
-
-	if keys := h.localMatches("zanzibar", store.View{}); len(keys) != 0 {
-		t.Fatalf("local search matched %d before the pass, want 0 (raw bytes only)", len(keys))
-	}
-
-	if res := h.runSearchPass("zanzibar"); res.Err != nil {
-		t.Fatalf("search pass error = %v", res.Err)
-	}
-
-	if keys := h.localMatches("zanzibar", store.View{}); len(keys) != 1 {
-		t.Fatalf("local search matched %d after the pass, want the opened message", len(keys))
-	}
-
-	// A second pass finds it again and does not duplicate the row.
-	if res := h.runSearchPass("zanzibar"); res.Err != nil {
-		t.Fatalf("second pass error = %v", res.Err)
-	}
-
-	if n := len(h.cacheMessages("INBOX")); n != 1 {
-		t.Fatalf("cached %d messages after the second pass, want 1 (no duplicate)", n)
-	}
-
-	if keys := h.localMatches("zanzibar", store.View{}); len(keys) != 1 {
-		t.Fatalf("local search matched %d after the second pass, want the opened message", len(keys))
-	}
-
-	// Evicting the body must not hide the message for good: the next pass
-	// restores its text, because an evicted body is a target again.
-	h.readCache(func(c *store.Cache) {
-		if _, err := c.EvictBodies(context.Background(), 0); err != nil {
-			t.Fatalf("EvictBodies: %v", err)
-		}
-	})
-
-	if res := h.runSearchPass("zanzibar"); res.Err != nil {
-		t.Fatalf("pass after eviction error = %v", res.Err)
-	}
-
-	if keys := h.localMatches("zanzibar", store.View{}); len(keys) != 1 {
-		t.Fatalf("after eviction and a pass %d match, want the message restored", len(keys))
-	}
-}
-
-// TestSearchPassFindsMatchPastFormerPerMessageCap proves a hit whose only match
-// sits far past 64 KiB is still found (029 review B7). The old path truncated a
-// hit's stored text to 64 KiB, so a term beyond the cut was dropped while the
-// row still looked searched, hiding the hit forever.
-func TestSearchPassFindsMatchPastFormerPerMessageCap(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-
-	// ~84 KiB of filler, then the only match, past any former per-message cap.
-	body := strings.Repeat("filler ", 12000) + "zanzibar at the very end."
-	h.mail.Append("INBOX", bodyWordMessage("<long@test>", "Weekly report", body))
-
-	h.start()
-
-	// Remove the hit's cache row so the pass treats it as unknown and fetches it.
-	h.readCache(func(c *store.Cache) {
-		msgs, err := c.Messages(context.Background(), folderIDOf(h, c, "INBOX"))
-		if err != nil {
-			t.Fatalf("Messages: %v", err)
-		}
-
-		for _, m := range msgs {
-			if derr := c.DeleteMessage(context.Background(), m.ID); derr != nil {
-				t.Fatalf("DeleteMessage: %v", derr)
-			}
-		}
-	})
-
-	if res := h.runSearchPass("zanzibar"); res.Err != nil {
-		t.Fatalf("search pass error = %v", res.Err)
-	}
-
-	if keys := h.localMatches("zanzibar", store.View{}); len(keys) != 1 {
-		t.Fatalf("local search matched %d, want the long body's match (no truncation)", len(keys))
-	}
-
-	// The stored text must contain the term, not a prefix cut before it.
-	h.readCache(func(c *store.Cache) {
-		msgs, err := c.Messages(context.Background(), folderIDOf(h, c, "INBOX"))
-		if err != nil {
-			t.Fatalf("Messages: %v", err)
-		}
-
-		if len(msgs) != 1 {
-			t.Fatalf("cached %d messages, want 1", len(msgs))
-		}
-
-		b, ok, err := c.Body(context.Background(), msgs[0].ID)
-		if err != nil || !ok {
-			t.Fatalf("Body = %v/%v, want the stored text", ok, err)
-		}
-
-		if !strings.Contains(b.Text, "zanzibar") {
-			t.Errorf("stored text (%d bytes) lost the matched term", len(b.Text))
-		}
-	})
-}
-
-// TestSearchPassStoresBodyBiggerThanPassBudget proves a single hit whose text
-// exceeds a whole pass's text budget is still stored whole, so it can never be
-// stranded behind a budget no later pass could fit (029 review B4/B7).
-func TestSearchPassStoresBodyBiggerThanPassBudget(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-	h.mail.Append("INBOX", bodyWordMessage("<large@test>", "Report", "zanzibar"))
-
-	h.start()
-
-	w := mustWorker(t, h)
-	w.pool = imapc.NewPool(h.mail, h.params().IMAP, "[REDACTED_EMAIL]", "canary-password")
-	// A budget far smaller than the message's text.
-	w.searchTextBytes = 4
-
-	if res := w.executeJob(context.Background(), NewSearchJob("zanzibar")); res.Err != nil {
-		t.Fatalf("search pass error = %v", res.Err)
-	}
-
-	if keys := h.localMatches("zanzibar", store.View{}); len(keys) != 1 {
-		t.Fatalf("local search matched %d, want the oversized body stored whole", len(keys))
-	}
-}
-
-// noContentTypeMessage builds an RFC 5322 message with no Content-Type header,
-// which RFC 2045 defines as text/plain. Its body holds the only match (029
-// review B8).
-func noContentTypeMessage(messageID, subject, body string) []byte {
-	var b strings.Builder
-
-	b.WriteString("From: Ann Lee <[REDACTED_EMAIL]>\r\n")
-	b.WriteString("To: Bob Stone <[REDACTED_EMAIL]>\r\n")
-	b.WriteString("Subject: " + subject + "\r\n")
-	b.WriteString("Date: Mon, 01 Jan 2024 10:00:00 +0000\r\n")
-	b.WriteString("Message-ID: " + messageID + "\r\n")
-	b.WriteString("\r\n")
-	b.WriteString(body + "\r\n")
-
-	return []byte(b.String())
-}
-
-// TestSearchPassFindsBodyMatchWithNoContentType proves a message with no
-// Content-Type header is treated as text/plain (RFC 2045's default), so a match
-// in its body is found after one pass rather than being dropped and marked
-// checked forever (029 review B8).
-func TestSearchPassFindsBodyMatchWithNoContentType(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-
-	h.mail.Append("INBOX", noContentTypeMessage(
-		"<nocontenttype@test>", "Weekly report", "The body mentions zanzibar once."))
-
-	h.start()
-
-	// Remove the hit's cache row so the pass fetches it as one the cache has not
-	// seen (the production case).
-	removeHitRows(h, "INBOX")
-
-	if res := h.runSearchPass("zanzibar"); res.Err != nil {
-		t.Fatalf("search pass error = %v", res.Err)
-	}
-
-	if keys := h.localMatches("zanzibar", store.View{}); len(keys) != 1 {
-		t.Fatalf("local search matched %d after the pass, want the no-Content-Type body match", len(keys))
-	}
-
-	// A second pass must not change the answer (the hit is genuinely searched,
-	// not merely retried into the same empty result).
-	if res := h.runSearchPass("zanzibar"); res.Err != nil {
-		t.Fatalf("second pass error = %v", res.Err)
-	}
-
-	if keys := h.localMatches("zanzibar", store.View{}); len(keys) != 1 {
-		t.Fatalf("local search matched %d after the second pass, want 1", len(keys))
-	}
-}
-
-// TestSearchPassFindsPlainPartBehindEmptyHTML proves a multipart/alternative whose
-// plain part holds the match and whose HTML part is a bare/image-only template is
-// still found after one pass (029 review B8). The old extractor preferred the
-// HTML part unconditionally and converted it to "" when it carried no text,
-// discarding the plain part's match and stamping the hit checked.
-func TestSearchPassFindsPlainPartBehindEmptyHTML(t *testing.T) {
-	t.Parallel()
-
-	shapes := map[string]string{
-		"empty body template": "<html><body></body></html>",
-		"image only":          "<html><body><p><img src=\"logo.png\"></p></body></html>",
-	}
-
-	for name, html := range shapes {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			h := newHarness(t)
-			h.mail.SeedFolder("INBOX")
-			h.mail.Append("INBOX", alternativeWithPlainMatch(
-				"<alt@test>", "Transactional message", "zanzibar", html))
-
-			h.start()
-			removeHitRows(h, "INBOX")
-
-			if res := h.runSearchPass("zanzibar"); res.Err != nil {
-				t.Fatalf("search pass error = %v", res.Err)
-			}
-
-			if keys := h.localMatches("zanzibar", store.View{}); len(keys) != 1 {
-				t.Fatalf("local search matched %d, want the plain part's match", len(keys))
-			}
-		})
-	}
-}
-
-// TestSearchPassFindsPlainPartBehindOrdinaryHTML proves a multipart/alternative
-// whose plain part holds the only match and whose HTML part is ordinary prose
-// *without* it is still found after one pass (029 review B10). The old extractor
-// preferred any non-empty HTML alternative, so the plain part IMAP TEXT matched
-// was discarded and the hit was stamped searched forever.
-func TestSearchPassFindsPlainPartBehindOrdinaryHTML(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-	h.mail.Append("INBOX", alternativeWithPlainMatch(
-		"<altprose@test>", "Your booking", "zanzibar",
-		"<html><body><p>Please see the report attached.</p></body></html>"))
-
-	h.start()
-	removeHitRows(h, "INBOX")
-
-	if res := h.runSearchPass("zanzibar"); res.Err != nil {
-		t.Fatalf("search pass error = %v", res.Err)
-	}
-
-	if keys := h.localMatches("zanzibar", store.View{}); len(keys) != 1 {
-		t.Fatalf("local search matched %d, want the plain part's match", len(keys))
-	}
-
-	// The hit is genuinely searched (its text is stored), not marked checked with
-	// text that lacks the term, so no later pass needs to retry it.
-	h.readCache(func(c *store.Cache) {
-		msgs, err := c.Messages(context.Background(), folderIDOf(h, c, "INBOX"))
-		if err != nil {
-			t.Fatalf("Messages: %v", err)
-		}
-
-		if len(msgs) != 1 {
-			t.Fatalf("cached %d messages, want the hit", len(msgs))
-		}
-
-		missing, err := c.CachedMissingText(context.Background(), folderIDOf(h, c, "INBOX"))
-		if err != nil {
-			t.Fatalf("CachedMissingText: %v", err)
-		}
-
-		if _, retry := missing[msgs[0].UID]; retry {
-			t.Errorf("hit listed as missing text (%v), want its text stored", missing)
-		}
-
-		b, ok, err := c.Body(context.Background(), msgs[0].ID)
-		if err != nil || !ok {
-			t.Fatalf("Body = %v/%v, want the stored text", ok, err)
-		}
-
-		if !strings.Contains(b.Text, "zanzibar") {
-			t.Errorf("stored text lost the matched term: %q", b.Text)
-		}
-
-		// The snippet still comes from the part a reader sees, so the union does
-		// not change what the row previews.
-		if want := "Please see the report attached."; msgs[0].Snippet != want {
-			t.Errorf("snippet = %q, want the preferred HTML part %q", msgs[0].Snippet, want)
-		}
-	})
-}
-
-// TestSearchPassFindsMatchInsideForwardedMessage proves a forward whose only
-// match sits inside a message/rfc822 part is found after one pass (029 review
-// B10). The old extractor indexed only text/plain and text/html parts, so a
-// forward with an empty preamble yielded "" and was stamped checked.
-func TestSearchPassFindsMatchInsideForwardedMessage(t *testing.T) {
-	t.Parallel()
-
-	shapes := map[string]struct {
-		preamble    string
-		disposition string
-	}{
-		"empty preamble":   {},
-		"forwarded-marker": {preamble: "---------- Forwarded message ----------"},
-		"forward-as-attachment": {
-			preamble:    "---------- Forwarded message ----------",
-			disposition: "Content-Disposition: attachment; filename=\"forwarded.eml\"\r\n",
-		},
-	}
-
-	for name, shape := range shapes {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			h := newHarness(t)
-			h.mail.SeedFolder("INBOX")
-			h.mail.Append("INBOX", forwardedMessage(
-				"<fwd@test>", "Fwd: shipment", shape.preamble, shape.disposition))
-
-			h.start()
-			removeHitRows(h, "INBOX")
-
-			if res := h.runSearchPass("zanzibar"); res.Err != nil {
-				t.Fatalf("search pass error = %v", res.Err)
-			}
-
-			if keys := h.localMatches("zanzibar", store.View{}); len(keys) != 1 {
-				t.Fatalf("local search matched %d, want the forwarded message's match", len(keys))
-			}
-
-			h.readCache(func(c *store.Cache) {
-				msgs, err := c.Messages(context.Background(), folderIDOf(h, c, "INBOX"))
-				if err != nil {
-					t.Fatalf("Messages: %v", err)
-				}
-
-				if len(msgs) != 1 {
-					t.Fatalf("cached %d messages, want the forward", len(msgs))
-				}
-
-				missing, err := c.CachedMissingText(context.Background(), folderIDOf(h, c, "INBOX"))
-				if err != nil {
-					t.Fatalf("CachedMissingText: %v", err)
-				}
-
-				if _, retry := missing[msgs[0].UID]; retry {
-					t.Errorf("forward listed as missing text (%v), want its text stored", missing)
-				}
-			})
-		})
-	}
-}
-
-// forwardedMessage builds a multipart/mixed forward: a text/plain preamble that
-// may be empty or carry only the forwarded-message marker, and a
-// message/rfc822 part whose own body holds the only match, so only an extractor
-// that descends into the embedded message finds the term (029 review B10).
-func forwardedMessage(messageID, subject, preamble, disposition string) []byte {
-	var b strings.Builder
-
-	b.WriteString("From: Ann Lee <[REDACTED_EMAIL]>\r\n")
-	b.WriteString("To: Bob Stone <[REDACTED_EMAIL]>\r\n")
-	b.WriteString("Subject: " + subject + "\r\n")
-	b.WriteString("Date: Mon, 01 Jan 2024 10:00:00 +0000\r\n")
-	b.WriteString("Message-ID: " + messageID + "\r\n")
-	b.WriteString("MIME-Version: 1.0\r\n")
-	b.WriteString("Content-Type: multipart/mixed; boundary=BOUND\r\n")
-	b.WriteString("\r\n")
-	b.WriteString("--BOUND\r\n")
-	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
-	b.WriteString("\r\n")
-	b.WriteString(preamble + "\r\n")
-	b.WriteString("--BOUND\r\n")
-	b.WriteString("Content-Type: message/rfc822\r\n")
-	b.WriteString(disposition)
-	b.WriteString("\r\n")
-	b.WriteString("From: Carl Diaz <[REDACTED_EMAIL]>\r\n")
-	b.WriteString("To: Ann Lee <[REDACTED_EMAIL]>\r\n")
-	b.WriteString("Subject: shipment\r\n")
-	b.WriteString("MIME-Version: 1.0\r\n")
-	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
-	b.WriteString("\r\n")
-	b.WriteString("The forwarded body mentions zanzibar once.\r\n")
-	b.WriteString("--BOUND--\r\n")
-
-	return []byte(b.String())
-}
-
-// alternativeWithPlainMatch builds a multipart/alternative whose text/plain part
-// holds word and whose text/html part is html, so only a fallback-aware extractor
-// finds the term.
-func alternativeWithPlainMatch(messageID, subject, word, html string) []byte {
-	var b strings.Builder
-
-	b.WriteString("From: Ann Lee <[REDACTED_EMAIL]>\r\n")
-	b.WriteString("To: Bob Stone <[REDACTED_EMAIL]>\r\n")
-	b.WriteString("Subject: " + subject + "\r\n")
-	b.WriteString("Date: Mon, 01 Jan 2024 10:00:00 +0000\r\n")
-	b.WriteString("Message-ID: " + messageID + "\r\n")
-	b.WriteString("MIME-Version: 1.0\r\n")
-	b.WriteString("Content-Type: multipart/alternative; boundary=BOUND\r\n")
-	b.WriteString("\r\n")
-	b.WriteString("--BOUND\r\n")
-	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
-	b.WriteString("\r\n")
-	b.WriteString("The plain part mentions " + word + " once.\r\n")
-	b.WriteString("--BOUND\r\n")
-	b.WriteString("Content-Type: text/html; charset=utf-8\r\n")
-	b.WriteString("\r\n")
-	b.WriteString(html + "\r\n")
-	b.WriteString("--BOUND--\r\n")
-
-	return []byte(b.String())
-}
-
-// TestSearchPassAttachmentOnlyStaysChecked proves an attachment-only message (a
-// message with genuinely no text part) is still marked checked, so the pass does
-// not re-fetch it every run and B1's cap counting stays correct (029 review B8).
-func TestSearchPassAttachmentOnlyStaysChecked(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-	h.mail.Append("INBOX", attachmentOnlyMessage("<att@test>", "Quokka attachment"))
-
-	h.start()
-	removeHitRows(h, "INBOX")
-
-	if res := h.runSearchPass("quokka"); res.Err != nil {
-		t.Fatalf("search pass error = %v", res.Err)
-	}
-
-	// The hit was ingested and marked checked (the bodies text is the empty-string
-	// marker), so it is not a "missing text" target again.
-	h.readCache(func(c *store.Cache) {
-		msgs, err := c.Messages(context.Background(), folderIDOf(h, c, "INBOX"))
-		if err != nil {
-			t.Fatalf("Messages: %v", err)
-		}
-
-		if len(msgs) != 1 {
-			t.Fatalf("cached %d messages, want the attachment-only hit ingested", len(msgs))
-		}
-
-		missing, err := c.CachedMissingText(context.Background(), folderIDOf(h, c, "INBOX"))
-		if err != nil {
-			t.Fatalf("CachedMissingText: %v", err)
-		}
-
-		if _, reFetch := missing[msgs[0].UID]; reFetch {
-			t.Errorf("attachment-only hit listed as missing text (%v), want it marked checked", missing)
-		}
-	})
-}
-
-// TestSearchPassHitCapDoesNotClaimCompleteness proves a pass that stops at the
-// hit cap with hits still unprocessed does not publish `search_more`, because the
-// scope is not finished and a completeness claim would lie to the SPA and, once
-// 030 refetches on it, re-arm a pass that truncates again (029 review B9).
-func TestSearchPassHitCapDoesNotClaimCompleteness(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-
-	// Four matching hits, capped at two: two are ingested, two are left, so the
-	// scope is unfinished.
-	for i := range 4 {
-		h.mail.Append("INBOX", bodyWordMessage(
-			"cap"+strconv.Itoa(i)+"@test", "Report "+strconv.Itoa(i), "zanzibar"))
-	}
-
-	h.start()
-	removeHitRows(h, "INBOX")
-
-	w := mustWorker(t, h)
-	pub := &fakePublisher{}
-	w.cfg.Publisher = pub
-	w.pool = imapc.NewPool(h.mail, h.params().IMAP, "[REDACTED_EMAIL]", "canary-password")
-	w.searchHits = 2
-
-	if res := w.executeJob(context.Background(), NewSearchJob("zanzibar")); res.Err != nil {
-		t.Fatalf("search pass error = %v", res.Err)
-	}
-
-	if n := len(pub.byName(events.NameSearchMore)); n != 0 {
-		t.Errorf("search_more events = %d, want 0 for a hit-cap-truncated pass", n)
-	}
-
-	if got := len(h.cacheMessages("INBOX")); got != 2 {
-		t.Fatalf("cached %d hits, want the cap (2) ingested", got)
-	}
-}
-
-// TestSearchPassTextBudgetDoesNotClaimCompleteness proves a pass that stops when
-// its text budget cannot fit the next hit does not publish `search_more` (029
-// review B9).
-func TestSearchPassTextBudgetDoesNotClaimCompleteness(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-
-	// Three body hits, a budget for one: one is stored, two are left, so the scope
-	// is unfinished.
-	for i := range 3 {
-		h.mail.Append("INBOX", bodyWordMessage(
-			"tb"+strconv.Itoa(i)+"@test", "Report "+strconv.Itoa(i), "zebra"))
-	}
-
-	h.start()
-	removeHitRows(h, "INBOX")
-
-	w := mustWorker(t, h)
-	pub := &fakePublisher{}
-	w.cfg.Publisher = pub
-	w.pool = imapc.NewPool(h.mail, h.params().IMAP, "[REDACTED_EMAIL]", "canary-password")
-	w.searchTextBytes = len("The body mentions zebra once.")
-
-	if res := w.executeJob(context.Background(), NewSearchJob("zebra")); res.Err != nil {
-		t.Fatalf("search pass error = %v", res.Err)
-	}
-
-	if n := len(pub.byName(events.NameSearchMore)); n != 0 {
-		t.Errorf("search_more events = %d, want 0 for a text-budget-truncated pass", n)
-	}
-}
-
-// TestSearchPassNoOpDoesNotAskForRefetch proves a pass with nothing left to merge
-// still ends the notice but publishes `search_more` with merged false, so a 030
-// refetch that submits another pass cannot re-arm a loop (029 review B9's third
-// reproduction) and a repeated query does not hold the notice up.
-func TestSearchPassNoOpDoesNotAskForRefetch(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-	h.mail.Append("INBOX", bodyWordMessage("<noop@test>", "Report", "zanzibar"))
-	h.start()
-
-	// The first pass does the work and publishes merged; subsequent passes have
-	// nothing to merge and publish merged false.
-	w := mustWorker(t, h)
-	pub := &fakePublisher{}
-	w.cfg.Publisher = pub
-	w.pool = imapc.NewPool(h.mail, h.params().IMAP, "[REDACTED_EMAIL]", "canary-password")
-
-	if res := w.executeJob(context.Background(), NewSearchJob("zanzibar")); res.Err != nil {
-		t.Fatalf("first pass error = %v", res.Err)
-	}
-
-	if n := len(pub.byName(events.NameSearchMore)); n != 1 {
-		t.Fatalf("first pass search_more = %d, want 1", n)
-	}
-
-	for i := range 3 {
-		if res := w.executeJob(context.Background(), NewSearchJob("zanzibar")); res.Err != nil {
-			t.Fatalf("repeat pass %d error = %v", i, res.Err)
-		}
-	}
-
-	got := pub.byName(events.NameSearchMore)
-	if len(got) != 4 {
-		t.Fatalf("search_more events = %d after three no-op passes, want 4", len(got))
-	}
-
-	for i, ev := range got {
-		more, ok := ev.Data.(events.SearchMore)
-		if !ok {
-			t.Fatalf("event %d payload = %T, want events.SearchMore", i, ev.Data)
-		}
-
-		if want := i == 0; more.Merged != want {
-			t.Errorf("event %d merged = %v, want %v", i, more.Merged, want)
-		}
-	}
-}
-
-// removeHitRows deletes every cached message row of a folder, so the next pass
-// sees the folder's server-side hits as unknown ones (the production case:
-// mail the cache has not seen).
-func removeHitRows(h *harness, folder string) {
-	h.t.Helper()
-
-	h.readCache(func(c *store.Cache) {
-		msgs, err := c.Messages(context.Background(), folderIDOf(h, c, folder))
-		if err != nil {
-			h.t.Fatalf("Messages: %v", err)
-		}
-
-		for _, m := range msgs {
-			if derr := c.DeleteMessage(context.Background(), m.ID); derr != nil {
-				h.t.Fatalf("DeleteMessage: %v", derr)
-			}
-		}
-	})
-}
-
-// TestSearchPassRetriesUnreadableTextPart proves a hit whose text part could not
-// be decoded (an unrecognised transfer encoding) is left unsearched rather than
-// marked checked, so a later pass with a working reader can still find it (029
-// review B8). Marking it checked would hide a message the local query cannot see
-// for good.
-func TestSearchPassRetriesUnreadableTextPart(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t)
-	h.mail.SeedFolder("INBOX")
-	h.mail.Append("INBOX", unreadableEncodingMessage("<weird@test>", "Quokka report"))
-
-	h.start()
-	removeHitRows(h, "INBOX")
-
-	w := mustWorker(t, h)
-	pub := &fakePublisher{}
-	w.cfg.Publisher = pub
-	w.pool = imapc.NewPool(h.mail, h.params().IMAP, "[REDACTED_EMAIL]", "canary-password")
-
-	if res := w.executeJob(context.Background(), NewSearchJob("quokka")); res.Err != nil {
-		t.Fatalf("search pass error = %v", res.Err)
-	}
-
-	// The hit stays a target, so the pass did not fully finish the scope and must
-	// not claim completeness either.
-	if n := len(pub.byName(events.NameSearchMore)); n != 0 {
-		t.Errorf("search_more events = %d, want 0 for a pass with an unreadable hit", n)
-	}
-
-	// The hit is ingested (ID) but its text could not be decoded, so it must not
-	// be stamped checked: CachedMissingText must still list it for a later pass.
-	h.readCache(func(c *store.Cache) {
-		msgs, err := c.Messages(context.Background(), folderIDOf(h, c, "INBOX"))
-		if err != nil {
-			t.Fatalf("Messages: %v", err)
-		}
-
-		if len(msgs) != 1 {
-			t.Fatalf("cached %d messages, want the unreadable hit ingested", len(msgs))
-		}
-
-		missing, err := c.CachedMissingText(context.Background(), folderIDOf(h, c, "INBOX"))
-		if err != nil {
-			t.Fatalf("CachedMissingText: %v", err)
-		}
-
-		if _, retry := missing[msgs[0].UID]; !retry {
-			t.Errorf("unreadable hit not listed as missing text (%v), want it retryable", missing)
-		}
-	})
-}
-
-// unreadableEncodingMessage builds a message whose body holds the match but whose
-// text part uses an unknown transfer encoding, so the reader cannot decode it.
-func unreadableEncodingMessage(messageID, subject string) []byte {
-	var b strings.Builder
-
-	b.WriteString("From: Ann Lee <[REDACTED_EMAIL]>\r\n")
-	b.WriteString("To: Bob Stone <[REDACTED_EMAIL]>\r\n")
-	b.WriteString("Subject: " + subject + "\r\n")
-	b.WriteString("Date: Mon, 01 Jan 2024 10:00:00 +0000\r\n")
-	b.WriteString("Message-ID: " + messageID + "\r\n")
-	b.WriteString("MIME-Version: 1.0\r\n")
-	b.WriteString("Content-Type: multipart/mixed; boundary=BOUND\r\n")
-	b.WriteString("\r\n")
-	b.WriteString("--BOUND\r\n")
-	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
-	b.WriteString("Content-Transfer-Encoding: x-weird\r\n")
-	b.WriteString("\r\n")
-	b.WriteString("The body mentions zanzibar once.\r\n")
-	b.WriteString("--BOUND--\r\n")
-
-	return []byte(b.String())
 }

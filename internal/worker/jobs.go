@@ -80,10 +80,11 @@ const (
 	JobSend
 	// JobSendUndo cancels an armed send before its deadline (025).
 	JobSendUndo
-	// JobSearch runs a search's server pass: UID SEARCH per folder in scope on
-	// the foreground lane, ingesting and text-storing unknown hits, then
-	// publishing `search_more` (029, SPEC §11.2).
+	// JobSearch runs a search's server pass (029, SPEC §11.2). Like a part fetch
+	// it runs on the caller's goroutine, not the loop.
 	JobSearch
+	// JobSearchIngest caches the headers of a search pass's unseen hits.
+	JobSearchIngest
 	// JobPrefetch queues a bounded, cancelling set of message bodies to fetch for
 	// the visible list page (up to its first 25 uncached messages) ahead of
 	// background sync (velo-c25, velo-qin, velo-39k). It never marks anything
@@ -137,6 +138,8 @@ type Job struct {
 	// SearchQuery is the query text as typed JobSearch re-parses and runs
 	// (029, SPEC §11.2).
 	SearchQuery string
+	// UIDs are the hits JobSearchIngest caches, in folder ID.
+	UIDs []uint32
 
 	result chan JobResult
 }
@@ -157,7 +160,9 @@ type JobResult struct {
 	// draft to reopen.
 	Send          *SendResult
 	DraftIdentity *DraftIdentity
-	Err           error
+	// RowIDs are the cache rows JobSearchIngest's hits have.
+	RowIDs []int64
+	Err    error
 }
 
 // newJob builds a job with its reply channel.
@@ -338,8 +343,8 @@ func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
 		return w.sendDraft(ctx, j.Draft, j.SendDelay)
 	case JobSendUndo:
 		return w.undoSend(j.SendID)
-	case JobSearch:
-		return w.runSearchPass(ctx, j.SearchQuery)
+	case JobSearchIngest:
+		return w.ingestSearchHits(ctx, j.ID, j.UIDs)
 	case JobPrefetch:
 		w.queuePrefetch(j.MessageIDs)
 

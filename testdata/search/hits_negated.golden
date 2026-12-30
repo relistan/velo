@@ -1,0 +1,1 @@
+(((NOT (m.id IN (SELECT rowid FROM message_fts WHERE message_fts MATCH ?) OR NOT EXISTS (SELECT 1 FROM bodies b WHERE b.message_rowid = m.id AND b.text IS NOT NULL)))) OR (m.id IN (SELECT value FROM json_each(?)))) AND ((f.role IS NULL OR f.role NOT IN ('junk', 'trash'))) ["\"hello\"" "[3,7]"]

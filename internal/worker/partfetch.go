@@ -20,7 +20,8 @@ const partIdleClose = 30 * time.Second
 var errWorkerStopped = errors.New("worker: stopped")
 
 // partState is the worker's part-fetch bookkeeping. Part fetches run on their
-// callers' goroutines, not the loop, so it has its own mutex.
+// callers' goroutines, not the loop, so it has its own mutex. Search passes
+// share it: they also run off the loop, on part connections.
 type partState struct {
 	mu sync.Mutex
 	// pool is the user's connection pool, built on first use by either the loop

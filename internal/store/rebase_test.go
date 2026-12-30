@@ -18,8 +18,8 @@ func TestRebaseRowIDsKeepsFTSIndex(t *testing.T) {
 	inbox := seedIngestFolder(t, c, "INBOX", RoleInbox)
 	id, _ := seedViewMessage(t, c, inbox, 1, "needle@test", "needleword", "[REDACTED_EMAIL]", 0, nil)
 
-	if err := c.PutSearchText(ctx, id, "quokka sighting", "quokka"); err != nil {
-		t.Fatalf("PutSearchText: %v", err)
+	if err := c.PutBody(ctx, id, Body{Text: "quokka sighting"}); err != nil {
+		t.Fatalf("PutBody: %v", err)
 	}
 
 	// searchFor is the shipped goldens' predicate shape: a message is a text hit

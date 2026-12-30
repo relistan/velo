@@ -70,20 +70,17 @@
 //     publishes a safe send{failed}; the SMTP password is in memory beside the
 //     IMAP one and is replaced live by PUT /api/smtp_credentials (§5.6).
 //
-//   - Search's server pass (029, SPEC §11.2): runSearchPass re-parses the query
+//   - Search's server pass (029, SPEC §11.2): search.go re-parses the query
 //     text the job carries (one package owns parsing), turns 028's ServerPlan
-//     into UID SEARCH on the foreground lane, one folder in scope at a time, and
-//     ingests the hits the cache has never seen through the one atomic ingest
-//     primitive. Each hit is stored with its whole extracted text — the union of
-//     every readable text part, including one bounded descent into a
-//     message/rfc822 forward, so no term IMAP matched is dropped — and a snippet
-//     from the part a reader sees, so the local FTS query matches it afterwards;
-//     only then is `search_more` published with the query as typed and a
-//     `merged` flag (false for a pass that completed its scope but had nothing
-//     new to ingest, so the client can clear its notice). A refused plan
-//     runs no pass, a refused folder is skipped, a transport failure still ends
-//     the pass, and identical submissions in one drain coalesce to a single UID
-//     SEARCH.
+//     into UID SEARCH, one folder in scope at a time, and matches the answer to
+//     cached headers. No bodies are downloaded. It runs on the caller's
+//     goroutine over a part connection; only the headers of hits the cache has
+//     never seen are ingested on the loop, in chunks. The matching row ids are
+//     held in memory and `search_more` is published with the query as typed and
+//     a `merged` flag (false when the answer is the one already held). A newer
+//     query supersedes the running pass, the same one joins it, a refused plan
+//     runs no pass, a refused folder is skipped, and a failed or capped pass
+//     publishes nothing.
 //
 // Deliberately later: raw QRESYNC (036); body/snippet prefetch across the
 // mailbox (029 plan §6 handoff); the event hub's transport (020).

@@ -276,7 +276,7 @@ func ingestOne(ctx context.Context, c *store.Cache, idx int, folderID int64) err
 
 	// Give half the messages real body text so FTS search has matches.
 	if idx%2 == 0 {
-		if err := c.PutSearchText(ctx, row, bodyText(idx, r), snippet); err != nil {
+		if err := c.PutBody(ctx, row, store.Body{Text: bodyText(idx, r)}); err != nil {
 			return err
 		}
 	}

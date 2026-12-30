@@ -12,12 +12,13 @@ import (
 
 // This file is the search edge (029, SPEC §11.2): view=search on GET
 // /api/threads, the cached predicate compiled from 028's tree, and the
-// fire-and-forget submission of the worker's server pass that fills the cache
-// for mail local search cannot see yet.
+// fire-and-forget submission of the worker's server pass, which asks the mail
+// server for what the cache cannot answer.
 //
-// The local answer never waits for the pass. It returns the cached rows at once
-// and says `searching` while a pass runs, so the SPA can show "Searching older
-// mail…" and merge the `search_more` event (030). A blank query is refused here,
+// The local answer never waits for the pass. With no server answer held yet it
+// returns the cached rows and says `searching`, so the SPA can show "Searching
+// older mail…" and refetch on `search_more` (030). With one held, the rows
+// include it and the pass refreshes quietly. A blank query is refused here,
 // before the cache is opened, so a stray view=search costs nothing.
 
 // searchOptions resolves the injected clock and calendar zone a query's relative
@@ -69,33 +70,49 @@ func (s *server) applyLabelLift(ctx context.Context, c *store.Cache, view *store
 	return nil
 }
 
-// submitSearchPass prepares the worker's server pass for q without holding the
-// response open (029 plan §2.2), and reports whether one will be submitted. A
-// pass runs whenever the plan is sound and the query carries a text-ish term:
-// backfill completeness is not locally provable, so a wrong "nothing to do"
-// would break §11.2's completeness promise. The returned launch function submits
-// the job; the caller invokes it after writing the HTTP answer so a fast pass
-// cannot publish `search_more` before the SPA receives the `searching` answer.
-// A submit failure is logged and the cached rows remain the safe stale result.
-func (s *server) submitSearchPass(user store.User, sess authResult, q *search.Query) (bool, func()) {
-	plan := q.IMAP()
-	if !plan.ServerPass || !q.HasTextTerm() {
-		return false, nil
+// useServer reports whether q needs the server pass, and whether a server
+// answer is already held, in which case view's predicate is widened to include
+// it. A query of header terms needs no server once every header is cached.
+func (s *server) useServer(
+	ctx context.Context, c *store.Cache, userID int64, view *store.View, q *search.Query,
+) (needed, held bool, err error) {
+	if !q.IMAP().ServerPass || !q.HasTextTerm() {
+		return false, false, nil
 	}
 
+	if q.CacheCanAnswer() {
+		complete, err := c.BackfillComplete(ctx)
+		if err != nil || complete {
+			return false, false, err
+		}
+	}
+
+	hits, held := s.deps.Workers.SearchHits(userID, q.Input())
+	if held {
+		clause := q.SQLWithHits(hits)
+		view.Search = &store.SearchPredicate{SQL: clause.SQL, Args: clause.Args}
+	}
+
+	return true, held, nil
+}
+
+// submitSearchPass prepares the worker's server pass for q without holding the
+// response open (029 plan §2.2). The returned launch function submits the job;
+// the caller invokes it after writing the HTTP answer so a fast pass cannot
+// publish `search_more` before the SPA receives the `searching` answer. A submit
+// failure is logged and the cached rows remain the safe stale result.
+func (s *server) submitSearchPass(user store.User, sess authResult, q *search.Query) func() {
 	j := worker.NewSearchJob(q.Input())
 
 	ensure := func(ctx context.Context) error {
 		return s.deps.Workers.Ensure(ctx, s.startParams(user, sess.auth))
 	}
 
-	launch := func() {
+	return func() {
 		go func() {
 			if _, err := s.deps.Workers.Submit(context.Background(), user.ID, j, ensure); err != nil {
 				s.apiLogger().Warn("api: search pass submit failed", "error", err)
 			}
 		}()
 	}
-
-	return true, launch
 }
