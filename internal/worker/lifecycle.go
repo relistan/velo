@@ -629,7 +629,9 @@ func (w *worker) wait(wakeAt time.Time) wake {
 	}
 
 	// Not wakeAt: a clock that moved before NewTimer makes the timer expire
-	// later, and the loop stays parked until it does.
+	// later, and the loop stays parked until it does. A clock that moves between
+	// NewTimer and here leaves this later than the real expiry, so a test must
+	// only advance a settled worker.
 	w.parkMu.Lock()
 	w.parkUntil = armed.Add(remaining)
 	w.parkMu.Unlock()
