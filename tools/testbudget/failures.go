@@ -4,15 +4,17 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // Bounds on what a failing run prints, so a log flood or a goroutine dump
 // cannot bury the report.
 const (
 	headLines    = 60
+	dumpLines    = 500 // a timeout's goroutine dump: the hung test is anywhere in it
 	tailLines    = 20
 	crashContext = 10  // lines kept ahead of a panic or leak report
-	lineBytes    = 500 // longest single output line kept
+	lineBytes    = 500 // longest single output line kept, split between its ends
 	blockLimit   = 10  // output blocks printed per kind of failure
 )
 
@@ -24,20 +26,23 @@ type excerpt struct {
 	tail    []string
 	skipped int // lines dropped before head
 	omitted int // lines dropped between head and tail
+	limit   int // head size once it differs from headLines
 	crashed bool
 }
 
 func (e *excerpt) add(line string) {
-	if len(line) > lineBytes {
-		line = line[:lineBytes] + "...\n"
-	}
+	line = shorten(line)
 
 	if !e.crashed && isCrash(line) {
 		e.crashed = true
 		e.restart()
+
+		if strings.HasPrefix(line, "panic: test timed out") {
+			e.limit = dumpLines
+		}
 	}
 
-	if len(e.head) < headLines {
+	if len(e.head) < max(e.limit, headLines) {
 		e.head = append(e.head, line)
 
 		return
@@ -48,6 +53,25 @@ func (e *excerpt) add(line string) {
 		e.tail = e.tail[1:]
 		e.omitted++
 	}
+}
+
+// shorten cuts the middle out of an over-long line, on character boundaries:
+// an assertion's expected value is often at the end.
+func shorten(line string) string {
+	if len(line) <= lineBytes {
+		return line
+	}
+
+	start, end := lineBytes/2, len(line)-lineBytes/2
+	for !utf8.RuneStart(line[start]) {
+		start--
+	}
+
+	for !utf8.RuneStart(line[end]) {
+		end++
+	}
+
+	return line[:start] + "..." + line[end:]
 }
 
 // restart keeps only the last few lines seen, as context for a crash report.
@@ -160,24 +184,16 @@ func reportFailures(out io.Writer, agg *aggregate) {
 		}
 	}
 
-	// Crash reports go first so the block limit cannot drop them.
-	slices.SortStableFunc(unfinished, func(a, b block) int {
-		switch {
-		case a.text.crashed == b.text.crashed:
-			return 0
-		case a.text.crashed:
-			return -1
-		default:
-			return 1
-		}
-	})
-
 	// TestMain errors, leak checks and init panics report no test at all.
 	for _, pkg := range agg.pkgFailures {
 		if text := agg.pkgOutput[pkg]; !agg.pkgBuildFailed[pkg] && !text.empty() {
 			packages = append(packages, block{pkg + " (package)", text})
 		}
 	}
+
+	crashedFirst(failed)
+	crashedFirst(unfinished)
+	crashedFirst(packages)
 
 	writeBlocks(out, failed)
 	writeBlocks(out, unfinished)
@@ -192,6 +208,19 @@ func reportFailures(out io.Writer, agg *aggregate) {
 	if len(agg.pkgFailures) > 0 {
 		printf(out, "failing packages: %s\n", strings.Join(agg.pkgFailures, ", "))
 	}
+}
+
+// crashedFirst orders crash reports ahead so the block limit cannot drop them.
+func crashedFirst(blocks []block) {
+	rank := func(b block) int {
+		if b.text != nil && b.text.crashed {
+			return 0
+		}
+
+		return 1
+	}
+
+	slices.SortStableFunc(blocks, func(a, b block) int { return rank(a) - rank(b) })
 }
 
 func buildBlocks(agg *aggregate) []block {

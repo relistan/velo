@@ -15,7 +15,6 @@ import (
 
 	"velo/internal/config"
 	"velo/internal/imapc"
-	"velo/internal/netguard"
 	"velo/internal/netguard/netguardtest"
 	"velo/internal/signin"
 	"velo/internal/store"
@@ -211,7 +210,7 @@ func TestSigninMigrations(t *testing.T) {
 
 // signalResolver reports the first host looked up through it.
 type signalResolver struct {
-	netguard.Resolver
+	*netguardtest.FakeResolver
 	hosts chan string
 }
 
@@ -221,7 +220,7 @@ func (r signalResolver) LookupNetIP(ctx context.Context, network, host string) (
 	default:
 	}
 
-	return r.Resolver.LookupNetIP(ctx, network, host)
+	return r.FakeResolver.LookupNetIP(ctx, network, host)
 }
 
 // TestNewAppWiresWorkers proves newApp builds a worker Manager, that its sign-in
@@ -246,8 +245,8 @@ func TestNewAppWiresWorkers(t *testing.T) {
 	clock := clockwork.NewFakeClock()
 
 	resolver := signalResolver{
-		Resolver: netguardtest.NewFakeResolver().Set("imap.example.com", netip.MustParseAddr("93.184.216.34")),
-		hosts:    make(chan string, 1),
+		FakeResolver: netguardtest.NewFakeResolver().Set("imap.example.com", netip.MustParseAddr("93.184.216.34")),
+		hosts:        make(chan string, 1),
 	}
 
 	app, err := newApp(&cfg, st, clock, resolver)

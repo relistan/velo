@@ -127,9 +127,19 @@ func excerptFor(m map[string]*excerpt, key string) *excerpt {
 	return m[key]
 }
 
+// isProgress reports go test's "=== RUN" lines, which only repeat a test's name.
+func isProgress(line string) bool {
+	for _, marker := range []string{"=== RUN ", "=== PAUSE ", "=== CONT ", "=== NAME "} {
+		if strings.HasPrefix(line, marker) {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (a *aggregate) addOutput(ev testEvent) {
-	// "=== RUN" and friends only repeat the test's name.
-	if strings.HasPrefix(ev.Output, "=== ") {
+	if isProgress(ev.Output) {
 		return
 	}
 
