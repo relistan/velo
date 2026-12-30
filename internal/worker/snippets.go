@@ -186,6 +186,8 @@ func (w *worker) fetchRemoteSnippets(
 	case errors.Is(err, imapc.ErrMalformedResponse):
 		// One unparseable BODYSTRUCTURE spoils the whole response (velo-4og), so
 		// halve until the message that causes it is alone.
+		*failures--
+
 		// With the budget spent, give up on this chunk; readable ones still
 		// cost a single fetch each.
 		if len(uids) == 1 || *failures <= 0 {
@@ -195,8 +197,6 @@ func (w *worker) fetchRemoteSnippets(
 
 			return nil
 		}
-
-		*failures--
 
 		half := len(uids) / 2
 		if err := w.fetchRemoteSnippets(ctx, folder, uids[:half], found, failures); err != nil {
