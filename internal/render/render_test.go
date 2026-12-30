@@ -106,6 +106,19 @@ func TestPartChoice(t *testing.T) {
 			want: "solo plain",
 		},
 		{
+			name: "no_content_type_is_plain",
+			raw:  "From: sender@example.com\r\nSubject: bare\r\n\r\nfirst <line>\r\nsecond line\r\n",
+			kind: render.KindPlain,
+			want: "first &lt;line&gt;<br/>\nsecond line",
+		},
+		{
+			name: "part_without_content_type_is_plain",
+			raw: "Content-Type: multipart/mixed; boundary=B\r\n\r\n" +
+				"--B\r\n\r\nuntyped part\r\n--B--\r\n",
+			kind: render.KindPlain,
+			want: "untyped part",
+		},
+		{
 			name: "nested_alternative_in_mixed",
 			raw: "Content-Type: multipart/mixed; boundary=OUT\r\n\r\n" +
 				"--OUT\r\nContent-Type: multipart/alternative; boundary=IN\r\n\r\n" +

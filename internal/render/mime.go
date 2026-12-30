@@ -72,6 +72,9 @@ func pickPart(raw []byte) (chosenPart, bool, error) {
 
 		ct, params, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
 		ct = strings.ToLower(ct)
+		if ct == "" {
+			ct = "text/plain" // RFC 2045 §5.2
+		}
 		flowed := strings.EqualFold(params["format"], "flowed")
 
 		switch ct {
