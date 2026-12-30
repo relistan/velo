@@ -74,8 +74,9 @@ func TestAggregateBuildOutputAndTimestamps(t *testing.T) {
 	if len(a.buildFails) != 1 || a.buildFails[0] != "velo/x" {
 		t.Errorf("buildFails = %v", a.buildFails)
 	}
-	if got := a.buildOutput.String(); got != "compiler says no" {
-		t.Errorf("buildOutput = %q", got)
+	// An event naming neither package keys its output under "".
+	if got := a.buildOutput[""]; got.empty() || got.head[0] != "compiler says no" {
+		t.Errorf("buildOutput = %+v", got)
 	}
 }
 

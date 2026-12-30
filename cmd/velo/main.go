@@ -130,7 +130,7 @@ func serve(cfg *config.Config, logger *slog.Logger) error {
 		return fmt.Errorf("ensure %s secret: %w", secretName, err)
 	}
 
-	app, err := newApp(cfg, st, clock)
+	app, err := newApp(cfg, st, clock, net.DefaultResolver)
 	if err != nil {
 		return err
 	}

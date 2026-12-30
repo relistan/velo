@@ -53,9 +53,10 @@ type app struct {
 }
 
 // newApp builds every service dependency from the loaded config. All
-// environment/clock/random/system-resolver reads happen here, in cmd/velo
-// (TESTING.md §4.5).
-func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, error) {
+// environment/clock/random/system-resolver reads happen in cmd/velo
+// (TESTING.md §4.5). The resolver for mail-server dialing is a parameter so that
+// no test looks a mail server up for real.
+func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock, resolver netguard.Resolver) (*app, error) {
 	trusted, err := auth.ParseTrustedProxies(cfg.HTTP.TrustedProxies)
 	if err != nil {
 		return nil, err
@@ -73,10 +74,8 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock) (*app, er
 		return nil, err
 	}
 
-	// The system resolver is lint-legal only here (TESTING.md §11.5); it drives
-	// both the network guard's dialing and the pre-auth SRV discovery.
 	conn := netguard.New(netguard.Config{
-		Resolver: net.DefaultResolver,
+		Resolver: resolver,
 		Dialer:   netguard.DefaultDialer(),
 		RootCAs:  pool,
 		Policy: netguard.Policy{
