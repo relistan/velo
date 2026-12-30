@@ -1755,8 +1755,23 @@ export function createShellStore(deps: ShellDeps): ShellStore {
 
     const gen = generation;
 
+    // Re-reading the conversation on screen must not mark it read, or a Mark
+    // unread or an Undo made here or in another tab would not survive it. Only
+    // mail that arrived since it was shown still is.
+    const shown = detailState.value;
+    const known =
+      !useCache && shown.kind === "ready" && shown.detail.key === key
+        ? new Set(shown.detail.messages.map((m) => m.id))
+        : null;
+    let marking = known === null;
+
     try {
-      const detail = await deps.api.thread(key, query);
+      let detail = await deps.api.thread(key, marking ? query : { ...query, prefetch: true });
+      if (known !== null && generation === gen && detail.messages.some((m) => m.unread && !known.has(m.id))) {
+        marking = true;
+        detail = await deps.api.thread(key, query);
+      }
+
       if (generation !== gen) {
         return null;
       }
@@ -1771,6 +1786,12 @@ export function createShellStore(deps: ShellDeps): ShellStore {
       prefetchedDetails.delete(detailKey(canonicalKey, query));
       detailCache.set(cacheKey, detail);
       detailCache.set(detailKey(canonicalKey, query), detail);
+      // Left unread by a non-marking read: treated like a prefetch, so the next
+      // open marks it.
+      if (!marking && detail.unread) {
+        prefetchedDetails.add(cacheKey);
+        prefetchedDetails.add(detailKey(canonicalKey, query));
+      }
 
       if (canonicalKey !== key) {
         const nextRoute: Route = { ...current, threadKey: canonicalKey };
