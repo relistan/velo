@@ -261,11 +261,9 @@ func (h *harness) start() {
 	h.settle()
 }
 
-// settle waits until the worker loop is parked in wait(). A fake-clock timer
-// alone is not enough: a bounded acquire or redial arms one while the loop is
-// still busy, so settle also waits for the loop's own parked signal. The timer
-// wait comes first so a clock advance that fired the old wait timer is observed
-// before the stale parked state is read.
+// settle waits until the worker loop is parked in wait(), or has stopped. It
+// asks the loop rather than counting fake-clock timers: a bounded acquire or an
+// Undo Send window arms one that says nothing about the loop.
 func (h *harness) settle() {
 	h.t.Helper()
 
@@ -276,10 +274,6 @@ func (h *harness) settle() {
 
 	go func() {
 		defer close(done)
-
-		if err := h.clock.BlockUntilContext(ctx, 1); err != nil {
-			return
-		}
 
 		w := h.mgr.lookup(h.userID)
 		if w == nil {

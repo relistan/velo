@@ -124,13 +124,15 @@ type worker struct {
 	bodyHorizon time.Time
 
 	// parkCh is closed while the loop is parked in wait() with no wake queued,
-	// and replaced with an open channel when one is signalled or the loop wakes,
-	// guarded by parkMu. A test waits on it to know the loop is idle: the fake
-	// clock's timer count cannot say so, since a bounded acquire or redial arms
-	// a timer too while the loop is busy.
+	// and replaced with an open channel when one is signalled, the wait timer
+	// expires or the loop wakes, guarded by parkMu. A test waits on it to know
+	// the loop is idle: the fake clock's timer count cannot say so, since a
+	// bounded acquire or redial arms a timer too while the loop is busy, and so
+	// does an Undo Send window. parkUntil is when the wait timer expires.
 	parkMu    sync.Mutex
 	parkCh    chan struct{}
 	parkedNow bool
+	parkUntil time.Time
 
 	// syncCheckpoint is the active sync pass's yield hook (velo-39k), set only
 	// while syncPassWith runs on the loop goroutine. Sync calls yieldSync before
@@ -621,9 +623,16 @@ func (w *worker) wait(wakeAt time.Time) wake {
 	// later instant, so the timer would fire a jump too late. If the deadline is
 	// already reached, treat it as fired rather than sleeping past it
 	// (TESTING §3.1, §4.5).
-	if !w.cfg.Clock.Now().Before(wakeAt) {
+	armed := w.cfg.Clock.Now()
+	if !armed.Before(wakeAt) {
 		return wakeTimer
 	}
+
+	// Not wakeAt: a clock that moved before NewTimer makes the timer expire
+	// later, and the loop stays parked until it does.
+	w.parkMu.Lock()
+	w.parkUntil = armed.Add(remaining)
+	w.parkMu.Unlock()
 
 	w.setParked(true)
 	defer w.setParked(false)
@@ -688,10 +697,15 @@ func (w *worker) setParkedLocked(parked bool) {
 }
 
 // parked returns a channel that is closed while the loop is parked in wait().
-// Tests use it to synchronise on an idle loop without sleeping.
+// Tests use it to synchronise on an idle loop without sleeping. A loop whose
+// wait timer has expired is about to wake, so it no longer counts as parked.
 func (w *worker) parked() <-chan struct{} {
 	w.parkMu.Lock()
 	defer w.parkMu.Unlock()
+
+	if w.parkedNow && !w.parkUntil.IsZero() && !w.cfg.Clock.Now().Before(w.parkUntil) {
+		w.setParkedLocked(false)
+	}
 
 	return w.parkCh
 }
