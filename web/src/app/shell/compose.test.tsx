@@ -5,6 +5,9 @@ import type { SessionResponse, ThreadDetail, ThreadsResponse } from "../api/type
 import { FakeApi } from "../../testing/FakeApi";
 import { renderApp } from "../../testing/renderApp";
 import { strings } from "../strings";
+// The editor is loaded lazily in the app. Loading it with the file keeps that
+// cost out of whichever test happens to run first, and out of its 1 s limit.
+import "../../compose/tiptap";
 
 // The compose-launcher integration (026, plan §1, §4): the navigation's Compose
 // button opens the docked window, and a conversation's Reply seeds it with the
@@ -345,12 +348,14 @@ describe("Focus on starting a reply (SPEC §15.4)", () => {
     const user = userEvent.setup({ delay: null });
     const { navigation } = await openConversation();
 
-    await user.click(await screen.findByRole("button", { name: strings.compose.reply }));
+    // The shortcut and a navigation reach the same states as the buttons without
+    // two role queries over the whole app, which this test is not about.
+    await user.keyboard("r");
     await expectCaretAtStartOfBody();
 
-    await user.click(screen.getByRole("button", { name: strings.conversation.back }));
+    act(() => navigation.backTo("/inbox"));
     await waitFor(() => expect(body()).toBeNull());
-    navigation.backTo("/inbox/keythread");
+    act(() => navigation.backTo("/inbox/keythread"));
 
     const heading = await screen.findByRole("heading", { level: 1, name: "Hello there" });
     await waitFor(() => {
