@@ -325,7 +325,8 @@ func TestSnippetFetchGivesUpOnMalformedStructures(t *testing.T) {
 
 	r.fill(r.ids...)
 
-	if failed >= count {
+	// The budget, plus one for each half and chunk still unasked when it ran out.
+	if failed > snippetFailureBudget+8 {
 		t.Errorf("failed fetches = %d for %d messages", failed, count)
 	}
 
