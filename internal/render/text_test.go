@@ -177,3 +177,76 @@ func TestMessageTextBoundsNesting(t *testing.T) {
 		t.Fatalf("MessageText(40 deep) = %q, want nothing past the depth bound", got)
 	}
 }
+
+func TestSearchText(t *testing.T) {
+	t.Parallel()
+
+	alternative := "Content-Type: multipart/alternative; boundary=A\r\n\r\n" +
+		"--A\r\nContent-Type: text/plain\r\n\r\nthe plain one\r\n" +
+		"--A\r\nContent-Type: text/html\r\n\r\n<p>the html one</p>\r\n--A--\r\n"
+	forwarded := func(header string) string {
+		return "Content-Type: multipart/mixed; boundary=M\r\n\r\n" +
+			"--M\r\nContent-Type: text/plain\r\n\r\nsee below\r\n" +
+			"--M\r\n" + header + "\r\n\r\nSubject: old\r\n" + alternative + "\r\n--M--\r\n"
+	}
+
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"both alternatives", alternative, "the plain one the html one"},
+		{
+			"alternatives that read the same are kept once",
+			strings.Replace(alternative, "the plain one", "the html one", 1), "the html one",
+		},
+		{"inline forward", forwarded("Content-Type: message/rfc822"), "see below the plain one the html one"},
+		{
+			"forward as attachment",
+			forwarded("Content-Type: message/rfc822\r\nContent-Disposition: attachment; filename=old.eml"),
+			"see below the plain one the html one",
+		},
+		{
+			"no attachments",
+			"Content-Type: multipart/mixed; boundary=M\r\n\r\n" +
+				"--M\r\nContent-Type: text/plain\r\nContent-Disposition: attachment\r\n\r\nattached\r\n" +
+				"--M\r\nContent-Type: text/plain\r\n\r\nbody\r\n--M--\r\n",
+			"body",
+		},
+		{"unknown encoding", "Content-Transfer-Encoding: x-odd\r\n\r\nzzz", ""},
+		{"forward with an unknown encoding", forwarded("Content-Type: message/rfc822\r\nContent-Transfer-Encoding: x-odd"), "see below"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := render.SearchText([]byte(tc.raw), 1000); got != tc.want {
+				t.Fatalf("SearchText = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSearchTextIsBounded(t *testing.T) {
+	t.Parallel()
+
+	raw := "Content-Type: multipart/alternative; boundary=A\r\n\r\n" +
+		"--A\r\nContent-Type: text/plain\r\n\r\nabcde\r\n" +
+		"--A\r\nContent-Type: text/html\r\n\r\nfghij\r\n--A--\r\n"
+
+	for limit := 1; limit <= 11; limit++ {
+		if got := render.SearchText([]byte(raw), limit); utf8.RuneCountInString(got) > limit {
+			t.Errorf("SearchText(limit %d) = %q", limit, got)
+		}
+	}
+
+	deep := "deepest"
+	for range 40 {
+		deep = "Content-Type: message/rfc822\r\n\r\n" + deep
+	}
+
+	if got := render.SearchText([]byte(deep), 100); got != "" {
+		t.Errorf("SearchText(40 forwards deep) = %q, want nothing past the depth bound", got)
+	}
+}

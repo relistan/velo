@@ -21,11 +21,13 @@ import (
 // No path mixes the two: a reader that expects deflated bytes (RawMessage) is
 // never handed a PutBody value, and a body that fails to inflate is treated as
 // uncached by the caller, never a 500. bodies.text is untouched by
-// PutRawMessage, so 029's body-text work is not clobbered by a later open.
+// PutRawMessage, so a second store does not clobber the search text.
 //
 // bodies.text NULL means no text was extracted, and search relies on that: a
 // negated word only matches a row whose text the index holds.
-// PutRawMessage/PutTextBody therefore insert NULL, not the empty string.
+// PutRawMessage/PutTextBody therefore insert NULL, not the empty string. The
+// worker fills it afterwards with SetBodyText, where the empty string means the
+// body holds no words.
 
 // Body-state values recorded in messages.body_state. "none" is the ingest
 // default (spec'd by the schema); "full" means a complete raw message is cached
@@ -38,7 +40,7 @@ const (
 
 // PutRawMessage stores the raw RFC 5322 message for a cached message, deflated,
 // and marks the message's body_state full in the same transaction. An existing
-// non-empty bodies.text is preserved (029 fills it; an open must not erase it),
+// non-empty bodies.text is preserved (an open must not erase it),
 // and any stale mime is replaced. It is a no-op-free write: the message row must
 // exist.
 func (c *Cache) PutRawMessage(ctx context.Context, messageRowID int64, raw []byte) error {
@@ -110,10 +112,80 @@ func (c *Cache) RawMessage(ctx context.Context, messageRowID int64) ([]byte, boo
 	return raw, true, nil
 }
 
+// UnindexedBody reads the stored message of a body whose search text has not
+// been extracted. ok is false when there is nothing to do.
+func (c *Cache) UnindexedBody(ctx context.Context, messageRowID int64) ([]byte, bool, error) {
+	var mime []byte
+
+	err := c.db.QueryRowContext(ctx,
+		`SELECT mime FROM bodies WHERE message_rowid = ? AND text IS NULL AND mime IS NOT NULL`,
+		messageRowID).Scan(&mime)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+
+	if err != nil {
+		return nil, false, fmt.Errorf("store: read unindexed body: %w", err)
+	}
+
+	raw, err := inflateBody(mime)
+	if err != nil {
+		return nil, false, fmt.Errorf("store: inflate unindexed body: %w", err)
+	}
+
+	return raw, true, nil
+}
+
+// UnindexedBodies lists the messages whose cached body has no search text,
+// newest first.
+func (c *Cache) UnindexedBodies(ctx context.Context) ([]int64, error) {
+	// CROSS JOIN makes the few bodies drive the query, not every message.
+	rows, err := c.db.QueryContext(ctx, `
+		SELECT b.message_rowid FROM bodies b
+		CROSS JOIN messages m ON m.id = b.message_rowid
+		WHERE b.text IS NULL AND b.mime IS NOT NULL
+		ORDER BY m.internal_date DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list unindexed bodies: %w", err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	var ids []int64
+
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: scan unindexed body: %w", err)
+		}
+
+		ids = append(ids, id)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list unindexed bodies: %w", err)
+	}
+
+	return ids, nil
+}
+
+// SetBodyText stores a cached body's search text, which indexes it. A body that
+// has gone in the meantime is left gone.
+func (c *Cache) SetBodyText(ctx context.Context, messageRowID int64, text string) error {
+	if _, err := c.db.ExecContext(ctx,
+		`UPDATE bodies SET text = ? WHERE message_rowid = ?`, text, messageRowID); err != nil {
+		return fmt.Errorf("store: set body text: %w", err)
+	}
+
+	c.noteBodyWrite(len(text))
+
+	return nil
+}
+
 // PutTextBody stores a reduced (text-only) RFC 5322 message for a cached
 // message, deflated, and marks body_state text in one transaction (017,
 // SPEC §9.4). Unlike PutRawMessage it preserves an existing bodies.text, so a
-// later open of an over-cap message never clobbers 029's searchable text. The
+// later open of an over-cap message never clobbers its searchable text. The
 // message row must exist.
 func (c *Cache) PutTextBody(ctx context.Context, messageRowID int64, raw []byte) error {
 	deflated, err := deflateBody(raw)

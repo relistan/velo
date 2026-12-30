@@ -769,8 +769,9 @@ so lists, folder chips and search-by-header stay fast on a wholly backfilled
 mailbox regardless of `body_days`. Only `bodies` (text and raw MIME) is
 bounded, by age and by size; attachment bytes downloaded on their own are
 never stored. A message whose body has been evicted is fully functional —
-it is simply fetched from the server when opened. Text terms are searched
-server-side (§11.2).
+it is simply fetched from the server when opened. Body text is searched
+locally for stored bodies and on the server for the rest (§11.2). Removing a
+body removes its words from the index and keeps the header terms.
 
 - **`body_disk_mb`** caps each user's stored text and raw MIME, as stored
   (compressed). The write that crosses it evicts oldest-first (by
@@ -812,8 +813,7 @@ On worker start, and then on every trigger, the worker syncs folders:
    on the background connection, until every folder is complete.
 6. **Bodies.** Each pass starts by applying `body_days` and `body_disk_mb`
    (§9.2). It downloads no bodies: they are cached only by opening a
-   message or by the list-page prefetch (§9.4). Nothing extracts their text
-   into `bodies.text` yet, so body words are searched on the server (§11.2).
+   message or a draft, or by the list-page prefetch (§9.4).
 
 Order matters for first sign-in: the newest 50 Inbox headers and their
 snippets are fetched before anything else and announced with a `changed`
@@ -855,6 +855,11 @@ retries the folder it died in, and a restarted worker does one full pass.
   it (up to 2 MiB raw, deflated), and parses it. Larger messages store
   only text parts; their attachments are streamed from the server on
   download.
+- Whatever is stored gets its search text into `bodies.text` (§11.2) after
+  the reply, so no open waits for it. Nothing is downloaded for search. A
+  body cached without text (by an earlier release, or a worker that stopped
+  in between) is indexed by the next worker when nothing else is waiting, one
+  at a time.
 
 ### 9.5 Lifetime
 
@@ -944,7 +949,14 @@ operators are treated as text, never as errors.
 The tree becomes one SQL query: text terms as an FTS5 `MATCH` and
 everything else as `WHERE` clauses, grouped into conversations and
 sorted by date. This covers every cached header and every message whose
-body text is cached.
+body text is cached, so those appear before the server answers.
+
+Body text is what a reader can see in the message: every inline
+`text/plain` and `text/html` part, both sides of an alternative (the server
+matches a word in either), and forwarded `message/rfc822` messages, even
+when attached. Attachments are not body text. It is cut at 131,072
+characters per message. A text-only over-cap body (§9.4) holds the HTML
+alternative alone where there are two.
 
 A search also asks the mail server, unless it has no text term, or the
 cache can answer it: only `from:` `to:` `cc:` `subject:` terms (plus
