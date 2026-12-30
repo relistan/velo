@@ -18,7 +18,7 @@ import { Icon } from "../../design/IconSprite";
 import { strings } from "../strings";
 import type { ShellStore } from "../shell/store";
 import { ActionToolbar } from "./ActionToolbar";
-import { collapseMessages } from "./collapse";
+import { collapseMessages, identityOf } from "./collapse";
 import "./conversation.css";
 import "./print.css";
 
@@ -39,6 +39,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const messageRefs = useRef<(HTMLElement | null)[]>([]);
+  const openedRef = useRef<{ key: string; ids: ReadonlySet<string> } | null>(null);
   const [expandedRuns, setExpandedRuns] = useState<ReadonlySet<number>>(new Set());
   const [expandedBodies, setExpandedBodies] = useState<ReadonlySet<number>>(new Set());
 
@@ -142,7 +143,14 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
     });
   };
 
-  const rendered = collapseMessages(detail.messages).flatMap((item, itemIndex) => {
+  // Mail that arrives while the conversation is on screen stays open once read.
+  if (openedRef.current?.key !== detail.key) {
+    openedRef.current = { key: detail.key, ids: new Set(detail.messages.map(identityOf)) };
+  }
+  const opened = openedRef.current.ids;
+  const arrived = new Set(detail.messages.map(identityOf).filter((id) => !opened.has(id)));
+
+  const rendered = collapseMessages(detail.messages, arrived).flatMap((item, itemIndex) => {
     if (item.kind === "message") {
       const index = messageIndex++;
       return [

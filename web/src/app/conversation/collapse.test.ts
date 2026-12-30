@@ -45,6 +45,14 @@ describe("collapseMessages", () => {
     expect(collapseMessages([message(1)])).toEqual([{ kind: "message", message: message(1) }]);
   });
 
+  it("keeps a named message expanded although it is read", () => {
+    const messages = [{ ...message(1), messageId: "a@test" }, message(2), message(3)];
+
+    const items = collapseMessages(messages, new Set(["a@test", "#2"]));
+
+    expect(items.map((i) => i.kind)).toEqual(["message", "message", "message"]);
+  });
+
   it("returns nothing for an empty conversation", () => {
     expect(collapseMessages([])).toEqual([]);
   });

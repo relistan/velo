@@ -32,6 +32,7 @@ import type { Viewport } from "../viewport";
 import { createComposeStore, type ComposeSeed, type ComposeStore } from "../../compose/state";
 import { clampComposeSizeToViewport, type ComposeSize } from "../../compose/resize";
 import { seedForward, seedReply } from "../../compose/seed";
+import { identityOf } from "../conversation/collapse";
 import { plainCarriage } from "../../compose/plain";
 import type { DetailMessage } from "../api/types";
 import { eventNames, type EventSourceFactory, type EventSourceLike } from "../events";
@@ -1761,13 +1762,13 @@ export function createShellStore(deps: ShellDeps): ShellStore {
     const shown = detailState.value;
     const known =
       !useCache && shown.kind === "ready" && shown.detail.key === key
-        ? new Set(shown.detail.messages.map((m) => m.id))
+        ? new Set(shown.detail.messages.map(identityOf))
         : null;
     let marking = known === null;
 
     try {
       let detail = await deps.api.thread(key, marking ? query : { ...query, prefetch: true });
-      if (known !== null && generation === gen && detail.messages.some((m) => m.unread && !known.has(m.id))) {
+      if (known !== null && generation === gen && detail.messages.some((m) => m.unread && !known.has(identityOf(m)))) {
         marking = true;
         detail = await deps.api.thread(key, query);
       }

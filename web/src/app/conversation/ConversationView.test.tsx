@@ -105,6 +105,12 @@ function detail(key: string, overrides: Partial<ThreadDetail> = {}): ThreadDetai
   };
 }
 
+function withReplies(unread: boolean): ThreadDetail {
+  const base = detail("k1", { unread });
+  const reply = base.messages[1] as ThreadDetail["messages"][number];
+  return { ...base, messages: [...base.messages, { ...reply, id: 3, unread }, { ...reply, id: 4, unread }] };
+}
+
 describe("ConversationView", () => {
   it("opens from a row click, keeps the view in the route, and Back returns to the list", async () => {
     const api = new FakeApi()
@@ -147,6 +153,25 @@ describe("ConversationView", () => {
     const back = screen.getByRole("button", { name: strings.conversation.back });
     await userEvent.click(back);
     await waitFor(() => expect(navigation.path()).toBe("/inbox"));
+  });
+
+  it("keeps mail that arrived while open expanded once a re-read reports it read", async () => {
+    const api = new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", inbox([]))
+      .onThreadDetail("k1", detail("k1"));
+
+    const { eventSource } = renderApp({ api, signedIn: true, path: "/inbox/k1" });
+    await waitFor(() => expect(screen.getAllByTitle(strings.message.iframeTitle)).toHaveLength(1));
+
+    for (const unread of [true, false]) {
+      api.onThreadDetail("k1", withReplies(unread));
+      await act(async () => {
+        eventSource.last()?.push("changed", { threads: ["k1"], folders: [1] });
+      });
+      await waitFor(() => expect(screen.getAllByTitle(strings.message.iframeTitle)).toHaveLength(3));
+    }
   });
 
   it("requests the detail with the current spam view and renders its messages", async () => {
