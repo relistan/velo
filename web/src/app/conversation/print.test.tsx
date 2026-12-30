@@ -86,11 +86,11 @@ const threadRow = {
 };
 
 /**
- * open renders the app on the thread and, as a reader would, opens every older
- * message (opening a conversation marks it read, so only the newest starts
- * expanded). With `expandOlder` false the older messages stay folded.
+ * open renders the app on the thread and waits for opening it to mark it read.
+ * The newest message and those that were unread start expanded; older read ones
+ * stay folded.
  */
-async function open(messages: DetailMessage[], print = new FakePrint(), expandOlder = true) {
+async function open(messages: DetailMessage[], print = new FakePrint()) {
   const api = new FakeApi()
     .onSession(session)
     .onFolders(folders)
@@ -100,15 +100,11 @@ async function open(messages: DetailMessage[], print = new FakePrint(), expandOl
   const rendered = renderApp({ api, signedIn: true, path: "/inbox/k1", print });
   await screen.findByRole("group", { name: strings.conversation.replyActions });
 
-  const user = userEvent.setup();
-  if (expandOlder && messages.length > 1) {
-    await user.click(await screen.findByRole("button", { name: /older message/ }));
-    for (let toggle = document.querySelector("button.conversation-message__toggle"); toggle !== null; toggle = document.querySelector("button.conversation-message__toggle")) {
-      await user.click(toggle);
-    }
-  }
-
-  await waitFor(() => expect(document.querySelectorAll("iframe").length).toBe(expandOlder ? messages.length : 1));
+  const expanded = messages.filter((m, index) => m.unread || index === messages.length - 1).length;
+  await waitFor(() => {
+    expect(document.querySelector('[data-unread="true"]')).toBeNull();
+    expect(document.querySelectorAll("iframe").length).toBe(expanded);
+  });
 
   return { ...rendered, print };
 }
@@ -174,7 +170,7 @@ describe("printing one message (velo-92s)", () => {
 
   it("offers no Print on a collapsed older message, and does once it is opened", async () => {
     const user = userEvent.setup();
-    await open([message(1), message(2)], new FakePrint(), false);
+    await open([message(1, { unread: false }), message(2)]);
 
     // The older message is one line: no body, no Print.
     expect(printButtons()).toHaveLength(1);
