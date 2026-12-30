@@ -1,8 +1,8 @@
 package store
 
 import (
-	"bytes"
 	"context"
+	"crypto/sha256"
 	"strings"
 	"testing"
 	"time"
@@ -343,11 +343,11 @@ func TestEvictBodiesNoticesLaterWrites(t *testing.T) {
 		t.Errorf("evicted %d with room left by a delete, want 0", n)
 	}
 
-	if err := c.PutRawMessage(ctx, ids[0], bytes.Repeat([]byte("raw message "), 10)); err != nil {
+	if err := c.PutRawMessage(ctx, ids[0], incompressible(120)); err != nil {
 		t.Fatalf("PutRawMessage: %v", err)
 	}
 
-	if err := c.PutTextBody(ctx, ids[1], bytes.Repeat([]byte("raw message "), 10)); err != nil {
+	if err := c.PutTextBody(ctx, ids[1], incompressible(120)); err != nil {
 		t.Fatalf("PutTextBody: %v", err)
 	}
 
@@ -362,6 +362,18 @@ func TestEvictBodiesNoticesLaterWrites(t *testing.T) {
 	if total := bodySizes(t, c); total > 400 {
 		t.Errorf("body bytes = %d, want <= 400", total)
 	}
+}
+
+// incompressible returns n bytes no compressor shrinks, so stored sizes do not
+// depend on the Go release's deflate.
+func incompressible(n int) []byte {
+	var out []byte
+
+	for block := sha256.Sum256(nil); len(out) < n; block = sha256.Sum256(block[:]) {
+		out = append(out, block[:]...)
+	}
+
+	return out[:n]
 }
 
 // TestEvictBodiesBefore proves body_days removes only the bodies of older mail.
