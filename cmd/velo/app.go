@@ -52,11 +52,18 @@ type app struct {
 	events *events.Hub
 }
 
+// mailResolver does every lookup of a mail server's name: the guard's address
+// lookups and SRV discovery.
+type mailResolver interface {
+	netguard.Resolver
+	discover.Resolver
+}
+
 // newApp builds every service dependency from the loaded config. All
 // environment/clock/random/system-resolver reads happen in cmd/velo
 // (TESTING.md §4.5). The resolver for mail-server dialing is a parameter so that
 // no test looks a mail server up for real.
-func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock, resolver netguard.Resolver) (*app, error) {
+func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock, resolver mailResolver) (*app, error) {
 	trusted, err := auth.ParseTrustedProxies(cfg.HTTP.TrustedProxies)
 	if err != nil {
 		return nil, err
@@ -183,7 +190,7 @@ func newApp(cfg *config.Config, st *store.Velo, clock clockwork.Clock, resolver 
 		auth:       manager,
 		signIn:     signIn,
 		roaming:    roaming,
-		disc:       discover.New(net.DefaultResolver),
+		disc:       discover.New(resolver),
 		workers:    workers,
 		imageProxy: imgProxy,
 		imgFetch:   imgFetch,

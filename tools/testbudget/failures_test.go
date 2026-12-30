@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // The streams below follow the event shapes `go test -json` emits for each kind
@@ -95,6 +97,63 @@ func TestLeakCheckFailureOutputIsShown(t *testing.T) {
 
 	out := wantFailed(t, stream)
 	wantAll(t, out, "goleak: Errors", "Goroutine 152", "failing packages: p")
+}
+
+func TestPanicSurvivesTheBlockLimit(t *testing.T) {
+	t.Parallel()
+
+	var stream strings.Builder
+	for i := range blockLimit + 1 {
+		name := "TestOrdinary" + strconv.Itoa(i)
+		stream.WriteString(act("run", "p", name) + says("p", name, "    wrong") + act("fail", "p", name))
+	}
+
+	stream.WriteString(act("run", "p", "TestBoom") + says("p", "TestBoom", "panic: boom-late") +
+		act("fail", "p", "TestBoom") + act("fail", "p", ""))
+
+	wantAll(t, wantFailed(t, stream.String()), "boom-late")
+}
+
+func TestTimeoutDumpKeepsFramesDeepInIt(t *testing.T) {
+	t.Parallel()
+
+	lines := []string{"panic: test timed out after 1m30s"}
+	for i := range 150 {
+		lines = append(lines, "goroutine "+strconv.Itoa(i)+" [chan receive]:")
+	}
+
+	lines = append(lines, "velo/p.theStuckFunction()")
+	for range 100 {
+		lines = append(lines, "more frames")
+	}
+
+	stream := act("run", "p", "TestHang") + says("p", "TestHang", lines...) + act("fail", "p", "")
+
+	wantAll(t, wantFailed(t, stream), "theStuckFunction")
+}
+
+func TestLongLineKeepsBothEnds(t *testing.T) {
+	t.Parallel()
+
+	long := "got " + strings.Repeat("é", lineBytes) + ", want EXPECTED"
+	stream := act("run", "p", "TestLong") + says("p", "TestLong", long) + act("fail", "p", "TestLong") +
+		act("fail", "p", "")
+
+	out := wantFailed(t, stream)
+	wantAll(t, out, "got é", "want EXPECTED")
+
+	if !utf8.ValidString(out) {
+		t.Errorf("report is not valid UTF-8:\n%q", out)
+	}
+}
+
+func TestOutputResemblingProgressIsKept(t *testing.T) {
+	t.Parallel()
+
+	stream := act("run", "p", "TestDump") + says("p", "TestDump", "=== conn 3: LOGIN refused") +
+		act("fail", "p", "TestDump") + act("fail", "p", "")
+
+	wantAll(t, wantFailed(t, stream), "conn 3: LOGIN refused")
 }
 
 func TestInitPanicWithNoTestsIsShown(t *testing.T) {
@@ -264,7 +323,7 @@ func TestExcerptTruncatesLongLines(t *testing.T) {
 		t.Errorf("wrote %d bytes, want about %d", got, lineBytes)
 	}
 
-	wantAll(t, b.String(), "...\n")
+	wantAll(t, b.String(), "a...a")
 }
 
 func TestExcerptEndsAPartialLine(t *testing.T) {

@@ -141,3 +141,8 @@ func (d *FakeDialer) DialContext(_ context.Context, _, address string) (net.Conn
 
 	return client, nil
 }
+
+// LookupSRV implements discover.Resolver: no host advertises a service.
+func (r *FakeResolver) LookupSRV(_ context.Context, _, _, name string) (string, []*net.SRV, error) {
+	return "", nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+}
