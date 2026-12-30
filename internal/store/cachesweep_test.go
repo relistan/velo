@@ -7,9 +7,14 @@ import (
 	"time"
 )
 
-// openCacheFor opens a cache for hash with a given last_used instant.
+// openCacheFor opens a cache for hash with a given last_used instant. Seeded,
+// because parallel schema creation contends on SQLite's global allocator lock.
 func openCacheFor(t *testing.T, paths Paths, hash UserHash, now time.Time) {
 	t.Helper()
+
+	if err := SeedCache(context.Background(), paths, hash); err != nil {
+		t.Fatalf("SeedCache: %v", err)
+	}
 
 	c, err := OpenCache(context.Background(), paths, hash, nil, now)
 	if err != nil {
@@ -37,6 +42,10 @@ func TestSweepCachesRemovesIdle(t *testing.T) {
 	paths, _ := newCachePaths(t)
 
 	// A real velo.db in the same data dir, to prove the sweep never touches it.
+	if err := SeedVelo(ctx, paths.DataDir()); err != nil {
+		t.Fatalf("SeedVelo: %v", err)
+	}
+
 	velo, err := Open(ctx, paths.DataDir(), nil)
 	if err != nil {
 		t.Fatalf("Open velo: %v", err)
