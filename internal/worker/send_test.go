@@ -349,14 +349,13 @@ func TestSendIsFiledAtTheSyncCheckpoint(t *testing.T) {
 		atSearch    = make(chan struct{})
 		release     = make(chan struct{})
 		dataStarted = make(chan struct{})
-		once        sync.Once
+		stepOn      = sync.OnceFunc(func() { close(step) })
+		free        = sync.OnceFunc(func() { close(release) })
 	)
 
-	t.Cleanup(func() { once.Do(func() { close(release) }) })
-
 	h, _ := sendHarness(t, sendOptions{
-		// A cached INBOX message makes the next pass resync it: a flag FETCH, then
-		// the expunge SEARCH.
+		// With a cached message, a pass that finds INBOX changed resyncs it first:
+		// a flag FETCH, then the expunge SEARCH.
 		seed: func(h *harness) {
 			h.mail.Append("INBOX", rawMessage("<old@test>", "Old mail", "", ""))
 		},
@@ -395,11 +394,23 @@ func TestSendIsFiledAtTheSyncCheckpoint(t *testing.T) {
 			}
 		},
 	})
+	// Registered after the harness's own cleanup, so it runs first: a failed wait
+	// must not leave a hook held while Manager.Close joins the worker.
+	t.Cleanup(func() {
+		stepOn()
+		free()
+	})
 	w, pub := publishAndWorker(t, h)
+	h.nextSync()
 
 	h.submitSend(t, &DraftSave{Key: "k1", Message: sendDraftMessage(), Full: true}, 5*time.Second)
 
+	// The send job asks for a pass of its own; let it finish before arming.
+	h.nextSync()
+
 	holdNext.Store(true)
+	// A pass skips a folder whose STATUS has not moved, so INBOX needs new mail.
+	h.mail.Append("INBOX", rawMessage("<new@test>", "New mail", "", ""))
 	h.mgr.Trigger(h.userID)
 
 	testsupport.Await(t, atFetch, testsupport.DefaultTimeout)
@@ -414,7 +425,7 @@ func TestSendIsFiledAtTheSyncCheckpoint(t *testing.T) {
 		t.Fatalf("published %d sent events before the checkpoint, want 0", got)
 	}
 
-	step <- struct{}{}
+	stepOn()
 
 	// Held at the SEARCH: the pass has not finished, yet the checkpoint before
 	// that command has already filed the send.
@@ -424,7 +435,7 @@ func TestSendIsFiledAtTheSyncCheckpoint(t *testing.T) {
 		t.Fatalf("published %d sent events at the SEARCH, want 1 (filed at the checkpoint)", got)
 	}
 
-	once.Do(func() { close(release) })
+	free()
 }
 
 // searchHookOpener wraps an opener so a test can observe and hold the sync pass's
