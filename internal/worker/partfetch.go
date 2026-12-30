@@ -16,7 +16,7 @@ import (
 const partIdleClose = 30 * time.Second
 
 // errWorkerStopped tells Manager the worker shut down before a part fetch could
-// start, so it retries once with a fresh worker, as Submit does for a job.
+// start or a job could be queued, so it retries once with a fresh worker.
 var errWorkerStopped = errors.New("worker: stopped")
 
 // partState is the worker's part-fetch bookkeeping. Part fetches run on their

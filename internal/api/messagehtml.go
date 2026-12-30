@@ -279,8 +279,8 @@ func (s *server) fetchBody(
 	res, err := s.deps.Workers.Submit(r.Context(), user.ID, j, ensure)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			// The client went away: the store write still runs, but there is
-			// nobody to answer.
+			// The client went away: a queued fetch still stores the body, but
+			// there is nobody to answer.
 			return nil, false
 		}
 

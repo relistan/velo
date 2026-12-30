@@ -1261,9 +1261,9 @@ func (s *preemptingStructureSession) enqueueSend() {
 
 	s.enqueued = true
 
-	if !s.worker.enqueue(s.send) {
+	if s.worker.enqueue(context.Background(), s.send) != nil {
 		s.enqueueFailed = true
-		s.t.Errorf("worker enqueue during sync returned false")
+		s.t.Errorf("worker enqueue during sync failed")
 	}
 }
 

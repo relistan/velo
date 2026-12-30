@@ -366,8 +366,9 @@ func (m *Manager) lookup(userID int64) *worker {
 // or ctx's cancellation (013, plan §2.4). When no live worker exists it calls
 // ensure to start one (the first-request start §7 promised) and retries once if
 // the worker stopped between Ensure and submission (the idle-stop race, plan
-// §3). It returns ctx.Err() when the caller gives up; the job still runs to
-// completion and its buffered reply is discarded.
+// §3). It returns ctx.Err() when the caller gives up: a job already queued still
+// runs to completion and its buffered reply is discarded, while one still
+// waiting for room in a full queue is dropped and never runs.
 //
 // A part fetch (JobFetchPart) does not join the worker's queue: it runs on the
 // caller's goroutine over a bounded set of part connections (up to
@@ -402,7 +403,11 @@ func (m *Manager) Submit(
 			}
 		}
 
-		if !w.enqueue(j) {
+		if err := w.enqueue(ctx, j); err != nil {
+			if !errors.Is(err, errWorkerStopped) {
+				return JobResult{}, err
+			}
+
 			// The worker stopped between lookup and enqueue; retry once with a
 			// fresh start.
 			j = cloneJob(j)
@@ -462,7 +467,8 @@ func (m *Manager) submitOffLoop(
 // worker stopped between lookup and enqueue, exactly as Submit does. Returning
 // once the job is in the worker's queue means the caller can answer the HTTP
 // request knowing the intent is recorded and any later Submit (such as an
-// immediate Undo) is ordered behind it. The job's buffered reply is dropped.
+// immediate Undo) is ordered behind it. The job's buffered reply is dropped. An
+// error, including ctx's while the queue is full, means the job will never run.
 func (m *Manager) Enqueue(
 	ctx context.Context, userID int64, j *Job, ensure func(context.Context) error,
 ) error {
@@ -484,7 +490,11 @@ func (m *Manager) Enqueue(
 			}
 		}
 
-		if !w.enqueue(j) {
+		if err := w.enqueue(ctx, j); err != nil {
+			if !errors.Is(err, errWorkerStopped) {
+				return err
+			}
+
 			j = cloneJob(j)
 
 			continue

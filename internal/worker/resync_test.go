@@ -360,8 +360,8 @@ func TestResyncDoesNotResurrectMovedMessage(t *testing.T) {
 	req := h.actionRequest(mailbox.ActionArchive, "INBOX")
 	j := NewActionJob(req)
 
-	if !live.enqueue(j) {
-		t.Fatal("enqueue during backfill = false")
+	if live.enqueue(context.Background(), j) != nil {
+		t.Fatal("enqueue during backfill failed")
 	}
 
 	close(proceed)
