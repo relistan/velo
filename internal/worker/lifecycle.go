@@ -736,8 +736,7 @@ func (w *worker) wait(wakeAt time.Time) wake {
 		// is blocked here, so it owns the outbox and no file write races. The
 		// submit runs under the caller's budget, so a silent server cannot hold
 		// the exit past the §17 shutdown budget (review B2).
-		w.flushSendsNow(req.ctx)
-		close(req.ack)
+		w.serveFlush(req)
 
 		return wakeTimer
 	case <-timer.Chan():

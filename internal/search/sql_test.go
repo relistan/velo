@@ -125,12 +125,12 @@ func TestSQLWithHitsRows(t *testing.T) {
 		{"attachment narrows hits", "has:attachment zebra", []int64{1, 2}, []int64{1}},
 		{"flag narrows hits", "is:unread zebra", []int64{1, 2}, []int64{2}},
 		{"scope narrows hits", "zebra", []int64{2, 3}, []int64{2}},
-		{"negation needs stored text", "-zebra", nil, []int64{1}},
-		{"negation takes server hits", "-zebra", []int64{2}, []int64{1, 2}},
+		{"negated word matches nothing the server did not", "-zebra", nil, nil},
+		{"negation takes server hits", "-zebra", []int64{2}, []int64{2}},
 		{"negation still excludes text matches", "-hello", nil, nil},
 		{"double negation needs no text", "--second", nil, []int64{2}},
 		{"negated header needs no text", "-subject:second", nil, []int64{1}},
-		{"negation under or keeps the other side", "from:carol OR -zebra", nil, []int64{1, 2}},
+		{"negation under or keeps the other side", "from:carol OR -zebra", nil, []int64{2}},
 		{"negated group spares a header mismatch", "-(from:carol zebra)", nil, []int64{1}},
 	}
 

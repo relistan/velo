@@ -71,8 +71,8 @@ func (q *Query) SQL() Clause {
 // cache row ids of the server's matches. A row matches when the local predicate
 // does, or when it is a hit that also satisfies the terms only the cache applies
 // (top-level conjuncts with no text term, so has:attachment stays exact and a
-// just-changed flag takes effect). A negated word only matches locally where
-// body text is stored, since the index cannot tell what an uncached body holds.
+// just-changed flag takes effect). A negated word matches only what the server
+// matched, since the index cannot rule a word out of a message.
 func (q *Query) SQLWithHits(hits []int64) Clause {
 	root := stripTopScopes(q.Root)
 	tree, args := compileNode(root, guard{held: true})
@@ -263,10 +263,6 @@ func liftsJunkTrash(n Node) bool {
 // odd number of negations.
 type guard struct{ held, negated bool }
 
-// hasStoredText is true for a row whose body text the index holds.
-const hasStoredText = "EXISTS (SELECT 1 FROM bodies b " +
-	"WHERE b.message_rowid = m.id AND b.text IS NOT NULL)"
-
 // compileNode renders one node as a SQL predicate and its arguments.
 func compileNode(n Node, g guard) (string, []any) {
 	switch v := n.(type) {
@@ -281,8 +277,9 @@ func compileNode(n Node, g guard) (string, []any) {
 		return "NOT (" + inner + ")", args
 	case *Text:
 		if g.held && g.negated {
-			// The enclosing NOT then requires both no match and stored text.
-			return ftsSQL + " OR NOT " + hasStoredText, []any{ftsPhrase("", v.Value)}
+			// Assume the word is there: the server matches substrings, headers
+			// and attachments the index does not, so only its hits can tell.
+			return "1=1", nil
 		}
 
 		return ftsSQL, []any{ftsPhrase("", v.Value)}

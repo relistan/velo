@@ -978,9 +978,10 @@ cancels it.
 The worker keeps the matching row ids in memory for the eight most recent
 queries. The page is the local query, or any held hit that also satisfies
 the terms with no text in them (dates, size, flags, attachments). The
-local index cannot tell whether an uncached body contains a word, so once
-a server answer is held, a negated word matches locally only where body
-text is stored.
+server matches substrings, headers and attachments that the local index
+does not hold, so the index cannot rule a word out of a message: once a
+server answer is held, a negated word matches only what the server
+matched.
 
 With no answer held, the SPA shows "Searching older mail…"; with one, the
 pass refreshes it quietly. `search_more` is published once every folder
