@@ -91,6 +91,9 @@ func (w *worker) takeSnippetChunk() (store.CachedFolder, []store.CachedMessage) 
 	return folder, chunk
 }
 
+// snippetFailureBudget is enough to isolate two bad messages in a full chunk.
+const snippetFailureBudget = 12
+
 // runNextSnippets fills one folder's chunk of waiting snippets. It reports
 // whether there was anything waiting. A failure drops the queue: the next list
 // load asks again.
@@ -121,7 +124,8 @@ func (w *worker) runNextSnippets() bool {
 	}
 
 	if len(remote) > 0 {
-		if err := w.fetchRemoteSnippets(w.ctx, folder, remote, found); err != nil {
+		failures := snippetFailureBudget
+		if err := w.fetchRemoteSnippets(w.ctx, folder, remote, found, &failures); err != nil {
 			w.log.Warn("worker: snippet fetch failed", "user_hash", w.hash, "error", err)
 			w.snippetPending = nil
 		}
@@ -134,10 +138,19 @@ func (w *worker) runNextSnippets() bool {
 }
 
 // fetchRemoteSnippets fetches the structures and text prefixes of uids on the
-// foreground lane, adding what it reads to found.
+// foreground lane, adding what it reads to found. Each malformed response costs
+// a reconnect, so failures bounds how many a chunk may spend.
 func (w *worker) fetchRemoteSnippets(
-	ctx context.Context, folder store.CachedFolder, uids []imapc.UID, found map[uint32]string,
+	ctx context.Context, folder store.CachedFolder, uids []imapc.UID, found map[uint32]string, failures *int,
 ) error {
+	if *failures <= 0 {
+		for _, uid := range uids {
+			w.markBlank(folder, uint32(uid))
+		}
+
+		return nil
+	}
+
 	err := w.withForeground(ctx, func(sess imapc.Session) error {
 		sel, err := sess.Select(ctx, folder.Name, nil)
 		if err != nil {
@@ -173,6 +186,8 @@ func (w *worker) fetchRemoteSnippets(
 	case errors.Is(err, imapc.ErrMalformedResponse):
 		// One unparseable BODYSTRUCTURE spoils the whole response (velo-4og), so
 		// halve until the message that causes it is alone.
+		*failures--
+
 		if len(uids) == 1 {
 			w.markBlank(folder, uint32(uids[0]))
 
@@ -180,11 +195,11 @@ func (w *worker) fetchRemoteSnippets(
 		}
 
 		half := len(uids) / 2
-		if err := w.fetchRemoteSnippets(ctx, folder, uids[:half], found); err != nil {
+		if err := w.fetchRemoteSnippets(ctx, folder, uids[:half], found, failures); err != nil {
 			return err
 		}
 
-		return w.fetchRemoteSnippets(ctx, folder, uids[half:], found)
+		return w.fetchRemoteSnippets(ctx, folder, uids[half:], found, failures)
 	default:
 		return err
 	}

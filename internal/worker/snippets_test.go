@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -294,6 +295,71 @@ func TestSnippetFetchIsolatesAMalformedStructure(t *testing.T) {
 	want := []string{"Body of one", "", "Body of three"}
 	if got := r.snippets(); !slices.Equal(got, want) {
 		t.Fatalf("snippets = %q, want %q", got, want)
+	}
+}
+
+// A server whose every BODYSTRUCTURE is unreadable must not be reconnected to
+// once per message.
+func TestSnippetFetchGivesUpOnAChunkOfMalformedStructures(t *testing.T) {
+	t.Parallel()
+
+	msgs := make([][]byte, 40)
+	for i := range msgs {
+		msgs[i] = rawMessage("<bad"+strconv.Itoa(i)+"@test>", "bad", "", "")
+	}
+
+	r := newSnippetRig(t, msgs...)
+
+	failed := 0
+	r.spy.fail = func(_ imapc.UIDSet, opts *imapc.FetchOptions) error {
+		if opts.BodyStructure {
+			failed++
+
+			return imapc.ErrMalformedResponse
+		}
+
+		return nil
+	}
+
+	r.fill(r.ids...)
+
+	if failed != snippetFailureBudget {
+		t.Errorf("failed fetches = %d, want %d", failed, snippetFailureBudget)
+	}
+
+	before := failed
+	r.fill(r.ids...)
+
+	if failed != before {
+		t.Errorf("asked again for messages already given up on: %d more", failed-before)
+	}
+}
+
+// Skipping the last queued prefetch still announces the snippets saved so far.
+func TestSkippedPrefetchStillAnnouncesSnippets(t *testing.T) {
+	t.Parallel()
+
+	r := newSnippetRig(t,
+		rawMessage("<b1@test>", "one", "", ""),
+		rawMessage("<b2@test>", "two", "", ""),
+	)
+
+	r.w.queuePrefetch(r.ids)
+
+	if !r.w.runNextPrefetch() {
+		t.Fatal("nothing prefetched")
+	}
+
+	// The other one is opened before its turn, so the queue skips it.
+	if res := r.w.fetchBody(t.Context(), r.ids[1]); res.Err != nil {
+		t.Fatalf("open: %v", res.Err)
+	}
+
+	for r.w.runNextPrefetch() {
+	}
+
+	if n := len(r.pub.byName(events.NameChanged)); n != 1 {
+		t.Errorf("changed events = %d, want one", n)
 	}
 }
 
