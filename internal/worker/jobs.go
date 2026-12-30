@@ -293,21 +293,37 @@ func NewPrefetchJob(ids []int64) *Job {
 	return j
 }
 
-// enqueue hands j to the loop and pokes its wake channel. It reports false only
-// when the worker has stopped, so the caller can fail the request rather than
-// block forever (013, plan §3).
-func (w *worker) enqueue(j *Job) bool {
+// enqueue hands j to the loop and pokes its wake channel. ctx bounds only the
+// wait for room in a full queue. An error means j was not queued and will never
+// run: errWorkerStopped, or ctx's error (013, plan §3).
+func (w *worker) enqueue(ctx context.Context, j *Job) error {
+	// Checked first: a stopped worker's queue may still have room.
+	select {
+	case <-w.done:
+		return errWorkerStopped
+	default:
+	}
+
+	// Room is taken even if ctx has already ended, so a caller that went away
+	// loses its job only when the queue is full.
 	select {
 	case w.jobs <- j:
+	default:
 		select {
-		case w.jobNotify <- struct{}{}:
-		default:
+		case w.jobs <- j:
+		case <-w.done:
+			return errWorkerStopped
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-
-		return true
-	case <-w.done:
-		return false
 	}
+
+	select {
+	case w.jobNotify <- struct{}{}:
+	default:
+	}
+
+	return nil
 }
 
 // executeJob runs a job's IMAP command and optional cache effect, returning the

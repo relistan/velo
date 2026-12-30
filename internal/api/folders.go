@@ -155,8 +155,8 @@ func (s *server) submit(
 	res, err := s.deps.Workers.Submit(r.Context(), user.ID, j, ensure)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			// The client went away; there is nobody to answer and the command
-			// still runs (plan §3).
+			// The client went away; there is nobody to answer. A queued command
+			// still runs; one still waiting on a full queue never does (plan §3).
 			return worker.JobResult{}, false
 		}
 

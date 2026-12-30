@@ -706,8 +706,8 @@ func TestCloseDuringPendingIngest(t *testing.T) {
 	f.gate.holdBody.Store(true)
 
 	for _, m := range kept {
-		if m.Subject == "Kept" && !w.enqueue(NewFetchBodyJob(m.ID)) {
-			t.Fatal("enqueue = false")
+		if m.Subject == "Kept" && w.enqueue(context.Background(), NewFetchBodyJob(m.ID)) != nil {
+			t.Fatal("enqueue failed")
 		}
 	}
 

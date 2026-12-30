@@ -519,8 +519,8 @@ func TestSyncCommandBoundaryDrainsUserWork(t *testing.T) {
 				searchSeen = true
 
 				// The user acts while the background sequence is in flight.
-				if !w.enqueue(tc.job(msgID)) {
-					t.Error("enqueue during sync = false")
+				if w.enqueue(context.Background(), tc.job(msgID)) != nil {
+					t.Error("enqueue during sync failed")
 				}
 			}
 			sess.onSelect = func(context.Context) {
@@ -727,8 +727,8 @@ func mustFolder(h *harness, name string) store.CachedFolder {
 }
 
 func enqueueBody(w *worker, messageID int64) {
-	if !w.enqueue(NewFetchBodyJob(messageID)) {
-		panic("enqueue during sync returned false")
+	if w.enqueue(context.Background(), NewFetchBodyJob(messageID)) != nil {
+		panic("enqueue during sync failed")
 	}
 }
 
@@ -889,8 +889,8 @@ func TestDrainJobsDuringSyncRunsUserOpenBeforePrefetch(t *testing.T) {
 
 	w.queuePrefetch([]int64{byUID[1].ID, byUID[2].ID})
 
-	if !w.enqueue(NewFetchBodyJob(byUID[2].ID)) {
-		t.Fatal("enqueue during sync = false")
+	if w.enqueue(context.Background(), NewFetchBodyJob(byUID[2].ID)) != nil {
+		t.Fatal("enqueue during sync failed")
 	}
 
 	w.drainJobsDuringSync()

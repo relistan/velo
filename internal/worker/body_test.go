@@ -183,8 +183,8 @@ func TestOpenCompletesDuringBackfill(t *testing.T) {
 		cachedAt = len(msgs)
 
 		j := NewFetchBodyJob(msgs[0].ID)
-		if !w.enqueue(j) {
-			t.Error("enqueue during sync = false")
+		if w.enqueue(context.Background(), j) != nil {
+			t.Error("enqueue during sync failed")
 			return
 		}
 
@@ -378,8 +378,8 @@ func TestSyncOnceCheckpointDrainsFetchBodyMidBackfill(t *testing.T) {
 	cachedAt := len(msgs)
 
 	j := NewFetchBodyJob(msgs[0].ID)
-	if !live.enqueue(j) {
-		t.Fatal("enqueue during backfill = false")
+	if live.enqueue(context.Background(), j) != nil {
+		t.Fatal("enqueue during backfill failed")
 	}
 
 	close(proceed)

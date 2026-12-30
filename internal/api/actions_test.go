@@ -408,3 +408,40 @@ func TestPostActionMoveFromRoleView(t *testing.T) {
 		t.Errorf("submitted view folder = %q, want empty (role view)", got)
 	}
 }
+
+// TestQueueOnlyRequestsAnswer502WhenNeverQueued proves the two requests that
+// answer before the mail server does report a failure when the worker's queue
+// stayed full past the action timeout, so the SPA puts the rows back (velo-hvp).
+func TestQueueOnlyRequestsAnswer502WhenNeverQueued(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, method, path, body string }{
+		{"delete", http.MethodPost, "/api/actions", `{"op":"delete","threads":["thread-full"],"view":"inbox"}`},
+		{"discard", http.MethodDelete, "/api/drafts/k1", `{"uid":7,"uidValidity":1,"messageId":"d@test"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			workers := &fakeWorkers{submitErr: context.DeadlineExceeded}
+			accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
+			h, c := newAPITestServer(t, accounts, workers)
+
+			inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+			seedActionMessage(t, c, inbox, "thread-full", 1, "m@test")
+
+			rec := authedRequest(t, h, tc.method, tc.path, tc.body, mutationHeaders())
+			if rec.Code != http.StatusBadGateway {
+				t.Fatalf("status = %d, want 502 (body %s)", rec.Code, rec.Body.String())
+			}
+
+			var env errorEnvelope
+			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+
+			if env.Error.Code != "mail_server_error" {
+				t.Errorf("code = %q, want mail_server_error", env.Error.Code)
+			}
+		})
+	}
+}
