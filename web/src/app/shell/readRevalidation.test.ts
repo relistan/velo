@@ -22,7 +22,7 @@ function detail(unread: readonly boolean[]): ThreadDetail {
     unread: unread.some(Boolean),
     starred: false,
     hasAttachment: false,
-    messages: unread.map((u, i) => ({ id: i + 1, unread: u, starred: false, folders: [] }) as unknown as DetailMessage),
+    messages: unread.map((u, i) => ({ id: i + 1, messageId: `m${i + 1}@test`, unread: u, starred: false, folders: [] }) as unknown as DetailMessage),
   };
 }
 
@@ -76,6 +76,20 @@ describe("revalidating the open conversation", () => {
     expect(openUnread(store)).toEqual([true]);
     expect(marking(api)).toBe(before);
     expect(api.actionCalls()).toHaveLength(0);
+    store.dispose();
+  });
+
+  it("does not take a moved message's new row id for new mail", async () => {
+    const { api, store, events } = await openConversation();
+    const before = marking(api);
+    const moved = detail([true]);
+
+    api.onThreadDetail("a", { ...moved, messages: moved.messages.map((m) => ({ ...m, id: 9 })) });
+    events.last()?.push("changed", { threads: ["a"], folders: [1] });
+    await flush();
+
+    expect(openUnread(store)).toEqual([true]);
+    expect(marking(api)).toBe(before);
     store.dispose();
   });
 
