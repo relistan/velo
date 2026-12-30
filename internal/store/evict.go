@@ -86,8 +86,9 @@ func (c *Cache) EvictBodies(ctx context.Context, maxBytes, keep int64) (Eviction
 // EvictBodiesBefore removes the cached bodies of messages whose internal date is
 // before cutoff, returning how many went.
 func (c *Cache) EvictBodiesBefore(ctx context.Context, cutoff time.Time) (int, error) {
+	// CROSS JOIN makes the few bodies drive the query, not every message.
 	const expired = `SELECT b.message_rowid FROM bodies b
-		JOIN messages m ON m.id = b.message_rowid WHERE m.internal_date < ?`
+		CROSS JOIN messages m ON m.id = b.message_rowid WHERE m.internal_date < ?`
 
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {

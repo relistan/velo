@@ -178,10 +178,44 @@ func TestBodyDaysBoundsPrefetchButNotOpening(t *testing.T) {
 
 	openBody(t, w, ids[1])
 
-	w.trimBodies(t.Context())
-
 	if got := heldBodies(t, w, ids); !got[0] || got[1] {
 		t.Errorf("bodies held = %v, want only the message within body_days", got)
+	}
+}
+
+// TestOpeningAnOldMessageKeepsRecentBodies proves mail older than body_days
+// does not take room under the cap from mail within it.
+func TestOpeningAnOldMessageKeepsRecentBodies(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	w, ids := limitFixture(t, h, 1, 2, 200)
+	w.cfg.BodyDays = 90
+
+	openBody(t, w, ids[0])
+	w.cfg.BodyDiskBytes = storedBodyBytes(t, w) * 5 / 2
+	openBody(t, w, ids[1])
+	openBody(t, w, ids[2])
+
+	if got := heldBodies(t, w, ids); !got[0] || !got[1] || got[2] {
+		t.Errorf("bodies held = %v, want the two within body_days", got)
+	}
+}
+
+// TestBodyCapHoldsAfterDraftRead proves reopening a draft, which caches its
+// body, is held to the cap too.
+func TestBodyCapHoldsAfterDraftRead(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	w, ids := limitFixture(t, h, 1, 2)
+
+	prefetchAll(w, ids)
+	w.cfg.BodyDiskBytes = 1
+	w.holdBodyCapAfter(NewDraftReadJob(ids[0], ""))
+
+	if got := heldBodies(t, w, ids); got[0] || got[1] {
+		t.Errorf("bodies held = %v, want none under a 1-byte cap", got)
 	}
 }
 
@@ -201,16 +235,26 @@ func TestSyncPassTrimsBodies(t *testing.T) {
 
 	h.start()
 
-	id := h.cacheMessages("INBOX")[0].ID
+	h.settle()
 
-	res, err := h.mgr.Submit(context.Background(), h.userID, NewFetchBodyJob(id), func(ctx context.Context) error {
-		return h.mgr.Ensure(ctx, h.params())
-	})
-	if err != nil || res.Err != nil || len(res.Bytes) == 0 {
-		t.Fatalf("open = %v / %v with %d bytes", err, res.Err, len(res.Bytes))
+	// Cached before it aged out: opening it now would not store it.
+	c, err := store.OpenCache(context.Background(), store.NewPaths(h.root), h.key.Hash(), nil, h.clock.Now())
+	if err != nil {
+		t.Fatalf("OpenCache: %v", err)
 	}
 
-	h.settle()
+	if err := c.PutRawMessage(context.Background(), h.cacheMessages("INBOX")[0].ID, raw); err != nil {
+		t.Fatalf("PutRawMessage: %v", err)
+	}
+
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close cache: %v", err)
+	}
+
+	if state := h.cacheMessages("INBOX")[0].BodyState; state != store.BodyStateFull {
+		t.Fatalf("body_state before the next pass = %q, want full", state)
+	}
+
 	h.advance(pollInterval + time.Second)
 
 	if state := h.cacheMessages("INBOX")[0].BodyState; state != store.BodyStateNone {

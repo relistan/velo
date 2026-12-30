@@ -838,7 +838,7 @@ func (w *worker) fetchDraftRaw(ctx context.Context, folder store.CachedFolder, m
 		return nil, classifyFolderError(err)
 	}
 
-	if msg.ID == 0 || len(raw) > maxRawMessageBytes {
+	if msg.ID == 0 || len(raw) > maxRawMessageBytes || w.tooOld(msg.InternalDate) {
 		return raw, nil
 	}
 

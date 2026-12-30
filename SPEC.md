@@ -769,16 +769,16 @@ so lists, folder chips and search-by-header stay fast on a wholly backfilled
 mailbox regardless of `body_days`. Only `bodies` (text and raw MIME) is
 bounded, by age and by size; attachment bytes downloaded on their own are
 never stored. A message whose body has been evicted is fully functional —
-it is simply fetched from the server when opened, and its text terms are
-searched server-side (§11.2).
+it is simply fetched from the server when opened. Text terms are searched
+server-side (§11.2).
 
 - **`body_disk_mb`** caps each user's stored text and raw MIME, as stored
   (compressed). The write that crosses it evicts oldest-first (by
   `internal_date`) until nine tenths remain, sparing the message being
   opened. It counts body bytes only, not the rest of `cache.db`; SQLite
   reuses the freed pages rather than shrinking the file.
-- **`body_days`**: bodies of older messages are not prefetched, and each
-  sync pass removes any that are cached.
+- **`body_days`**: bodies of older messages are not prefetched or stored,
+  and each sync pass removes any that have aged past it.
 
 Neither limit delays or refuses an open: the reply to the body fetch carries
 the message, whether or not the cache goes on to keep it.
@@ -812,8 +812,8 @@ On worker start, and then on every trigger, the worker syncs folders:
    on the background connection, until every folder is complete.
 6. **Bodies.** Each pass starts by applying `body_days` and `body_disk_mb`
    (§9.2). It downloads no bodies: they are cached only by opening a
-   message or by the list-page prefetch (§9.4), and search asks the server
-   about the rest (§11.2).
+   message or by the list-page prefetch (§9.4). Nothing extracts their text
+   into `bodies.text` yet, so body words are searched on the server (§11.2).
 
 Order matters for first sign-in: the newest 50 Inbox headers and their
 snippets are fetched before anything else, so the inbox appears within
