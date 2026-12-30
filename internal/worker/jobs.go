@@ -324,10 +324,7 @@ func (w *worker) enqueue(ctx context.Context, j *Job) error {
 		}
 	}
 
-	select {
-	case w.jobNotify <- struct{}{}:
-	default:
-	}
+	w.signal(w.jobNotify)
 
 	return nil
 }

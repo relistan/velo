@@ -344,6 +344,58 @@ func TestManagerStopJoinsWorker(t *testing.T) {
 	}
 }
 
+// TestQueuedWakeIsNotParked proves a worker with a wake queued does not read as
+// idle, so a test cannot settle before the work it asked for has started.
+func TestQueuedWakeIsNotParked(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		wake func(*worker)
+	}{
+		{"touch", (*worker).touch},
+		{"sync", (*worker).requestSync},
+		{"idle", func(w *worker) { w.idleUpdate(imapc.Update{}) }},
+		{"job", func(w *worker) { _ = w.enqueue(context.Background(), newJob(JobPrefetch)) }},
+		{"prefetch", func(w *worker) { w.queuePrefetch([]int64{1}) }},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// No loop runs, so the queued wake stays queued.
+			w := mustWorker(t, newHarness(t))
+			isParked := func() bool {
+				select {
+				case <-w.parked():
+					return true
+				default:
+					return false
+				}
+			}
+
+			w.setParked(true)
+
+			if !isParked() {
+				t.Fatal("not parked with no wake queued")
+			}
+
+			tc.wake(w)
+
+			if isParked() {
+				t.Error("still parked after a wake was signalled")
+			}
+
+			w.setParked(true)
+
+			if isParked() {
+				t.Error("parked on entering wait with a wake queued")
+			}
+		})
+	}
+}
+
 // TestNextBackoffCaps proves the ladder doubles and caps at 60 s (SPEC §7).
 func TestNextBackoffCaps(t *testing.T) {
 	t.Parallel()

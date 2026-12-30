@@ -123,10 +123,11 @@ type worker struct {
 	// (bodylimit.go). It is written only on the loop goroutine.
 	bodyHorizon time.Time
 
-	// parkCh is closed while the loop is parked in wait() and replaced with an
-	// open channel when it wakes, guarded by parkMu. A test waits on it to know
-	// the loop is idle: the fake clock's timer count cannot say so, since a
-	// bounded acquire or redial arms a timer too while the loop is busy.
+	// parkCh is closed while the loop is parked in wait() with no wake queued,
+	// and replaced with an open channel when one is signalled or the loop wakes,
+	// guarded by parkMu. A test waits on it to know the loop is idle: the fake
+	// clock's timer count cannot say so, since a bounded acquire or redial arms
+	// a timer too while the loop is busy.
 	parkMu    sync.Mutex
 	parkCh    chan struct{}
 	parkedNow bool
@@ -260,19 +261,34 @@ func (w *worker) initSMTPPassword() {
 // touch records activity, pushing the idle deadline back, and wakes the loop.
 func (w *worker) touch() {
 	w.markActivity()
-
-	select {
-	case w.touchCh <- struct{}{}:
-	default:
-	}
+	w.signal(w.touchCh)
 }
 
 // requestSync asks for an immediate sync, coalescing with any pending request.
 func (w *worker) requestSync() {
+	w.signal(w.syncCh)
+}
+
+// signal queues a wake for the loop without blocking. It clears the parked
+// state in the same step, because the loop stays blocked until it is scheduled
+// and must not read as idle in the meantime. Every wake channel send goes
+// through here.
+func (w *worker) signal(ch chan<- struct{}) {
+	w.parkMu.Lock()
+	defer w.parkMu.Unlock()
+
+	w.setParkedLocked(false)
+
 	select {
-	case w.syncCh <- struct{}{}:
+	case ch <- struct{}{}:
 	default:
 	}
+}
+
+// wakeQueued reports whether wait() would return at once for a queued wake.
+func (w *worker) wakeQueued() bool {
+	return len(w.touchCh)+len(w.syncCh)+len(w.idleCh)+
+		len(w.jobNotify)+len(w.prefetchWake)+len(w.sendNotify) > 0
 }
 
 // markActivity stamps the last-activity instant.
@@ -646,11 +662,16 @@ func (w *worker) wait(wakeAt time.Time) wake {
 }
 
 // setParked records whether the loop is blocked in wait(), swapping parkCh so
-// parked() reports the current state. It is idempotent.
+// parked() reports the current state. It is idempotent. A loop entering wait()
+// with a wake already queued is not parked.
 func (w *worker) setParked(parked bool) {
 	w.parkMu.Lock()
 	defer w.parkMu.Unlock()
 
+	w.setParkedLocked(parked && !w.wakeQueued())
+}
+
+func (w *worker) setParkedLocked(parked bool) {
 	if w.parkedNow == parked {
 		return
 	}
@@ -794,10 +815,7 @@ func (w *worker) startIdle(pool *imapc.Pool) {
 // idleUpdate hands an IDLE update to the loop without blocking the connection
 // (the library may call the handler from its own goroutine).
 func (w *worker) idleUpdate(imapc.Update) {
-	select {
-	case w.idleCh <- struct{}{}:
-	default:
-	}
+	w.signal(w.idleCh)
 }
 
 // stopIdle stops IDLE and releases the idle lease. It is safe when IDLE is off.
