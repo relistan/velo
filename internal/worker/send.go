@@ -387,10 +387,7 @@ func (w *worker) runSender(e *outboxEntry) {
 
 	select {
 	case w.sendDone <- sendOutcome{entry: e, err: err}:
-		select {
-		case w.sendNotify <- struct{}{}:
-		default:
-		}
+		w.signal(w.sendNotify)
 	case <-w.done:
 		// The worker ended before the loop could file this outcome. The message
 		// may or may not have been delivered, and nobody will be told, so the log

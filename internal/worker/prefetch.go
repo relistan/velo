@@ -127,10 +127,7 @@ func (w *worker) queuePrefetch(ids []int64) {
 
 	w.prefetch.replace(ids, w.skipPrefetch)
 
-	select {
-	case w.prefetchWake <- struct{}{}:
-	default:
-	}
+	w.signal(w.prefetchWake)
 }
 
 // promotePrefetch moves an opened message to the front of the pending prefetch

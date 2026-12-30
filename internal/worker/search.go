@@ -347,10 +347,7 @@ func (w *worker) ingestOnLoop(ctx context.Context, folderID int64, uids []uint32
 		return nil, ctx.Err()
 	}
 
-	select {
-	case w.jobNotify <- struct{}{}:
-	default:
-	}
+	w.signal(w.jobNotify)
 
 	select {
 	case res := <-j.result:
