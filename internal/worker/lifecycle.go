@@ -79,6 +79,11 @@ type worker struct {
 	jobNotify chan struct{}
 	pool      *imapc.Pool
 
+	// sealed is closed once the worker is stopping and takes no more jobs.
+	// Senders hold sealMu for reading while they queue one (seal).
+	sealed chan struct{}
+	sealMu sync.RWMutex
+
 	// parts is the part-fetch state (partfetch.go): part fetches run off the
 	// loop, bounded by the pool's part semaphore, so it has its own lock and
 	// owns the pool the loop and the fetches share.
@@ -218,6 +223,7 @@ func newWorker(cfg Config, p StartParams, cache *store.Cache) *worker {
 		idleCh:       make(chan struct{}, 1),
 		jobs:         make(chan *Job, 16),
 		jobNotify:    make(chan struct{}, 1),
+		sealed:       make(chan struct{}),
 		window:       defaultWindow,
 		inboxWindow:  inboxFirstWindow,
 		searchHits:   searchPassHitCap,
@@ -348,6 +354,9 @@ func (w *worker) run() {
 		// Never render the password (there is none) or its error chain (P2).
 		w.log.Error("worker: imap password unavailable", "user_hash", w.hash)
 
+		w.seal()
+		w.finishJobs(cancelledContext())
+
 		return
 	}
 
@@ -367,14 +376,37 @@ func (w *worker) run() {
 	// so the IDLE goroutine is joined cleanly and never sees a closed connection.
 	defer w.stopIdle()
 
+	authRefused := false
+
 	// A worker that ends with sends still pending submits them now (SPEC §12.3:
 	// graceful shutdown submits pending sends; a crash cannot run this, and a
 	// crash is the save-nothing path). stopIdle has run, so the pool is still up
 	// for the Sent append; the cache is still open for filing. The context is
 	// resolved at deferral time, not now, so Manager.Close's drain deadline set
 	// just before the cancel bounds this flush too (review B2).
+	//
+	// Every job accepted before the seal is answered here, under the same
+	// budget, after the sends that were already waiting.
 	defer func() {
-		w.flushSendsNow(w.closeFlushContext())
+		w.seal()
+
+		ctx, cancel := w.flushContext(w.closeFlushContext())
+		defer cancel()
+
+		w.flushSendsNow(ctx)
+
+		// Refused credentials are not tried again.
+		if authRefused {
+			cancel()
+		}
+
+		w.finishJobs(ctx)
+
+		// One of those jobs may have armed a send.
+		if len(w.pendingSends()) > 0 {
+			w.flushSendsNow(ctx)
+		}
+
 		w.stopArmed()
 	}()
 
@@ -468,6 +500,8 @@ func (w *worker) run() {
 					w.cfg.OnAuthFailure(w.ctx, w.params.UserID)
 				}
 
+				authRefused = true
+
 				return
 			default:
 				st.nextRetry = now.Add(st.backoff)
@@ -529,12 +563,12 @@ func (w *worker) run() {
 }
 
 // drainJobs runs every queued folder mutation, then reports whether any ran.
-// It is only called from the loop goroutine, and each job's result channel is
-// buffered, so a caller that gave up never blocks the worker (013, plan §3).
+// It is only called from the loop goroutine. A cancelled worker leaves the
+// queue for finishJobs, whose context still lets a job run.
 func (w *worker) drainJobs() bool {
 	drained := false
 
-	for {
+	for w.ctx.Err() == nil {
 		select {
 		case j := <-w.jobs:
 			j.result <- w.executeJob(w.ctx, j)
@@ -545,6 +579,8 @@ func (w *worker) drainJobs() bool {
 			return drained
 		}
 	}
+
+	return drained
 }
 
 // drainJobsDuringSync is the sync-pass checkpoint (016 §2.7, velo-39k): it runs

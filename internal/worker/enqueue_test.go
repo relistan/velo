@@ -48,6 +48,11 @@ func (s *heldCreateSession) Create(ctx context.Context, name string, specialUse 
 		}
 	}
 
+	// The fake ignores its context; a real client refuses a cancelled command.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	return s.Session.Create(ctx, name, specialUse)
 }
 

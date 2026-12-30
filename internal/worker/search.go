@@ -341,13 +341,14 @@ func (w *worker) ingestOnLoop(ctx context.Context, folderID int64, uids []uint32
 	j.ID = folderID
 	j.UIDs = uids
 
-	select {
-	case w.jobs <- j:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	// An abandoned pass queues nothing, even with room in the queue.
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
-	w.signal(w.jobNotify)
+	if err := w.enqueue(ctx, j); err != nil {
+		return nil, err
+	}
 
 	select {
 	case res := <-j.result:

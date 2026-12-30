@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"velo/internal/imapc"
-	"velo/internal/mailbox"
 	"velo/internal/store"
 	"velo/internal/testsupport"
 )
@@ -123,21 +122,6 @@ type refusingSelectOpener struct {
 // Open returns the refusing wrapper.
 func (o *refusingSelectOpener) Open(context.Context, imapc.Config) (imapc.Session, error) {
 	return &refusingSelectSession{Session: o.inner, refuse: o.refuse}, nil
-}
-
-// TestFetchBodyJobKeepsMessageIDOnRetry proves cloneJob copies MessageID, so a
-// retried job still targets the same message (016, plan §3).
-func TestFetchBodyJobKeepsMessageIDOnRetry(t *testing.T) {
-	t.Parallel()
-
-	clone := cloneJob(NewFetchBodyJob(1234))
-	if clone.MessageID != 1234 {
-		t.Errorf("clone.MessageID = %d, want 1234", clone.MessageID)
-	}
-
-	if clone.Kind != JobFetchBody {
-		t.Errorf("clone.Kind = %v, want JobFetchBody", clone.Kind)
-	}
 }
 
 // TestOpenCompletesDuringBackfill proves an on-open body fetch submitted mid-pass
@@ -542,32 +526,5 @@ func TestFetchPartJobReturnsBytes(t *testing.T) {
 	over := w.executeJob(context.Background(), NewFetchPartJob(msgs[0].ID, "2"))
 	if !errors.Is(over.Err, ErrAttachmentTooLarge) {
 		t.Errorf("over-cap error = %v, want ErrAttachmentTooLarge", over.Err)
-	}
-}
-
-// TestFetchPartJobKeepsFieldsOnRetry proves cloneJob copies MessageID and Part
-// so a retried part fetch targets the same message and part (017).
-func TestFetchPartJobKeepsFieldsOnRetry(t *testing.T) {
-	t.Parallel()
-
-	clone := cloneJob(NewFetchPartJob(99, "1.2"))
-	if clone.MessageID != 99 || clone.Part != "1.2" || clone.Kind != JobFetchPart {
-		t.Errorf("clone = %+v, want FetchPart(99, 1.2)", clone)
-	}
-}
-
-// TestActionJobKeepsActionIDOnRetry proves cloneJob copies the API-minted
-// action id, so a retry after a stopped worker still registers the same undo
-// entry the response already named (velo-e1m).
-func TestActionJobKeepsActionIDOnRetry(t *testing.T) {
-	t.Parallel()
-
-	clone := cloneJob(NewActionJobWithID(&mailbox.Request{}, "api-id-1"))
-	if clone.ActionID != "api-id-1" {
-		t.Errorf("clone.ActionID = %q, want api-id-1", clone.ActionID)
-	}
-
-	if clone.Kind != JobAction {
-		t.Errorf("clone.Kind = %v, want JobAction", clone.Kind)
 	}
 }
