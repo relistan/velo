@@ -78,7 +78,11 @@ func (w *worker) markRead(ctx context.Context, ids []int64) JobResult {
 	}
 
 	seen := make([]int64, 0, len(ids))
-	for _, msgs := range byFolder {
+	folderIDs := make([]int64, 0, len(byFolder))
+
+	for folderID, msgs := range byFolder {
+		folderIDs = append(folderIDs, folderID)
+
 		for _, m := range msgs {
 			seen = append(seen, m.ID)
 		}
@@ -87,6 +91,10 @@ func (w *worker) markRead(ctx context.Context, ids []int64) JobResult {
 	if err := w.cache.MarkSeen(ctx, seen); err != nil {
 		return JobResult{Err: fmt.Errorf("worker: mark seen in cache: %w", err)}
 	}
+
+	w.publishTouched(ctx, folderIDs, seen)
+	// The folder unread counts come from STATUS, so only a sync can update them.
+	w.requestSync()
 
 	return JobResult{}
 }

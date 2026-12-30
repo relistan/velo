@@ -145,10 +145,16 @@ func (w *worker) runAction(
 		}
 	}
 
+	if isReadOps(plan.Ops) {
+		// Deferred so it follows the STOREs and any reconcile. The sync that
+		// follows names no conversation: the cache already matches the server.
+		defer w.publishFlagChange(context.WithoutCancel(ctx), plan.Ops, byID)
+	}
+
 	if err := w.execOps(ctx, sess, plan.Ops, byID, byName, finalized, forwardDest, false); err != nil {
 		if stars {
 			w.revertStars(ctx, plan.Ops, byID, finalized)
-			defer w.publishStars(context.WithoutCancel(ctx), plan.Ops, byID)
+			defer w.publishFlagChange(context.WithoutCancel(ctx), plan.Ops, byID)
 		}
 
 		// Reconcile the rows we did not already finalise from the server, clear
@@ -212,7 +218,11 @@ func (w *worker) undoAction(ctx context.Context, actionID string) JobResult {
 		uerr := w.execOps(ctx, sess, entry.inverse, byID, byName, finalized, entry.forwardDest, true)
 		if uerr != nil && stars {
 			w.revertStars(ctx, entry.inverse, byID, finalized)
-			w.publishStars(context.WithoutCancel(ctx), entry.inverse, byID)
+			w.publishFlagChange(context.WithoutCancel(ctx), entry.inverse, byID)
+		}
+
+		if isReadOps(entry.inverse) {
+			w.publishFlagChange(context.WithoutCancel(ctx), entry.inverse, byID)
 		}
 
 		return uerr
@@ -235,8 +245,17 @@ func (w *worker) undoAction(ctx context.Context, actionID string) JobResult {
 
 // isStarOps reports a star or unstar plan: nothing but \Flagged stores.
 func isStarOps(ops []mailbox.Op) bool {
+	return onlyStores(ops, imapc.FlagFlagged)
+}
+
+// isReadOps reports a mark-read or mark-unread plan: nothing but \Seen stores.
+func isReadOps(ops []mailbox.Op) bool {
+	return onlyStores(ops, imapc.FlagSeen)
+}
+
+func onlyStores(ops []mailbox.Op, flag imapc.Flag) bool {
 	for _, op := range ops {
-		if op.Kind != mailbox.OpStoreFlags || len(op.Flags) != 1 || op.Flags[0] != string(imapc.FlagFlagged) {
+		if op.Kind != mailbox.OpStoreFlags || len(op.Flags) != 1 || op.Flags[0] != string(flag) {
 			return false
 		}
 	}
@@ -253,7 +272,7 @@ func (w *worker) startStars(ctx context.Context, ops []mailbox.Op, byID map[int6
 		return err
 	}
 
-	w.publishStars(ctx, ops, byID)
+	w.publishFlagChange(ctx, ops, byID)
 
 	return nil
 }
@@ -299,12 +318,10 @@ func (w *worker) revertStars(
 	}
 }
 
-// publishStars announces the conversations and folders a star change touched.
-// The sync that follows cannot: the cache already matches the server.
-func (w *worker) publishStars(ctx context.Context, ops []mailbox.Op, byID map[int64]store.CachedFolder) {
-	tracker := newPassTracker()
-
-	var ids []int64
+// publishFlagChange announces the conversations and folders a flag change
+// touched. The sync that follows cannot: the cache already matches the server.
+func (w *worker) publishFlagChange(ctx context.Context, ops []mailbox.Op, byID map[int64]store.CachedFolder) {
+	var folderIDs, ids []int64
 
 	for _, op := range ops {
 		folder, ok := folderInMap(byID, op.Folder)
@@ -312,11 +329,11 @@ func (w *worker) publishStars(ctx context.Context, ops []mailbox.Op, byID map[in
 			continue
 		}
 
-		tracker.markFolder(folder.ID)
+		folderIDs = append(folderIDs, folder.ID)
 
 		rows, err := w.cache.RowIDsByUIDs(ctx, folder.ID, op.UIDs)
 		if err != nil {
-			w.log.Warn("worker: publish star", "user_hash", w.hash, "error", err)
+			w.log.Warn("worker: publish flag change", "user_hash", w.hash, "error", err)
 
 			continue
 		}
@@ -326,9 +343,20 @@ func (w *worker) publishStars(ctx context.Context, ops []mailbox.Op, byID map[in
 		}
 	}
 
+	w.publishTouched(ctx, folderIDs, ids)
+}
+
+// publishTouched publishes one changed hint for the folders and message rows.
+func (w *worker) publishTouched(ctx context.Context, folderIDs, ids []int64) {
+	tracker := newPassTracker()
+
+	for _, id := range folderIDs {
+		tracker.markFolder(id)
+	}
+
 	keys, err := w.cache.ThreadKeys(ctx, ids)
 	if err != nil {
-		w.log.Warn("worker: publish star", "user_hash", w.hash, "error", err)
+		w.log.Warn("worker: publish flag change", "user_hash", w.hash, "error", err)
 	}
 
 	for _, key := range keys {
