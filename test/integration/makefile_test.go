@@ -11,6 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"velo/internal/testsupport"
 )
 
 // fakeTool fails the step named in VELO_FAKE_FAIL. Like the real vite build, a
@@ -37,6 +40,7 @@ func TestMakeWebStepFailureFailsTarget(t *testing.T) {
 		{target: "web", fail: ""},
 		{target: "web", fail: "npm ci"},
 		{target: "web", fail: "npx vite build"},
+		{target: "test-web", fail: "npm ci"},
 	}
 
 	for _, tc := range cases {
@@ -46,7 +50,7 @@ func TestMakeWebStepFailureFailsTarget(t *testing.T) {
 			dir := fakeWebTree(t, tc.nodeModules)
 			bin := filepath.Join(dir, "fakebin")
 
-			cmd := exec.Command("make", "-f", filepath.Join(repoRoot(t), "Makefile"),
+			cmd := exec.CommandContext(t.Context(), "make", "-f", filepath.Join(repoRoot(t), "Makefile"),
 				tc.target, "GO=true", "NPM="+filepath.Join(bin, "npm"))
 			cmd.Dir = dir
 			// An outer `make test-integration` must not pass its flags down.
@@ -58,7 +62,17 @@ func TestMakeWebStepFailureFailsTarget(t *testing.T) {
 			}
 			cmd.Env = env
 
-			out, err := cmd.CombinedOutput()
+			var (
+				out  []byte
+				err  error
+				done = make(chan struct{})
+			)
+			go func() {
+				defer close(done)
+				out, err = cmd.CombinedOutput()
+			}()
+			testsupport.Await(t, done, 30*time.Second)
+
 			if failed, want := err != nil, tc.fail != ""; failed != want {
 				t.Errorf("make %s with failing %q: err = %v\n%s", tc.target, tc.fail, err, out)
 			}

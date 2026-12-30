@@ -240,8 +240,10 @@ e2e:
 	$$compose -f $(COMPOSE_FILE) up -d --wait --wait-timeout 120; \
 	trap '$$compose -f $(COMPOSE_FILE) down -v >/dev/null 2>&1 || true' EXIT; \
 	echo "==> building web"; \
-	( cd web && $(NPM) ci >/dev/null && npx vite build ); \
+	rc=0; \
+	( cd web && $(NPM) ci >/dev/null && npx vite build ) || rc=$$?; \
 	mkdir -p web/dist && : > web/dist/.gitkeep; \
+	if [ "$$rc" -ne 0 ]; then exit $$rc; fi; \
 	echo "==> installing e2e dependencies"; \
 	( cd e2e && $(NPM) ci >/dev/null ); \
 	echo "==> running Playwright"; \
