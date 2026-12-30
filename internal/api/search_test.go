@@ -186,7 +186,16 @@ func TestSearchViewSubmitsOnePass(t *testing.T) {
 	t.Parallel()
 
 	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
-	workers := &fakeWorkers{exec: func(*worker.Job) worker.JobResult { return worker.JobResult{} }}
+	// The request also queues a prefetch, so wait for the search job itself.
+	submitted := make(chan struct{})
+	closeSubmitted := sync.OnceFunc(func() { close(submitted) })
+	workers := &fakeWorkers{exec: func(j *worker.Job) worker.JobResult {
+		if j.Kind == worker.JobSearch {
+			closeSubmitted()
+		}
+
+		return worker.JobResult{}
+	}}
 	h, c := newAPITestServer(t, accounts, workers)
 
 	inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
@@ -197,11 +206,11 @@ func TestSearchViewSubmitsOnePass(t *testing.T) {
 		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
 	}
 
-	jobs := waitForJobs(t, workers, 1)
+	testsupport.Await(t, submitted, testsupport.DefaultTimeout)
 
 	var searchJobs int
 
-	for _, j := range jobs {
+	for _, j := range workers.submittedJobs() {
 		if j.Kind == worker.JobSearch {
 			searchJobs++
 
@@ -225,9 +234,12 @@ func TestSearchViewFlushesAnswerBeforePass(t *testing.T) {
 
 	accounts := &fakeAccounts{settings: store.DefaultSettings(), paths: store.NewPaths(t.TempDir())}
 	events := &eventOrder{}
+	submitted := make(chan struct{})
+	closeSubmitted := sync.OnceFunc(func() { close(submitted) })
 	workers := &fakeWorkers{exec: func(j *worker.Job) worker.JobResult {
 		if j.Kind == worker.JobSearch {
 			events.add("submit")
+			closeSubmitted()
 		}
 
 		return worker.JobResult{}
@@ -248,18 +260,7 @@ func TestSearchViewFlushesAnswerBeforePass(t *testing.T) {
 	}
 
 	testsupport.Await(t, w.flushDone, testsupport.DefaultTimeout)
-	jobs := waitForJobs(t, workers, 1)
-	found := false
-
-	for _, j := range jobs {
-		if j.Kind == worker.JobSearch {
-			found = true
-		}
-	}
-
-	if !found {
-		t.Fatalf("jobs = %+v, want a search job", jobs)
-	}
+	testsupport.Await(t, submitted, testsupport.DefaultTimeout)
 
 	order := events.snapshot()
 	if len(order) < 2 || order[0] != "flush" || order[1] != "submit" {
