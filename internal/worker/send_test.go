@@ -278,9 +278,6 @@ func TestSendSubmitsWhileSyncIsMidPass(t *testing.T) {
 		once        sync.Once
 	)
 
-	// Free the held pass if a watchdog fails the test, so the worker can stop.
-	t.Cleanup(func() { once.Do(func() { close(release) }) })
-
 	h, smtp := sendHarness(t, sendOptions{
 		configure: func(h *harness, smtp *smtpctest.FakeSMTP) {
 			smtp.SetDataStarted(func() { close(dataStarted) })
@@ -301,13 +298,21 @@ func TestSendSubmitsWhileSyncIsMidPass(t *testing.T) {
 			h.mgr.cfg.Opener = &syncHookOpener{inner: h.mail, onHeaderFetch: hold}
 		},
 	})
+	// Registered after the harness's own cleanup, so it runs first: the shutdown
+	// flush must not find the hook held while Manager.Close joins the worker.
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
 	_, pub := publishAndWorker(t, h)
+	h.nextSync()
 
 	h.submitSend(t, &DraftSave{Key: "k1", Message: sendDraftMessage(), Full: true}, 5*time.Second)
 
-	// New mail starts a pass that parks inside its header FETCH.
-	h.mail.Append("INBOX", rawMessage("<new@test>", "New mail", "", ""))
+	// The send job asks for a pass of its own; let it finish before arming.
+	h.nextSync()
+
+	// New mail starts a pass that parks inside its header FETCH. The hook is
+	// armed first: the Append alone wakes the loop through IDLE.
 	holdNext.Store(true)
+	h.mail.Append("INBOX", rawMessage("<new@test>", "New mail", "", ""))
 	h.mgr.Trigger(h.userID)
 
 	testsupport.Await(t, atFetch, testsupport.DefaultTimeout)
