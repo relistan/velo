@@ -537,6 +537,10 @@ func buildMessage(snap *fakeMessage, opts *imapc.FetchOptions) imapc.Message {
 			msg.PartBytes = decodePartEntity(msg.PartMIME)
 		}
 
+		if len(opts.PrefixPart) > 0 && opts.PrefixBytes > 0 {
+			msg.Prefix = bodyPrefix(snap.raw, opts.PrefixPart, opts.PrefixBytes)
+		}
+
 		if opts.Header {
 			msg.HeaderBytes = headerBlock(snap.raw)
 		}
@@ -836,6 +840,22 @@ func partEntity(raw []byte, path []int) []byte {
 	return walkEntity(body, msg.Header, path)
 }
 
+// bodyPrefix returns the first limit bytes of a part's still-encoded body,
+// mirroring BODY.PEEK[part]<0.limit>.
+func bodyPrefix(raw []byte, path []int, limit int64) []byte {
+	msg, err := netmail.ReadMessage(bytes.NewReader(partEntity(raw, path)))
+	if err != nil {
+		return nil
+	}
+
+	body, _ := io.ReadAll(msg.Body)
+	if int64(len(body)) > limit {
+		body = body[:limit]
+	}
+
+	return body
+}
+
 // walkEntity descends a multipart tree to path, returning the target part's
 // full entity (its headers and body), mirroring BODY[part.MIME].
 func walkEntity(body []byte, h netmail.Header, path []int) []byte {
@@ -855,7 +875,7 @@ func walkEntity(body []byte, h netmail.Header, path []int) []byte {
 	mr := multipart.NewReader(bytes.NewReader(body), params["boundary"])
 
 	for i := 1; ; i++ {
-		part, err := mr.NextPart()
+		part, err := mr.NextRawPart()
 		if err != nil {
 			return nil
 		}
@@ -1039,7 +1059,9 @@ func parseBodyStructure(raw []byte) *imapc.BodyStructure {
 
 	root := imapc.BodyPart{
 		MediaType:   mediaType,
+		Params:      params,
 		Size:        uint32(len(raw)),
+		Encoding:    msg.Header.Get("Content-Transfer-Encoding"),
 		ContentID:   strings.Trim(msg.Header.Get("Content-Id"), "<>"),
 		Disposition: dispositionOf(msg.Header),
 		Filename:    filenameOf(msg.Header, params),
@@ -1047,35 +1069,51 @@ func parseBodyStructure(raw []byte) *imapc.BodyStructure {
 
 	bs := &imapc.BodyStructure{MediaType: mediaType, Parts: []imapc.BodyPart{root}}
 
-	if strings.HasPrefix(mediaType, "multipart/") && params["boundary"] != "" {
-		mr := multipart.NewReader(msg.Body, params["boundary"])
-
-		for i := 1; ; i++ {
-			part, err := mr.NextPart()
-			if err != nil {
-				break
-			}
-
-			partType, partParams, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
-			if partType == "" {
-				partType = "text/plain"
-			}
-
-			body, _ := io.ReadAll(part)
-
-			bs.Parts = append(bs.Parts, imapc.BodyPart{
-				Path:        []int{i},
-				MediaType:   partType,
-				Params:      partParams,
-				Size:        uint32(len(body)),
-				ContentID:   strings.Trim(part.Header.Get("Content-Id"), "<>"),
-				Disposition: dispositionOf(netmail.Header(part.Header)),
-				Filename:    filenameOf(netmail.Header(part.Header), partParams),
-			})
-		}
+	switch {
+	case !strings.HasPrefix(mediaType, "multipart/"):
+		bs.Parts[0].Path = []int{1}
+	case params["boundary"] != "":
+		bs.Parts = append(bs.Parts, childParts(msg.Body, params["boundary"], nil)...)
 	}
 
 	return bs
+}
+
+// childParts lists a multipart body's parts depth first, each with its IMAP path.
+func childParts(body io.Reader, boundary string, parent []int) []imapc.BodyPart {
+	var out []imapc.BodyPart
+
+	mr := multipart.NewReader(body, boundary)
+
+	for i := 1; ; i++ {
+		part, err := mr.NextRawPart()
+		if err != nil {
+			return out
+		}
+
+		mediaType, params, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
+		if mediaType == "" {
+			mediaType = "text/plain"
+		}
+
+		data, _ := io.ReadAll(part)
+		path := append(append([]int(nil), parent...), i)
+
+		out = append(out, imapc.BodyPart{
+			Path:        path,
+			MediaType:   mediaType,
+			Params:      params,
+			Size:        uint32(len(data)),
+			Encoding:    part.Header.Get("Content-Transfer-Encoding"),
+			ContentID:   strings.Trim(part.Header.Get("Content-Id"), "<>"),
+			Disposition: dispositionOf(netmail.Header(part.Header)),
+			Filename:    filenameOf(netmail.Header(part.Header), params),
+		})
+
+		if strings.HasPrefix(mediaType, "multipart/") && params["boundary"] != "" {
+			out = append(out, childParts(bytes.NewReader(data), params["boundary"], path)...)
+		}
+	}
 }
 
 // dispositionOf returns a header's Content-Disposition value (lowercased), if

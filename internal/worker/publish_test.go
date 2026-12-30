@@ -62,8 +62,8 @@ func (f *fakePublisher) byName(name string) []events.Event {
 }
 
 // TestSyncPassPublishesCountsChangedAndSync proves a successful pass publishes
-// exactly one counts and one changed with the expected keys, plus coarse sync
-// progress during the first sync (020, plan §5).
+// exactly one counts and the changed hints with the expected keys, plus coarse
+// sync progress during the first sync (020, plan §5).
 func TestSyncPassPublishesCountsChangedAndSync(t *testing.T) {
 	t.Parallel()
 
@@ -95,14 +95,21 @@ func TestSyncPassPublishesCountsChangedAndSync(t *testing.T) {
 		t.Errorf("counts folders = %+v, want one folder with total 1", payload.Folders)
 	}
 
+	// Two on a first sync: the Inbox as soon as its newest mail has snippets
+	// (SPEC §9.3), then the pass's own.
 	changed := pub.byName(events.NameChanged)
-	if len(changed) != 1 {
-		t.Fatalf("changed events = %d, want exactly 1", len(changed))
+	if len(changed) != 2 {
+		t.Fatalf("changed events = %d, want the early Inbox one and the pass's", len(changed))
 	}
 
-	ch, ok := changed[0].Data.(events.Changed)
+	early, ok := changed[0].Data.(events.Changed)
+	if !ok || len(early.Folders) != 1 || len(early.Threads) != 1 {
+		t.Fatalf("early changed = %+v, want the Inbox and its thread", changed[0].Data)
+	}
+
+	ch, ok := changed[1].Data.(events.Changed)
 	if !ok {
-		t.Fatalf("changed payload type = %T, want events.Changed", changed[0].Data)
+		t.Fatalf("changed payload type = %T, want events.Changed", changed[1].Data)
 	}
 
 	if len(ch.Folders) != 1 {

@@ -27,7 +27,7 @@ async function open(page: Page, screen: Screen, velo: Parameters<typeof signIn>[
       await expect(page.getByRole("grid", { name: strings.shell.listLabel })).toContainText("Project kickoff");
       return;
     case "conversation":
-      await page.getByText("Project kickoff").click();
+      await page.getByText("Project kickoff", { exact: true }).click();
       await expect(page.getByRole("heading", { name: "Project kickoff" })).toBeVisible();
       return;
     case "compose":
@@ -83,7 +83,7 @@ test.describe("axe", () => {
 
   test("PDF preview overlay is clean at desktop", async ({ page, velo }) => {
     await signIn(page, velo);
-    await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo").click();
+    await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo", { exact: true }).click();
     await expect(page.getByRole("heading", { name: "Welcome to Velo" })).toBeVisible();
     await page
       .getByRole("region", { name: strings.message.attachmentsHeading })

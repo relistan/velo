@@ -10,8 +10,10 @@ test.describe("list", () => {
     const grid = page.getByRole("grid", { name: "Messages" });
     await expect(grid).toContainText("Welcome to Velo");
     await expect(grid).toContainText("Project kickoff");
+    // The snippet, read from the server's copy of the body (SPEC §9.4).
+    await expect(grid).toContainText("Hi there, This is Project kickoff.");
 
-    await grid.getByText("Welcome to Velo").click();
+    await grid.getByText("Welcome to Velo", { exact: true }).click();
     await expect(page.getByRole("heading", { name: "Welcome to Velo" })).toBeVisible();
     await expect(page.getByRole("button", { name: strings.conversation.back })).toBeVisible();
   });
@@ -53,7 +55,7 @@ test.describe("list", () => {
   test("folds quoted history inside the body frame and reveals it", async ({ page, velo }) => {
     await signIn(page, velo);
     const grid = page.getByRole("grid", { name: strings.shell.listLabel });
-    await grid.getByText("Welcome to Velo").click();
+    await grid.getByText("Welcome to Velo", { exact: true }).click();
     await expect(page.getByRole("heading", { name: "Welcome to Velo" })).toBeVisible();
 
     const frame = page.frameLocator(`iframe[title="${strings.message.iframeTitle}"]`);

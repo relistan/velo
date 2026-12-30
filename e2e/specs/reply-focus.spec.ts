@@ -20,7 +20,7 @@ test.describe("reply focus", () => {
   for (const start of starts) {
     test(`${start.name} scrolls to the compose and focuses it`, async ({ page, velo }) => {
       await signIn(page, velo);
-      await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo").click();
+      await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo", { exact: true }).click();
       await expect(page.getByRole("heading", { level: 1, name: "Welcome to Velo" })).toBeFocused();
 
       if (start.button !== "") {
@@ -49,7 +49,7 @@ test.describe("reply focus", () => {
 
   test("returning to an open reply moves neither scroll nor focus", async ({ page, velo }) => {
     await signIn(page, velo);
-    await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo").click();
+    await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo", { exact: true }).click();
     const heading = page.getByRole("heading", { level: 1, name: "Welcome to Velo" });
     await expect(heading).toBeFocused();
     await page.getByRole("button", { name: strings.compose.reply, exact: true }).click();

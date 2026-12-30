@@ -30,6 +30,16 @@ const maxRawMessageBytes = 2 << 20 // 2 MiB
 // context's deadline beyond the IMAP call itself. The reply carries the message,
 // so the reader never depends on the body cap leaving it in the cache.
 func (w *worker) fetchBody(ctx context.Context, messageID int64) JobResult {
+	res := w.fetchBodyBytes(ctx, messageID)
+	if res.Err == nil {
+		w.fillSnippet(ctx, messageID, res.Bytes)
+	}
+
+	return res
+}
+
+// fetchBodyBytes is fetchBody without the snippet the message yields.
+func (w *worker) fetchBodyBytes(ctx context.Context, messageID int64) JobResult {
 	// Opening a message whose body is still queued promotes it ahead of older
 	// prefetch work (velo-39k).
 	w.promotePrefetch(messageID)

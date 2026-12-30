@@ -159,6 +159,8 @@ func (w *worker) runNextPrefetch() bool {
 
 	res := w.fetchBody(w.ctx, id)
 	w.holdBodyCap(w.ctx, 0)
+	// Deferred so a failure that empties the queue below still announces.
+	defer w.publishFetchedSnippets()
 
 	if res.Err != nil &&
 		!errors.Is(res.Err, ErrMessageGone) &&

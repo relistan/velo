@@ -209,6 +209,7 @@ func toBodyStructure(bs imap.BodyStructure) *BodyStructure {
 		if single, ok := part.(*imap.BodyStructureSinglePart); ok {
 			p.Params = single.Params
 			p.Size = single.Size
+			p.Encoding = single.Encoding
 			p.Filename = single.Filename()
 			p.ContentID = strings.Trim(single.ID, "<>")
 

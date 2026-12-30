@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"velo/internal/auth"
 	"velo/internal/search"
 	"velo/internal/store"
 	"velo/internal/worker"
@@ -274,7 +275,7 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 			launchSearch = s.submitSearchPass(user, sess, searchQuery)
 		}
 
-		s.schedulePrefetch(user, sess, prefetchIDs(threadRefs(page.Items)))
+		s.schedulePrefetch(user, sess, snippetlessThreads(page.Items), prefetchIDs(threadRefs(page.Items)))
 		s.answerThreads(w, resp, launchSearch)
 
 		return
@@ -290,7 +291,13 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 	items := make([]any, 0, len(pageMsgs.Items))
 	refs := make([]store.MessageRef, 0, len(pageMsgs.Items))
 
+	var snippetless []int64
+
 	for _, m := range pageMsgs.Items {
+		if m.Snippet == "" {
+			snippetless = append(snippetless, m.ID)
+		}
+
 		items = append(items, messageToJSON(m))
 		refs = append(refs, store.MessageRef{ID: m.ID, BodyState: m.BodyState})
 	}
@@ -306,7 +313,7 @@ func (s *server) serveThreads(w http.ResponseWriter, r *http.Request) {
 		launchSearch = s.submitSearchPass(user, sess, searchQuery)
 	}
 
-	s.schedulePrefetch(user, sess, prefetchIDs(refs))
+	s.schedulePrefetch(user, sess, snippetless, prefetchIDs(refs))
 	s.answerThreads(w, resp, launchSearch)
 }
 
@@ -342,6 +349,20 @@ func prefetchIDs(refs []store.MessageRef) []int64 {
 		}
 
 		ids = append(ids, ref.ID)
+	}
+
+	return ids
+}
+
+// snippetlessThreads picks, from each row without a snippet, the newest message,
+// whose snippet the row shows.
+func snippetlessThreads(threads []store.ThreadRow) []int64 {
+	var ids []int64
+
+	for _, t := range threads {
+		if t.Snippet == "" && len(t.Messages) > 0 {
+			ids = append(ids, t.Messages[0].ID)
+		}
 	}
 
 	return ids
@@ -389,20 +410,33 @@ func bodyCached(state string) bool {
 	return state == store.BodyStateFull || state == store.BodyStateText
 }
 
-// schedulePrefetch asks the worker to prefetch the given visible message
-// bodies ahead of background sync (velo-c25, velo-qin, velo-39k). It never
-// blocks the list response: the request is enqueued off the request path on a
-// background context, so a navigation cancels the worker's previous pending set
-// the moment the next list load arrives. It never marks anything read.
-func (s *server) schedulePrefetch(user store.User, sess authResult, ids []int64) {
-	j := worker.NewPrefetchJob(ids)
+// schedulePrefetch asks the worker for the page's missing snippets and then to
+// prefetch the given visible message bodies ahead of background sync (SPEC §9.4,
+// velo-c25, velo-qin, velo-39k). It never blocks the list response: the request
+// is enqueued off the request path on a background context, so a navigation
+// cancels the worker's previous pending set the moment the next list load
+// arrives. It never marks anything read.
+func (s *server) schedulePrefetch(user store.User, sess authResult, snippetless, ids []int64) {
+	jobs := []*worker.Job{worker.NewPrefetchJob(ids)}
+	if len(snippetless) > 0 {
+		jobs = []*worker.Job{worker.NewSnippetJob(snippetless), jobs[0]}
+	}
+
+	s.enqueue(user, sess.auth, jobs...)
+}
+
+// enqueue hands jobs to the user's worker in order, off the request path and
+// without waiting for them to run.
+func (s *server) enqueue(user store.User, authed auth.Authenticated, jobs ...*worker.Job) {
 	ensure := func(ctx context.Context) error {
-		return s.deps.Workers.Ensure(ctx, s.startParams(user, sess.auth))
+		return s.deps.Workers.Ensure(ctx, s.startParams(user, authed))
 	}
 
 	go func() {
-		if err := s.deps.Workers.Enqueue(context.Background(), user.ID, j, ensure); err != nil {
-			s.apiLogger().Warn("api: prefetch enqueue failed", "error", err)
+		for _, j := range jobs {
+			if err := s.deps.Workers.Enqueue(context.Background(), user.ID, j, ensure); err != nil {
+				s.apiLogger().Warn("api: worker enqueue failed", "error", err)
+			}
 		}
 	}()
 }

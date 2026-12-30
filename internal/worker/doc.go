@@ -82,8 +82,8 @@
 //     runs no pass, a refused folder is skipped, and a failed or capped pass
 //     publishes nothing.
 //
-// Deliberately later: raw QRESYNC (036); body/snippet prefetch across the
-// mailbox (029 plan §6 handoff); the event hub's transport (020).
+// Deliberately later: raw QRESYNC (036); body prefetch across the mailbox (029
+// plan §6 handoff); the event hub's transport (020).
 //
 // # Address counters (SPEC §12.4/§12.5)
 //

@@ -816,8 +816,8 @@ On worker start, and then on every trigger, the worker syncs folders:
    into `bodies.text` yet, so body words are searched on the server (§11.2).
 
 Order matters for first sign-in: the newest 50 Inbox headers and their
-snippets are fetched before anything else, so the inbox appears within
-seconds; then other role folders, then the rest, then backfill (P6).
+snippets are fetched before anything else and announced with a `changed`
+event, so the inbox appears within seconds; then other role folders, then the rest, then backfill (P6).
 
 **Triggers.** `IDLE` notifications on the Inbox; a poll of all folders
 every 2 minutes while the worker runs; an immediate sync of affected
@@ -839,8 +839,14 @@ retries the folder it died in, and a restarted worker does one full pass.
 
 ### 9.4 Bodies on demand
 
-- A list page whose rows lack snippets triggers a foreground fetch of the
-  first 2 KiB of each first text part.
+- A list page whose rows lack snippets, or a conversation whose messages do,
+  triggers a foreground fetch of the first 2 KiB of each first inline text part
+  (`BODY.PEEK`, batched by folder and part), ahead of the body prefetch. Where
+  those bytes hold no text (HTML that opens with a large style block), up to
+  32 KiB is read, then the other text type. A message found to have no text is
+  not asked for again while the worker runs. A body fetched anyway fills the
+  snippet itself. A snippet is metadata (§9.2): it survives body eviction and
+  header re-syncs, and goes only with its row.
 - A list page also prefetches up to its first 25 uncached messages. It
   skips mail older than `body_days`, and mail no newer than what
   `body_disk_mb` has already evicted since the worker started, so a full
