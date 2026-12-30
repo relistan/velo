@@ -198,8 +198,10 @@ type BodyPart struct {
 	Params      map[string]string
 	Disposition string
 	Filename    string
-	Size        uint32
-	ContentID   string
+	// Encoding is a leaf part's Content-Transfer-Encoding.
+	Encoding  string
+	Size      uint32
+	ContentID string
 }
 
 // BodyStructure is a summary of a message's MIME tree: the root media type plus
@@ -231,6 +233,9 @@ type Message struct {
 	// PartBytes is that part's body decoded from its Content-Transfer-Encoding
 	// (017), which is what a download serves.
 	PartBytes []byte
+	// Prefix is the start of one part's still-encoded body when
+	// FetchOptions.PrefixPart was set.
+	Prefix []byte
 	// HeaderBytes is the raw message header block when FetchOptions.Header was
 	// set (017).
 	HeaderBytes []byte

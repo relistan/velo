@@ -91,6 +91,9 @@ const (
 	// background sync (velo-c25, velo-qin, velo-39k). It never marks anything
 	// read.
 	JobPrefetch
+	// JobSnippets queues the messages of a list page or conversation that lack a
+	// snippet (SPEC §9.4).
+	JobSnippets
 )
 
 // Job is one state-changing folder command routed to a user's worker (013, plan
@@ -115,7 +118,7 @@ type Job struct {
 	// whole raw message (017).
 	Part string
 	// MessageIDs is the conversation's unread cache row ids JobMarkRead targets
-	// (018).
+	// (018), or the rows JobPrefetch and JobSnippets want.
 	MessageIDs []int64
 	// Action is the partly-filled planner request JobAction executes: the API
 	// resolves the selection, the worker fills Folders, Caps and WholeFolder from
@@ -294,6 +297,14 @@ func NewPrefetchJob(ids []int64) *Job {
 	return j
 }
 
+// NewSnippetJob builds a request for the snippets of the given message row ids.
+func NewSnippetJob(ids []int64) *Job {
+	j := newJob(JobSnippets)
+	j.MessageIDs = append([]int64(nil), ids...)
+
+	return j
+}
+
 // queueContext is the context a job's wait to be queued runs under. What the
 // user wrote must not be lost because they closed the tab while it waited
 // (intent: nothing they wrote is lost).
@@ -455,6 +466,10 @@ func (w *worker) executeJob(ctx context.Context, j *Job) JobResult {
 		return w.ingestSearchHits(ctx, j.ID, j.UIDs)
 	case JobPrefetch:
 		w.queuePrefetch(j.MessageIDs)
+
+		return JobResult{}
+	case JobSnippets:
+		w.queueSnippets(j.MessageIDs)
 
 		return JobResult{}
 	default:

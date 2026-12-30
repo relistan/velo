@@ -119,6 +119,11 @@ func (s *server) serveThreadDetail(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, s.apiLogger(), http.StatusOK, detailToJSON(detail))
 
+	// Collapsed messages show a snippet (SPEC §15.4).
+	if ids := snippetlessMessages(detail.Messages); len(ids) > 0 {
+		s.enqueue(user, sess.auth, worker.NewSnippetJob(ids))
+	}
+
 	// A hover prefetch (034, SPEC §15.1 P6) reads the conversation into the
 	// client cache without marking it read; only a genuine open submits the
 	// mark-read-on-open job.
@@ -193,6 +198,19 @@ func (s *server) submitMarkRead(user store.User, authed auth.Authenticated, ids 
 			s.apiLogger().Warn("api: mark read submit failed", "error", err)
 		}
 	}()
+}
+
+// snippetlessMessages returns the canonical ids of messages with no snippet.
+func snippetlessMessages(msgs []store.DetailMessage) []int64 {
+	var out []int64
+
+	for _, m := range msgs {
+		if m.Snippet == "" {
+			out = append(out, m.ID)
+		}
+	}
+
+	return out
 }
 
 // unreadIDs returns the canonical ids of the conversation's unread messages.

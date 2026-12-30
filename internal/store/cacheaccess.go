@@ -273,7 +273,7 @@ const sqlSaveMessage = `
 			from_name = excluded.from_name, from_addr = excluded.from_addr,
 			to_json = excluded.to_json, cc_json = excluded.cc_json,
 			reply_to = excluded.reply_to, subject = excluded.subject,
-			snippet = excluded.snippet, size = excluded.size,
+			snippet = COALESCE(NULLIF(excluded.snippet, ''), messages.snippet), size = excluded.size,
 			has_attachment = excluded.has_attachment, body_state = excluded.body_state,
 			pending = excluded.pending
 		RETURNING id`

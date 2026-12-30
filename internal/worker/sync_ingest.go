@@ -275,8 +275,16 @@ func (w *worker) ingestNew(ctx context.Context, sess imapc.Session, folder store
 			break
 		}
 
-		if err := w.fetchAndIngest(ctx, sess, folder, idx, start, top, now); err != nil {
+		msgs, err := w.fetchAndIngest(ctx, sess, folder, idx, start, top, now)
+		if err != nil {
 			return err
+		}
+
+		// Snippets for the first Inbox window come before anything else.
+		if first && roleIs(folder.Role, store.RoleInbox) {
+			if err := w.firstSnippets(ctx, sess, folder, msgs); err != nil {
+				return err
+			}
 		}
 
 		runCheckpoint(checkpoint)
@@ -345,7 +353,7 @@ func (w *worker) ingestBackfill(ctx context.Context, sess imapc.Session, folder 
 			start = 1
 		}
 
-		if err := w.fetchAndIngest(ctx, sess, folder, idx, start, top, now); err != nil {
+		if _, err := w.fetchAndIngest(ctx, sess, folder, idx, start, top, now); err != nil {
 			return err
 		}
 
@@ -466,23 +474,23 @@ type redialer interface {
 // must not fail the whole sync: the window falls back to a header-only fetch
 // plus one BODYSTRUCTURE per message, and any structure that still cannot be
 // parsed is logged once and ingested with a minimal (nil) structure (velo-4og).
-func (w *worker) fetchAndIngest(ctx context.Context, sess imapc.Session, folder store.CachedFolder, idx *storeIndex, start, stop uint32, now time.Time) error {
+func (w *worker) fetchAndIngest(ctx context.Context, sess imapc.Session, folder store.CachedFolder, idx *storeIndex, start, stop uint32, now time.Time) ([]imapc.Message, error) {
 	w.yieldSync()
 
 	msgs, err := sess.Fetch(ctx, imapc.RangeUIDs(imapc.UID(start), imapc.UID(stop)), headerFetchOptions())
 	if err != nil {
 		if errors.Is(err, imapc.ErrFolderNotFound) {
-			return nil
+			return nil, nil
 		}
 
 		if errors.Is(err, imapc.ErrMalformedResponse) {
 			return w.fetchAndIngestResilient(ctx, sess, folder, idx, start, stop, now)
 		}
 
-		return err
+		return nil, err
 	}
 
-	return w.ingestWindow(ctx, folder, idx, msgs, now)
+	return msgs, w.ingestWindow(ctx, folder, idx, msgs, now)
 }
 
 // ingestWindow sorts a fetched window newest-first and ingests each message.
@@ -515,9 +523,9 @@ func (w *worker) ingestWindow(ctx context.Context, folder store.CachedFolder, id
 // body path refetches the structure when the message is opened, so only the
 // list attachment flag (and anything derived from parts) is stale until then.
 // The skip is per window: the next window probes structures again.
-func (w *worker) fetchAndIngestResilient(ctx context.Context, sess imapc.Session, folder store.CachedFolder, idx *storeIndex, start, stop uint32, now time.Time) error {
+func (w *worker) fetchAndIngestResilient(ctx context.Context, sess imapc.Session, folder store.CachedFolder, idx *storeIndex, start, stop uint32, now time.Time) ([]imapc.Message, error) {
 	if err := w.recoverSession(ctx, sess, folder); err != nil {
-		return err
+		return nil, err
 	}
 
 	opts := headerFetchOptions()
@@ -528,19 +536,19 @@ func (w *worker) fetchAndIngestResilient(ctx context.Context, sess imapc.Session
 	msgs, err := sess.Fetch(ctx, imapc.RangeUIDs(imapc.UID(start), imapc.UID(stop)), opts)
 	if err != nil {
 		if errors.Is(err, imapc.ErrFolderNotFound) {
-			return nil
+			return nil, nil
 		}
 
-		return err
+		return nil, err
 	}
 
 	sort.SliceStable(msgs, func(i, j int) bool { return msgs[i].UID > msgs[j].UID })
 
 	skipStructures := false
 
-	for _, msg := range msgs {
+	for i, msg := range msgs {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
 
 		w.yieldSync()
@@ -554,10 +562,10 @@ func (w *worker) fetchAndIngestResilient(ctx context.Context, sess imapc.Session
 			if berr != nil {
 				if !errors.Is(berr, imapc.ErrMalformedResponse) {
 					if errors.Is(berr, imapc.ErrFolderNotFound) {
-						return nil
+						return nil, nil
 					}
 
-					return berr
+					return nil, berr
 				}
 
 				w.log.Warn("worker: body structure unparseable", "user_hash", w.hash,
@@ -567,7 +575,7 @@ func (w *worker) fetchAndIngestResilient(ctx context.Context, sess imapc.Session
 				// then ingest the rest without structures so a batch of broken
 				// messages cannot cause a reconnect per message.
 				if rerr := w.recoverSession(ctx, sess, folder); rerr != nil {
-					return rerr
+					return nil, rerr
 				}
 
 				skipStructures = true
@@ -575,13 +583,14 @@ func (w *worker) fetchAndIngestResilient(ctx context.Context, sess imapc.Session
 		}
 
 		msg.Body = body
+		msgs[i].Body = body
 
 		if err := w.ingestOne(ctx, folder, idx, msg, now); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	return nil
+	return msgs, nil
 }
 
 // fetchOneStructure fetches one message's BODYSTRUCTURE.

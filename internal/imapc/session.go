@@ -107,6 +107,11 @@ type FetchOptions struct {
 	// fetch returns that part's decoded body in Message.PartBytes instead of
 	// the whole message.
 	Part []int
+	// PrefixPart selects one MIME part by its IMAP path and returns at most the
+	// first PrefixBytes of its still-encoded body in Message.Prefix
+	// (BODY.PEEK[part]<0.n>), so a snippet costs no whole body.
+	PrefixPart  []int
+	PrefixBytes int64
 	// Header requests only the message header block (BODY.PEEK[HEADER]) in
 	// Message.HeaderBytes, so a >2 MiB open can build a reduced body without
 	// fetching the whole message (017).

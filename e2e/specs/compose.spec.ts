@@ -62,7 +62,7 @@ test.describe("compose", () => {
 
   test("reply seeds the recipient and a Re: subject inline", async ({ page, velo }) => {
     await signIn(page, velo);
-    await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo").click();
+    await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo", { exact: true }).click();
     await page.getByRole("button", { name: strings.compose.reply, exact: true }).click();
 
     // A reply starts inline under the last message, not docked (038, §15.4).
@@ -73,7 +73,7 @@ test.describe("compose", () => {
 
   test("forward seeds a Fwd: subject and the forwarded body", async ({ page, velo }) => {
     await signIn(page, velo);
-    await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo").click();
+    await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo", { exact: true }).click();
     await page.getByRole("button", { name: strings.compose.forward }).click();
 
     const compose = page.locator(".conversation__inline-compose").getByRole("region", { name: /^Fwd: Welcome to Velo$/ });
@@ -89,7 +89,7 @@ test.describe("compose", () => {
 
   test("pops an inline reply out into a docked window with its content", async ({ page, velo }) => {
     await signIn(page, velo);
-    await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo").click();
+    await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo", { exact: true }).click();
     await page.getByRole("button", { name: strings.compose.reply, exact: true }).click();
 
     const inline = page.locator(".conversation__inline-compose");
@@ -308,7 +308,7 @@ test.describe("compose", () => {
 
   test("previews a PDF in a plain frame under the response sandbox CSP", async ({ page, velo }) => {
     await signIn(page, velo);
-    await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo").click();
+    await page.getByRole("grid", { name: strings.shell.listLabel }).getByText("Welcome to Velo", { exact: true }).click();
     await expect(page.getByRole("heading", { name: "Welcome to Velo" })).toBeVisible();
 
     const attachments = page.getByRole("region", { name: strings.message.attachmentsHeading });

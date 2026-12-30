@@ -124,6 +124,12 @@ type worker struct {
 	// goroutine.
 	prefetch     *prefetchQueue
 	prefetchWake chan struct{}
+	// snippetPending holds the messages list pages want snippets for,
+	// blankSnippets those found to have no text, and snippetChanges the saved
+	// snippets not yet announced (snippets.go). Loop goroutine only.
+	snippetPending []int64
+	blankSnippets  map[blankKey]struct{}
+	snippetChanges *passTracker
 	// bodyHorizon is the newest internal date the body cap has evicted
 	// (bodylimit.go). It is written only on the loop goroutine.
 	bodyHorizon time.Time
@@ -471,6 +477,14 @@ func (w *worker) run() {
 			continue
 		}
 
+		// A list page's missing snippets are small and shown at once, so they go
+		// ahead of whole bodies (SPEC §9.4).
+		if w.runNextSnippets() {
+			w.markActivity()
+
+			continue
+		}
+
 		// Prefetch is user-initiated work for the visible page: fetch it ahead
 		// of any background sync pass (velo-39k). The on-open body path stores
 		// it without marking it read.
@@ -574,6 +588,7 @@ func (w *worker) drainJobs() bool {
 			j.result <- w.executeJob(w.ctx, j)
 			// After the reply, so no reader waits for an eviction.
 			w.holdBodyCapAfter(j)
+			w.publishFetchedSnippets()
 			drained = true
 		default:
 			return drained
@@ -592,6 +607,10 @@ func (w *worker) drainJobs() bool {
 func (w *worker) drainJobsDuringSync() {
 	for {
 		didWork := w.drainJobs()
+
+		if w.runNextSnippets() {
+			didWork = true
+		}
 
 		if w.runNextPrefetch() {
 			didWork = true
@@ -621,7 +640,8 @@ func (w *worker) yieldSync() {
 		return
 	}
 
-	if len(w.jobs) == 0 && len(w.sendDone) == 0 && (w.prefetch == nil || w.prefetch.len() == 0) {
+	if len(w.jobs) == 0 && len(w.sendDone) == 0 && len(w.snippetPending) == 0 &&
+		(w.prefetch == nil || w.prefetch.len() == 0) {
 		return
 	}
 

@@ -139,6 +139,7 @@ func (c *conn) Fetch(ctx context.Context, uids UIDSet, opts *FetchOptions) ([]Me
 		partMIME      *imap.FetchItemBodySection
 		refsSection   *imap.FetchItemBodySection
 		headerSection *imap.FetchItemBodySection
+		prefixSection *imap.FetchItemBodySection
 	)
 
 	if opts != nil {
@@ -172,6 +173,15 @@ func (c *conn) Fetch(ctx context.Context, uids UIDSet, opts *FetchOptions) ([]Me
 			fetchOpts.BodySection = append(fetchOpts.BodySection, partSection, partMIME)
 		}
 
+		if len(opts.PrefixPart) > 0 && opts.PrefixBytes > 0 {
+			prefixSection = &imap.FetchItemBodySection{
+				Part:    append([]int(nil), opts.PrefixPart...),
+				Partial: &imap.SectionPartial{Size: opts.PrefixBytes},
+				Peek:    true,
+			}
+			fetchOpts.BodySection = append(fetchOpts.BodySection, prefixSection)
+		}
+
 		if opts.Header {
 			headerSection = &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, Peek: true}
 			fetchOpts.BodySection = append(fetchOpts.BodySection, headerSection)
@@ -190,7 +200,19 @@ func (c *conn) Fetch(ctx context.Context, uids UIDSet, opts *FetchOptions) ([]Me
 
 	msgs := make([]Message, 0, len(bufs))
 	for _, buf := range bufs {
-		msgs = append(msgs, toMessage(buf, bodySection, partSection, partMIME, refsSection, headerSection))
+		msg := toMessage(buf, bodySection, partSection, partMIME, refsSection, headerSection)
+
+		if prefixSection != nil {
+			data := buf.FindBodySection(prefixSection)
+			// A server that ignores the range must not widen the read.
+			if int64(len(data)) > opts.PrefixBytes {
+				data = data[:opts.PrefixBytes]
+			}
+
+			msg.Prefix = append([]byte(nil), data...)
+		}
+
+		msgs = append(msgs, msg)
 	}
 
 	return msgs, nil

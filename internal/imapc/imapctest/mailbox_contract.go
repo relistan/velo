@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -313,6 +314,74 @@ func RunMailboxContract(t *testing.T, newServer func(*testing.T) MailboxServer) 
 		head, err := sess.Fetch(context.Background(), imapc.UIDs(uid), &imapc.FetchOptions{Header: true})
 		if err != nil || len(head) != 1 || !bytes.Contains(head[0].HeaderBytes, []byte("Subject: two parts")) {
 			t.Fatalf("Fetch(header) = %v / %v, want the header block", err, head)
+		}
+	})
+
+	t.Run("fetch prefix returns the start of an encoded part without marking it read", func(t *testing.T) {
+		t.Parallel()
+
+		srv := newServer(t)
+		srv.SeedFolder(folder)
+		nested := srv.Append(folder, []byte("Subject: nested\r\n"+
+			"MIME-Version: 1.0\r\n"+
+			"Content-Type: multipart/mixed; boundary=M\r\n\r\n"+
+			"--M\r\n"+
+			"Content-Type: multipart/alternative; boundary=A\r\n\r\n"+
+			"--A\r\n"+
+			"Content-Type: text/plain; charset=utf-8\r\n"+
+			"Content-Transfer-Encoding: quoted-printable\r\n\r\n"+
+			"caf=C3=A9 and more text\r\n"+
+			"--A\r\n"+
+			"Content-Type: text/html\r\n\r\n"+
+			"<p>cafe</p>\r\n"+
+			"--A--\r\n"+
+			"--M--\r\n"))
+		single := srv.Append(folder, []byte("Subject: single\r\n"+
+			"MIME-Version: 1.0\r\n"+
+			"Content-Type: text/plain; charset=utf-8\r\n"+
+			"Content-Transfer-Encoding: base64\r\n\r\n"+
+			"aGVsbG8gd29ybGQ=\r\n"))
+		sess := open(t, srv)
+
+		if _, err := sess.Select(context.Background(), folder, nil); err != nil {
+			t.Fatalf("Select: %v", err)
+		}
+
+		for _, tc := range []struct {
+			uid            imapc.UID
+			path           []int
+			limit          int64
+			want, encoding string
+		}{
+			{nested, []int{1, 1}, 9, "caf=C3=A9", "quoted-printable"},
+			{single, []int{1}, 8, "aGVsbG8g", "base64"},
+			{single, []int{1}, 4096, "aGVsbG8gd29ybGQ=", "base64"},
+		} {
+			msgs, err := sess.Fetch(context.Background(), imapc.UIDs(tc.uid),
+				&imapc.FetchOptions{BodyStructure: true, PrefixPart: tc.path, PrefixBytes: tc.limit})
+			if err != nil || len(msgs) != 1 {
+				t.Fatalf("Fetch(prefix %v) = %d messages, %v", tc.path, len(msgs), err)
+			}
+
+			if got := strings.TrimRight(string(msgs[0].Prefix), "\r\n"); got != tc.want {
+				t.Fatalf("prefix %v<0.%d> = %q, want %q", tc.path, tc.limit, got, tc.want)
+			}
+
+			var encoding string
+
+			for _, p := range msgs[0].Body.Parts {
+				if slices.Equal(p.Path, tc.path) {
+					encoding = p.Encoding
+				}
+			}
+
+			if !strings.EqualFold(encoding, tc.encoding) {
+				t.Fatalf("part %v encoding = %q, want %q", tc.path, encoding, tc.encoding)
+			}
+		}
+
+		if flags := fetchFlags(t, sess, single); hasFlag(flags, imapc.FlagSeen) {
+			t.Fatalf("flags after a prefix fetch = %v, want unread", flags)
 		}
 	})
 

@@ -112,7 +112,7 @@ test.describe("responsive layout", () => {
   test("opens a conversation single-column below 768 px", async ({ page, velo }) => {
     await width(page, 375);
     await signIn(page, velo);
-    await page.getByText("Project kickoff").click();
+    await page.getByText("Project kickoff", { exact: true }).click();
 
     const heading = page.getByRole("heading", { name: "Project kickoff" });
     await expect(heading).toBeVisible();

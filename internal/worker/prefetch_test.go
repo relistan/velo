@@ -662,7 +662,7 @@ func TestSyncYieldsAtEachCommandBoundary(t *testing.T) {
 				hooked := &syncBoundarySession{Session: sess, onFetch: func(context.Context) {
 					assertBodyCached(t, h, msg.ID, "fetch")
 				}}
-				if err := w.fetchAndIngest(t.Context(), hooked, mustFolder(h, "INBOX"), newStoreIndex(t.Context(), w.cache), 1, 1, w.cfg.Clock.Now()); err != nil {
+				if _, err := w.fetchAndIngest(t.Context(), hooked, mustFolder(h, "INBOX"), newStoreIndex(t.Context(), w.cache), 1, 1, w.cfg.Clock.Now()); err != nil {
 					t.Fatalf("fetchAndIngest: %v", err)
 				}
 			},
