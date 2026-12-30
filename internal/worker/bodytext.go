@@ -45,10 +45,20 @@ func (w *worker) loadTextBacklog() {
 }
 
 // indexNextBacklog indexes one queued body and holds the cap, which its text
-// counts against. It reports whether there was one waiting.
+// counts against. It reports whether it did anything, so the loop goes round
+// again; a queued wake stops it, so that wait() takes the wake first.
 func (w *worker) indexNextBacklog() bool {
-	if len(w.textBacklog) == 0 || w.ctx.Err() != nil {
+	if len(w.textBacklog) == 0 || w.ctx.Err() != nil || w.wakeQueued() {
 		return false
+	}
+
+	// A flush is not a queued wake: its sender blocks until the loop takes it.
+	select {
+	case req := <-w.flushCh:
+		w.serveFlush(req)
+
+		return true
+	default:
 	}
 
 	id := w.textBacklog[0]
@@ -58,4 +68,10 @@ func (w *worker) indexNextBacklog() bool {
 	w.holdBodyCap(w.ctx, 0)
 
 	return true
+}
+
+// serveFlush submits pending sends for a shutdown flush and acknowledges it.
+func (w *worker) serveFlush(req flushRequest) {
+	w.flushSendsNow(req.ctx)
+	close(req.ack)
 }

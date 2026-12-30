@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"testing"
 	"time"
+	"velo/internal/testsupport"
 
 	"velo/internal/imapc"
 	"velo/internal/store"
@@ -176,4 +177,48 @@ func TestOverCapOpenIndexesItsText(t *testing.T) {
 
 	h.settle()
 	h.wantMatches("big AND hello", 1)
+}
+
+// TestTextBacklogYieldsToWakesAndFlushes proves a long backlog does not hold up
+// new mail, a refresh or a shutdown flush.
+func TestTextBacklogYieldsToWakesAndFlushes(t *testing.T) {
+	t.Parallel()
+
+	w := mustWorker(t, newHarness(t))
+	w.textBacklog = []int64{1}
+	w.requestSync()
+
+	if w.indexNextBacklog() || len(w.textBacklog) != 1 {
+		t.Fatalf("indexed with a wake queued")
+	}
+
+	<-w.syncCh
+
+	flushed := make(chan bool, 1)
+	go func() { flushed <- w.flushAsync(context.Background()) }()
+
+	// A backlog that never empties, standing in for the loop.
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+
+			w.textBacklog = []int64{1}
+			w.indexNextBacklog()
+		}
+	}()
+
+	ok := testsupport.Await(t, flushed, testsupport.DefaultTimeout)
+	close(stop)
+	<-stopped
+
+	if !ok {
+		t.Error("flush was not served during the backlog")
+	}
 }
