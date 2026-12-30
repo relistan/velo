@@ -56,6 +56,12 @@ func (w *worker) fetchBody(ctx context.Context, messageID int64) JobResult {
 			return JobResult{Err: rerr}
 		}
 
+		// A body older than body_days is answered and not kept, so it cannot
+		// push newer ones out of the cap.
+		if w.tooOld(msg.InternalDate) {
+			return JobResult{Bytes: raw}
+		}
+
 		if serr := w.cache.PutTextBody(ctx, messageID, raw); serr != nil {
 			return JobResult{Err: fmt.Errorf("worker: store text body: %w", serr)}
 		}
@@ -107,11 +113,21 @@ func (w *worker) fetchBody(ctx context.Context, messageID int64) JobResult {
 			return JobResult{Err: rerr}
 		}
 
+		// A body older than body_days is answered and not kept, so it cannot
+		// push newer ones out of the cap.
+		if w.tooOld(msg.InternalDate) {
+			return JobResult{Bytes: reduced}
+		}
+
 		if serr := w.cache.PutTextBody(ctx, messageID, reduced); serr != nil {
 			return JobResult{Err: fmt.Errorf("worker: store text body: %w", serr)}
 		}
 
 		return JobResult{Bytes: reduced}
+	}
+
+	if w.tooOld(msg.InternalDate) {
+		return JobResult{Bytes: raw}
 	}
 
 	if err := w.cache.PutRawMessage(ctx, messageID, raw); err != nil {

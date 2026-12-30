@@ -2,12 +2,19 @@ package worker
 
 import (
 	"context"
+	"time"
 
 	"velo/internal/store"
 )
 
 // The two limits on cached bodies (SPEC §9.2). Opening a message always fetches
 // and shows it; the limits decide only what is kept and what is prefetched.
+
+// tooOld reports whether a message is older than body_days, so its body is
+// neither prefetched nor kept.
+func (w *worker) tooOld(date time.Time) bool {
+	return w.cfg.BodyDays > 0 && date.Before(w.cfg.Clock.Now().AddDate(0, 0, -w.cfg.BodyDays))
+}
 
 // trimBodies applies both limits to the cache. Each sync pass starts with it, so
 // bodies age out and a lowered cap takes effect without waiting for a write.
@@ -65,7 +72,7 @@ func (w *worker) skipPrefetch(id int64) bool {
 		return true
 	}
 
-	if w.cfg.BodyDays > 0 && msg.InternalDate.Before(w.cfg.Clock.Now().AddDate(0, 0, -w.cfg.BodyDays)) {
+	if w.tooOld(msg.InternalDate) {
 		return true
 	}
 
