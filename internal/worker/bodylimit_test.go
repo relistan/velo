@@ -60,8 +60,8 @@ func openBody(t *testing.T, w *worker, id int64) {
 	t.Helper()
 
 	j := NewFetchBodyJob(id)
-	if !w.enqueue(j) {
-		t.Fatal("enqueue returned false")
+	if w.enqueue(context.Background(), j) != nil {
+		t.Fatal("enqueue failed")
 	}
 
 	w.drainJobs()
