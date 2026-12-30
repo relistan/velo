@@ -1,6 +1,6 @@
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { ApiClient, DetailMessage, Participant, ThreadFolderChip, ViewKind } from "../api/types";
+import type { ApiClient, DetailMessage, Participant, ThreadDetail, ThreadFolderChip, ViewKind } from "../api/types";
 import { useDeps } from "../deps";
 import { avatarFor } from "../list/avatar";
 import { isThreadRow } from "../keyboard/selection";
@@ -39,7 +39,7 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const messageRefs = useRef<(HTMLElement | null)[]>([]);
-  const openedRef = useRef<{ key: string; ids: ReadonlySet<string> } | null>(null);
+  const visitRef = useRef<Visit | null>(null);
   const [expandedRuns, setExpandedRuns] = useState<ReadonlySet<number>>(new Set());
   const [expandedBodies, setExpandedBodies] = useState<ReadonlySet<number>>(new Set());
 
@@ -89,6 +89,11 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
     setExpandedBodies(new Set());
     messageRefs.current = [];
   }, [threadKey]);
+
+  // Anything but a shown conversation ends the visit, so coming back folds it.
+  if (state.kind !== "ready") {
+    visitRef.current = null;
+  }
 
   if (state.kind === "loading") {
     return <ConversationLoading key={threadKey} store={store} clock={clock} threadKey={threadKey} />;
@@ -143,14 +148,9 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
     });
   };
 
-  // Mail that arrives while the conversation is on screen stays open once read.
-  if (openedRef.current?.key !== detail.key) {
-    openedRef.current = { key: detail.key, ids: new Set(detail.messages.map(identityOf)) };
-  }
-  const opened = openedRef.current.ids;
-  const arrived = new Set(detail.messages.map(identityOf).filter((id) => !opened.has(id)));
+  visitRef.current = continueVisit(visitRef.current, detail);
 
-  const rendered = collapseMessages(detail.messages, arrived).flatMap((item, itemIndex) => {
+  const rendered = collapseMessages(detail.messages, visitRef.current.keep).flatMap((item, itemIndex) => {
     if (item.kind === "message") {
       const index = messageIndex++;
       return [
@@ -240,6 +240,34 @@ export function ConversationView({ store, clock, locale, timeZone }: Conversatio
       <InlineReply store={store} api={deps.api} clock={clock} threadKey={threadKey} />
     </article>
   );
+}
+
+/** Visit is one stay on a conversation: what it held at first and what stays open. */
+interface Visit {
+  readonly key: string;
+  readonly opened: ReadonlySet<string>;
+  readonly keep: Set<string>;
+}
+
+/**
+ * continueVisit keeps open, for as long as the reader stays, every message that
+ * was unread at any point (opening marks them all read at once) or that arrived
+ * meanwhile. A merge renames the conversation mid-visit, so a new key starts a
+ * new visit only when none of the messages are the same.
+ */
+function continueVisit(previous: Visit | null, detail: ThreadDetail): Visit {
+  const ids = detail.messages.map(identityOf);
+  const same = previous !== null && (previous.key === detail.key || ids.some((id) => previous.opened.has(id)));
+  const visit = same ? { ...previous, key: detail.key } : { key: detail.key, opened: new Set(ids), keep: new Set<string>() };
+
+  for (const message of detail.messages) {
+    const id = identityOf(message);
+    if (message.unread || !visit.opened.has(id)) {
+      visit.keep.add(id);
+    }
+  }
+
+  return visit;
 }
 
 /**

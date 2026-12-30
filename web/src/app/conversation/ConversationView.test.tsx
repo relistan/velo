@@ -558,3 +558,149 @@ describe("ConversationView loading", () => {
     await screen.findByRole("heading", { level: 1, name: "Hello there" });
   });
 });
+
+describe("ConversationView unread on open (velo-yiu)", () => {
+  type Message = ThreadDetail["messages"][number];
+
+  // Oldest first, one entry per message: true for unread. Ids count up from `first`.
+  function mail(key: string, unread: boolean[], first = 1): ThreadDetail {
+    const template = detail(key).messages[0]!;
+    const messages: Message[] = unread.map((flag, index) => ({ ...template, id: first + index, unread: flag }));
+
+    return detail(key, { unread: unread.includes(true), messages });
+  }
+
+  const mixed = [false, true, false, true];
+  const mixedShape = ["1 older message", "open 2", "1 older message", "open 4"];
+  const otherShape = ["1 older message", "open 12", "1 older message", "open 14"];
+
+  function readyApi(): FakeApi {
+    return new FakeApi()
+      .onSession(session)
+      .onFolders(folders)
+      .onThreads("inbox", inbox([threadRow("k1", "Hello there"), threadRow("k2", "Another thread")]))
+      .onThreadDetail("k1", mail("k1", mixed))
+      .onThreadDetail("k2", { ...mail("k2", mixed, 11), subject: "Another thread" });
+  }
+
+  function shape(): string[] {
+    return Array.from(document.querySelectorAll(".conversation__messages > *")).map((el) => {
+      const src = el.querySelector("iframe")?.getAttribute("src");
+      return src == null ? (el.textContent ?? "") : `open ${src.split("/")[3]}`;
+    });
+  }
+
+  async function markedRead(api: FakeApi, key = "k1"): Promise<void> {
+    await waitFor(() => {
+      expect(api.actionCalls()).toContainEqual(expect.objectContaining({ op: "mark_read", threads: [key] }));
+      expect(document.querySelector(".conversation-message")).not.toBeNull();
+      expect(document.querySelector('[data-unread="true"]')).toBeNull();
+    });
+  }
+
+  async function back(): Promise<void> {
+    await userEvent.click(screen.getByRole("button", { name: strings.conversation.back }));
+  }
+
+  it("keeps unread messages expanded once opening marks them read, and folds them on the next visit", async () => {
+    const api = readyApi();
+    renderApp({ api, signedIn: true, path: "/inbox" });
+
+    await userEvent.click(await screen.findByText("Hello there"));
+    await markedRead(api);
+    expect(shape()).toEqual(mixedShape);
+
+    await back();
+    await userEvent.click(await screen.findByText("Hello there"));
+    await waitFor(() => expect(shape()).toEqual(["3 older messages", "open 4"]));
+  });
+
+  it("keeps what a prefetched copy showed unread when the open reads it as read", async () => {
+    const clock = new FakeClock();
+    const api = readyApi();
+    renderApp({ api, clock, signedIn: true, path: "/inbox" });
+
+    const row = await screen.findByText("Hello there");
+    await userEvent.hover(row);
+    act(() => clock.advance(150));
+    await waitFor(() => expect(api.threadCalls()).toHaveLength(1));
+
+    api.onThreadDetail("k1", mail("k1", [false, false, false, false, true])).holdThreadDetail();
+    await userEvent.click(row);
+    await waitFor(() => expect(shape()).toEqual(mixedShape));
+
+    api.releaseThreadDetail();
+    await markedRead(api);
+    expect(shape()).toEqual(["1 older message", "open 2", "1 older message", "open 4", "open 5"]);
+  });
+
+  it("folds them again after stepping to another conversation and back", async () => {
+    const api = readyApi();
+    renderApp({ api, signedIn: true, path: "/inbox" });
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByText("Hello there"));
+    await markedRead(api);
+
+    // The neighbour is still loading when the reader steps back.
+    api.holdThreadDetail();
+    await user.keyboard("j");
+    await waitFor(() => expect(screen.queryByRole("group", { name: strings.conversation.replyActions })).toBeNull());
+    await user.keyboard("k");
+    await waitFor(() => expect(shape()).toEqual(["3 older messages", "open 4"]));
+
+    // Once both are cached, one ready conversation replaces the other directly.
+    api.releaseThreadDetail();
+    await user.keyboard("j");
+    await markedRead(api, "k2");
+    expect(shape()).toEqual(otherShape);
+    await user.keyboard("k");
+    await waitFor(() => expect(shape()).toEqual(["3 older messages", "open 4"]));
+    await user.keyboard("j");
+    await waitFor(() => expect(shape()).toEqual(["3 older messages", "open 14"]));
+  });
+
+  it("keeps them expanded when a merge renames the conversation while it is open", async () => {
+    const api = readyApi();
+    const { eventSource, navigation } = renderApp({ api, signedIn: true, path: "/inbox/k1" });
+    await markedRead(api);
+
+    api.onThreadDetail("k1", mail("k9", [false, false, false, false]));
+    await act(async () => {
+      eventSource.last()?.push("changed", { threads: ["k1"], folders: [1] });
+    });
+    await waitFor(() => expect(navigation.path()).toBe("/inbox/k9"));
+
+    expect(shape()).toEqual(mixedShape);
+  });
+
+  it("keeps a message marked unread elsewhere open once it is read again", async () => {
+    const api = readyApi().onThreadDetail("k1", mail("k1", [false, false, true]));
+    const { eventSource } = renderApp({ api, signedIn: true, path: "/inbox/k1" });
+    await markedRead(api);
+    expect(shape()).toEqual(["2 older messages", "open 3"]);
+
+    for (const unread of [true, false]) {
+      api.onThreadDetail("k1", mail("k1", [false, unread, false]));
+      await act(async () => {
+        eventSource.last()?.push("changed", { threads: ["k1"], folders: [1] });
+      });
+      await waitFor(() => expect(shape()).toEqual(["1 older message", "open 2", "open 3"]));
+    }
+  });
+
+  it("steps n and p through the messages that were unread", async () => {
+    const api = readyApi();
+    renderApp({ api, signedIn: true, path: "/inbox/k1" });
+    const user = userEvent.setup();
+    await markedRead(api);
+
+    const focused = (): string | null | undefined => document.activeElement?.querySelector("iframe")?.getAttribute("src");
+    await user.keyboard("n");
+    await waitFor(() => expect(focused()).toBe("/api/messages/2/html"));
+    await user.keyboard("n");
+    await waitFor(() => expect(focused()).toBe("/api/messages/4/html"));
+    await user.keyboard("p");
+    await waitFor(() => expect(focused()).toBe("/api/messages/2/html"));
+  });
+});
