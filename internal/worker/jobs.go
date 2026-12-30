@@ -304,6 +304,12 @@ func (w *worker) enqueue(ctx context.Context, j *Job) error {
 	default:
 	}
 
+	// What the user wrote must not be lost because they closed the tab while it
+	// waited for room (intent: nothing they wrote is lost).
+	if j.Kind == JobSend || j.Kind == JobDraftSave {
+		ctx = context.WithoutCancel(ctx)
+	}
+
 	// Room is taken even if ctx has already ended, so a caller that went away
 	// loses its job only when the queue is full.
 	select {
