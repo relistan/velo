@@ -36,7 +36,8 @@ var (
 	ErrSendNoRecipients = errors.New("worker: send has no recipients")
 )
 
-// shutdownFlushTimeout bounds a whole shutdown flush, sends and joining included.
+// shutdownFlushTimeout bounds a whole shutdown flush, sends, joining and queued
+// jobs included.
 // It is short on purpose: the §17 budget is 30 s for the entire drain (HTTP
 // requests, streams and sends), and a draft kept beside an unsent message is the
 // safe outcome (SPEC §12.3).

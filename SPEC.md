@@ -1638,7 +1638,8 @@ Beyond §5, §6 and §13:
 - **Container**: a distroless image with the binary, `data_dir` as a
   volume.
 - **Shutdown**: on SIGINT or SIGTERM, Velo stops accepting requests,
-  closes event streams, submits pending sends (§12.3), logs out of
+  closes event streams, submits pending sends (§12.3), finishes the
+  changes it has already accepted (or reports them failed), logs out of
   IMAP, and exits within 30 s.
 - **Backups**: `velo.db` holds what matters (users, settings,
   sessions). `users/` need not be backed up (P1).

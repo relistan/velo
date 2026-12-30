@@ -243,15 +243,15 @@ func (m *Manager) Stop(ctx context.Context, userID int64) error {
 }
 
 // Close stops and joins every worker. It is safe to call more than once. The
-// workers' final flush is bounded by a fresh shutdown budget (or by the drain
+// workers' final flush, queued jobs included, is bounded by a fresh shutdown budget (or by the drain
 // deadline already spent, if nothing is left), never by a wedged submission
 // endpoint, so Close returns within the §17 budget (review B2).
 func (m *Manager) Close() error {
 	return m.CloseWithin(context.Background(), shutdownFlushTimeout)
 }
 
-// CloseWithin stops and joins every worker, giving their final pending-send flush
-// at most budget (less whatever ctx already accounts for) and waiting at most ctx.
+// CloseWithin stops and joins every worker, giving their queued jobs and pending
+// sends at most budget (less whatever ctx already accounts for) and waiting at most ctx.
 func (m *Manager) CloseWithin(ctx context.Context, budget time.Duration) error {
 	m.mu.Lock()
 
@@ -364,12 +364,12 @@ func (m *Manager) lookup(userID int64) *worker {
 
 // Submit routes a folder mutation to the user's worker and waits for its reply,
 // or ctx's cancellation (013, plan §2.4). When no live worker exists it calls
-// ensure to start one (the first-request start §7 promised) and retries once if
-// the worker stopped between Ensure and submission (the idle-stop race, plan
-// §3). It returns ctx.Err() when the caller gives up: a job already queued still
-// runs to completion and its buffered reply is discarded, while one still
-// waiting for room in a full queue is dropped and never runs, except a send or
-// draft save, which waits for room regardless.
+// ensure to start one (the first-request start §7 promised). A worker that is
+// stopping refuses the job, and it goes once to that worker's replacement (the
+// idle-stop race, plan §3). It returns ctx.Err() when the caller gives up: a job
+// already queued is still answered and its buffered reply is discarded, while
+// one still waiting to be queued is dropped and never runs, except a send or
+// draft save, which waits regardless.
 //
 // A part fetch (JobFetchPart) does not join the worker's queue: it runs on the
 // caller's goroutine over a bounded set of part connections (up to
@@ -390,50 +390,22 @@ func (m *Manager) Submit(
 		return m.submitOffLoop(ctx, userID, j, ensure, (*worker).runSendUndo)
 	}
 
-	for attempt := 0; attempt < 2; attempt++ {
-		w := m.liveWorker(userID)
-
-		if w == nil {
-			if ensure == nil {
-				return JobResult{}, ErrNoWorker
-			}
-
-			if err := ensure(ctx); err != nil {
-				return JobResult{}, err
-			}
-
-			w = m.liveWorker(userID)
-			if w == nil {
-				return JobResult{}, ErrNoWorker
-			}
-		}
-
-		if err := w.enqueue(ctx, j); err != nil {
-			if !errors.Is(err, errWorkerStopped) {
-				return JobResult{}, err
-			}
-
-			// The worker stopped between lookup and enqueue; retry once with a
-			// fresh start.
-			j = cloneJob(j)
-
-			continue
-		}
-
-		select {
-		case res := <-j.result:
-			return res, nil
-		case <-ctx.Done():
-			// Let the worker finish the command; its buffered reply is dropped.
-			return JobResult{}, ctx.Err()
-		}
+	if err := m.Enqueue(ctx, userID, j, ensure); err != nil {
+		return JobResult{}, err
 	}
 
-	return JobResult{}, ErrNoWorker
+	// An accepted job is always answered before its worker stops.
+	select {
+	case res := <-j.result:
+		return res, nil
+	case <-ctx.Done():
+		// Let the worker finish the command; its buffered reply is dropped.
+		return JobResult{}, ctx.Err()
+	}
 }
 
 // submitOffLoop runs a job off the job loop. Like Submit it starts a worker
-// when none is live and retries once when the worker stopped in between.
+// when none is live and retries once, after a worker that is stopping is done.
 func (m *Manager) submitOffLoop(
 	ctx context.Context, userID int64, j *Job, ensure func(context.Context) error,
 	run func(*worker, context.Context, *Job) (JobResult, error),
@@ -458,6 +430,10 @@ func (m *Manager) submitOffLoop(
 
 		res, err := run(w, ctx, j)
 		if errors.Is(err, errWorkerStopped) {
+			if err := w.awaitDone(ctx); err != nil {
+				return JobResult{}, err
+			}
+
 			continue
 		}
 
@@ -468,15 +444,20 @@ func (m *Manager) submitOffLoop(
 }
 
 // Enqueue hands j to the user's worker without waiting for it to run
-// (velo-e1m). It starts the worker when none is live and retries once if the
-// worker stopped between lookup and enqueue, exactly as Submit does. Returning
-// once the job is in the worker's queue means the caller can answer the HTTP
-// request knowing the intent is recorded and any later Submit (such as an
-// immediate Undo) is ordered behind it. The job's buffered reply is dropped. An
-// error, including ctx's while the queue is full, means the job will never run.
+// (velo-e1m). It starts the worker when none is live. A worker that is stopping
+// refuses the job; Enqueue waits for it to finish and retries once with a fresh
+// one, so a job is only ever queued once. Returning once the job is in the
+// worker's queue means the caller can answer the HTTP request knowing the intent
+// is recorded and any later Submit (such as an immediate Undo) is ordered behind
+// it. The job's buffered reply is dropped. A worker that stops runs what it
+// accepted, or reports it failed. An error means the job will never run. ctx
+// bounds the wait for a full queue or a stopping worker, except for a send or
+// draft save.
 func (m *Manager) Enqueue(
 	ctx context.Context, userID int64, j *Job, ensure func(context.Context) error,
 ) error {
+	ctx = queueContext(ctx, j.Kind)
+
 	for attempt := 0; attempt < 2; attempt++ {
 		w := m.liveWorker(userID)
 
@@ -495,17 +476,14 @@ func (m *Manager) Enqueue(
 			}
 		}
 
-		if err := w.enqueue(ctx, j); err != nil {
-			if !errors.Is(err, errWorkerStopped) {
-				return err
-			}
-
-			j = cloneJob(j)
-
-			continue
+		err := w.enqueue(ctx, j)
+		if !errors.Is(err, errWorkerStopped) {
+			return err
 		}
 
-		return nil
+		if err := w.awaitDone(ctx); err != nil {
+			return err
+		}
 	}
 
 	return ErrNoWorker
@@ -527,27 +505,4 @@ func (m *Manager) liveWorker(userID int64) *worker {
 	default:
 		return w
 	}
-}
-
-// cloneJob makes a fresh job with the same fields and a new reply channel, for
-// the single retry after a stopped worker.
-func cloneJob(j *Job) *Job {
-	clone := newJob(j.Kind)
-	clone.ID = j.ID
-	clone.Name = j.Name
-	clone.Parent = j.Parent
-	clone.Force = j.Force
-	clone.MessageID = j.MessageID
-	clone.Part = j.Part
-	clone.MessageIDs = append([]int64(nil), j.MessageIDs...)
-	clone.Action = j.Action
-	clone.ActionID = j.ActionID
-	clone.UndoID = j.UndoID
-	clone.Draft = j.Draft
-	clone.DraftClaim = j.DraftClaim
-	clone.SendDelay = j.SendDelay
-	clone.SendID = j.SendID
-	clone.SearchQuery = j.SearchQuery
-
-	return clone
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"velo/internal/events"
 	"velo/internal/imapc"
 	"velo/internal/mailbox"
 	"velo/internal/store"
@@ -293,22 +294,33 @@ func NewPrefetchJob(ids []int64) *Job {
 	return j
 }
 
+// queueContext is the context a job's wait to be queued runs under. What the
+// user wrote must not be lost because they closed the tab while it waited
+// (intent: nothing they wrote is lost).
+func queueContext(ctx context.Context, kind JobKind) context.Context {
+	if kind == JobSend || kind == JobDraftSave {
+		return context.WithoutCancel(ctx)
+	}
+
+	return ctx
+}
+
 // enqueue hands j to the loop and pokes its wake channel. ctx bounds only the
-// wait for room in a full queue. An error means j was not queued and will never
-// run: errWorkerStopped, or ctx's error (013, plan §3).
+// wait for room in a full queue. An accepted job is always answered, run or
+// failed, before the worker stops. An error means j was not queued and will
+// never run: errWorkerStopped, or ctx's error (013, plan §3).
 func (w *worker) enqueue(ctx context.Context, j *Job) error {
-	// Checked first: a stopped worker's queue may still have room.
+	w.sealMu.RLock()
+	defer w.sealMu.RUnlock()
+
+	// Checked first: a stopping worker's queue may still have room.
 	select {
-	case <-w.done:
+	case <-w.sealed:
 		return errWorkerStopped
 	default:
 	}
 
-	// What the user wrote must not be lost because they closed the tab while it
-	// waited for room (intent: nothing they wrote is lost).
-	if j.Kind == JobSend || j.Kind == JobDraftSave {
-		ctx = context.WithoutCancel(ctx)
-	}
+	ctx = queueContext(ctx, j.Kind)
 
 	// Room is taken even if ctx has already ended, so a caller that went away
 	// loses its job only when the queue is full.
@@ -317,7 +329,7 @@ func (w *worker) enqueue(ctx context.Context, j *Job) error {
 	default:
 		select {
 		case w.jobs <- j:
-		case <-w.done:
+		case <-w.sealed:
 			return errWorkerStopped
 		case <-ctx.Done():
 			return ctx.Err()
@@ -327,6 +339,83 @@ func (w *worker) enqueue(ctx context.Context, j *Job) error {
 	w.signal(w.jobNotify)
 
 	return nil
+}
+
+// seal stops the queue taking jobs. Once it returns, w.jobs holds every job
+// enqueue accepted and nothing more arrives. It is called once, by the loop.
+func (w *worker) seal() {
+	// Closed before the lock, to release senders waiting for room.
+	close(w.sealed)
+
+	w.sealMu.Lock()
+	defer w.sealMu.Unlock()
+}
+
+// awaitDone waits for a worker that refused a job to finish, so the retry finds
+// its replacement and not the same worker again.
+func (w *worker) awaitDone(ctx context.Context) error {
+	select {
+	case <-w.done:
+		return nil
+	default:
+	}
+
+	select {
+	case <-w.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// finishJobs answers every job left in a sealed queue: it runs them while ctx
+// lasts and fails the rest. The next start trims any body they cached.
+func (w *worker) finishJobs(ctx context.Context) {
+	for {
+		select {
+		case j := <-w.jobs:
+			if ctx.Err() != nil {
+				w.failJob(j)
+			} else {
+				j.result <- w.executeJob(ctx, j)
+			}
+		default:
+			return
+		}
+	}
+}
+
+// failJob answers a job the worker accepted but cannot run. An action, undo or
+// discard may already have been answered as accepted, so it is also reported on
+// the event stream (velo-e1m).
+func (w *worker) failJob(j *Job) {
+	w.log.Warn("worker: job not run", "user_hash", w.hash, "kind", j.Kind)
+
+	var failed events.ActionFailed
+
+	switch j.Kind {
+	case JobAction:
+		failed = events.ActionFailed{ActionID: j.ActionID, Message: actionFailedMessage}
+	case JobUndo:
+		failed = events.ActionFailed{ActionID: j.UndoID, Message: actionFailedMessage}
+	case JobDraftDiscard:
+		failed = events.ActionFailed{Message: draftDiscardFailedMessage}
+	}
+
+	if failed.Message != "" {
+		w.publish(events.Event{Name: events.NameActionFailed, Data: failed})
+	}
+
+	j.result <- JobResult{ActionID: failed.ActionID, Err: ErrMailServer}
+}
+
+// cancelledContext is an already-ended context, for finishJobs when nothing can
+// run.
+func cancelledContext() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	return ctx
 }
 
 // executeJob runs a job's IMAP command and optional cache effect, returning the
