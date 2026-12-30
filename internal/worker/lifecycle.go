@@ -133,6 +133,8 @@ type worker struct {
 	// bodyHorizon is the newest internal date the body cap has evicted
 	// (bodylimit.go). It is written only on the loop goroutine.
 	bodyHorizon time.Time
+	// textBacklog holds the cached bodies still to be indexed. Loop-only.
+	textBacklog []int64
 
 	// parkCh is closed while the loop is parked in wait() with no wake queued,
 	// and replaced with an open channel when one is signalled, the wait timer
@@ -433,6 +435,8 @@ func (w *worker) run() {
 		nextPoll:    w.cfg.Clock.Now().Add(w.pollEvery),
 	}
 
+	w.loadTextBacklog()
+
 	for {
 		now := w.cfg.Clock.Now()
 		idleDeadline := w.activity().Add(w.cfg.IdleStop)
@@ -533,6 +537,12 @@ func (w *worker) run() {
 			continue
 		}
 
+		// Bodies cached without search text are indexed once nothing else
+		// waits, one per turn so user work goes first. It is not activity.
+		if w.indexNextBacklog() {
+			continue
+		}
+
 		wakeAt := idleDeadline
 		if st.pendingSync && !st.nextRetry.IsZero() && st.nextRetry.Before(wakeAt) {
 			wakeAt = st.nextRetry
@@ -591,7 +601,9 @@ func (w *worker) drainJobs() bool {
 		select {
 		case j := <-w.jobs:
 			j.result <- w.executeJob(w.ctx, j)
-			// After the reply, so no reader waits for an eviction.
+			// After the reply, so no reader waits for indexing or an eviction.
+			// Indexing goes first: the text counts against the cap.
+			w.indexBodyAfter(j)
 			w.holdBodyCapAfter(j)
 			w.publishFetchedSnippets()
 			drained = true

@@ -14,13 +14,17 @@ import (
 	"golang.org/x/net/html/atom"
 )
 
-// This file turns mail into readable plain text: list snippets, and body text
-// for search. Output has no markup, style or script, with whitespace collapsed.
+// This file turns mail into readable plain text: list snippets, and the body
+// text search indexes. Output has no markup, style or script, with whitespace collapsed.
 // Mail is hostile (P3), so input, output, nesting and part count are bounded and
 // every pass is linear.
 
-// SnippetLength is the length of a message snippet, in characters.
-const SnippetLength = 200
+const (
+	// SnippetLength is the length of a message snippet, in characters.
+	SnippetLength = 200
+	// SearchTextLength bounds the body text indexed for one message.
+	SearchTextLength = 128 << 10
+)
 
 const (
 	// maxTextInput bounds the encoded or decoded bytes read from one part.
@@ -64,12 +68,24 @@ func PartText(data []byte, p TextPart, truncated bool, limit int) string {
 // message: the first alternative that has any text, and every other inline text
 // part in order. Attachments and attached messages are not read.
 func MessageText(raw []byte, limit int) string {
+	return walkMessage(raw, &textWalk{out: textCollector{limit: limit}})
+}
+
+// SearchText reads up to limit characters of everything in a raw message that
+// search matches as body text (SPEC §11.1). Unlike MessageText it reads every
+// alternative, since the server matches a word in any of them, and descends into
+// forwarded messages, whose text the reader sees. Attachments are not body
+// text. Identical texts are kept once.
+func SearchText(raw []byte, limit int) string {
+	return walkMessage(raw, &textWalk{out: textCollector{limit: limit}, seen: map[string]bool{}})
+}
+
+func walkMessage(raw []byte, w *textWalk) string {
 	entity, err := message.Read(bytes.NewReader(raw))
 	if entity == nil || (err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err)) {
 		return ""
 	}
 
-	w := &textWalk{out: textCollector{limit: limit}}
 	w.walk(entity, message.IsUnknownEncoding(err), 0)
 
 	return w.out.String()
@@ -78,6 +94,8 @@ func MessageText(raw []byte, limit int) string {
 type textWalk struct {
 	out   textCollector
 	parts int
+	// seen holds the texts already kept; it is nil unless reading for search.
+	seen map[string]bool
 }
 
 func (w *textWalk) walk(e *message.Entity, unknownEncoding bool, depth int) {
@@ -89,6 +107,16 @@ func (w *textWalk) walk(e *message.Entity, unknownEncoding bool, depth int) {
 	mediaType, params, _ := e.Header.ContentType()
 	mediaType = strings.ToLower(mediaType)
 	disposition, dispositionParams, _ := e.Header.ContentDisposition()
+
+	// Before the attachment test: a message forwarded as an attachment has one.
+	if w.seen != nil && mediaType == "message/rfc822" && !unknownEncoding {
+		inner, err := message.Read(e.Body)
+		if inner != nil && (err == nil || message.IsUnknownCharset(err) || message.IsUnknownEncoding(err)) {
+			w.walk(inner, message.IsUnknownEncoding(err), depth+1)
+		}
+
+		return
+	}
 
 	if strings.EqualFold(disposition, "attachment") || dispositionParams["filename"] != "" || params["name"] != "" {
 		return
@@ -104,7 +132,7 @@ func (w *textWalk) walk(e *message.Entity, unknownEncoding bool, depth int) {
 			before := w.out.n
 			w.walk(part, message.IsUnknownEncoding(err), depth+1)
 
-			if mediaType == "multipart/alternative" && w.out.n > before {
+			if w.seen == nil && mediaType == "multipart/alternative" && w.out.n > before {
 				return
 			}
 		}
@@ -123,12 +151,31 @@ func (w *textWalk) walk(e *message.Entity, unknownEncoding bool, depth int) {
 	// A broken encoding still yields what decoded before it.
 	body, _ := io.ReadAll(io.LimitReader(e.Body, maxTextInput))
 
-	w.out.brk()
-	w.out.part(decodeText(body), TextPart{
+	w.add(decodeText(body), TextPart{
 		MediaType: mediaType,
 		Flowed:    strings.EqualFold(params["format"], "flowed"),
 		DelSp:     strings.EqualFold(params["delsp"], "yes"),
 	}, len(body) == maxTextInput)
+}
+
+// add appends one part's text, or drops it when search already has the same.
+func (w *textWalk) add(text string, p TextPart, truncated bool) {
+	if w.seen == nil {
+		w.out.brk()
+		w.out.part(text, p, truncated)
+
+		return
+	}
+
+	c := textCollector{limit: w.out.limit - w.out.n}
+	c.part(text, p, truncated)
+
+	if s := c.String(); s != "" && !w.seen[s] {
+		w.seen[s] = true
+
+		w.out.brk()
+		w.out.write(s)
+	}
 }
 
 // decodeTransfer reverses a Content-Transfer-Encoding, tolerating damage.

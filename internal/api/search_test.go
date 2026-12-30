@@ -430,6 +430,51 @@ func TestSearchViewShowsHeldAnswer(t *testing.T) {
 	}
 }
 
+// TestSearchViewBodyMatchAndServerHitAreOneRow proves a cached body answers
+// before the server does, and its hit does not list the message again.
+func TestSearchViewBodyMatchAndServerHitAreOneRow(t *testing.T) {
+	t.Parallel()
+
+	for _, conversations := range []bool{false, true} {
+		t.Run(strconv.FormatBool(conversations), func(t *testing.T) {
+			t.Parallel()
+
+			settings := store.DefaultSettings()
+			settings.ConversationView = conversations
+			accounts := &fakeAccounts{settings: settings, paths: store.NewPaths(t.TempDir())}
+			workers := &fakeWorkers{exec: func(*worker.Job) worker.JobResult { return worker.JobResult{} }}
+			h, c := newAPITestServer(t, accounts, workers)
+
+			inbox := seedAPIFolder(t, c, "INBOX", store.RoleInbox)
+			seedSearchRow(t, c, inbox, "inbox@test", "Plain subject", 1)
+
+			rows, err := c.RowIDsByUIDs(context.Background(), inbox.ID, []uint32{1})
+			if err != nil {
+				t.Fatalf("RowIDsByUIDs: %v", err)
+			}
+
+			if err := c.PutBody(context.Background(), rows[1], store.Body{Text: "a zebra"}); err != nil {
+				t.Fatalf("PutBody: %v", err)
+			}
+
+			local := searchAnswer(t, h, "zebra")
+			if local.Total != 1 || len(local.Items) != 1 || !local.Searching {
+				t.Fatalf("local total/items/searching = %d/%d/%v, want 1/1/true",
+					local.Total, len(local.Items), local.Searching)
+			}
+
+			workers.searchHits = map[string][]int64{"zebra": {rows[1]}}
+
+			merged := searchAnswer(t, h, "zebra")
+			if merged.Total != 1 || len(merged.Items) != 1 {
+				t.Errorf("merged total/items = %d/%d, want 1/1", merged.Total, len(merged.Items))
+			}
+
+			waitForJobs(t, workers, 2)
+		})
+	}
+}
+
 // TestSearchViewConversationOff proves the conversation-off shape lists message
 // rows for a search like a list (029).
 func TestSearchViewConversationOff(t *testing.T) {
